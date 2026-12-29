@@ -1,0 +1,202 @@
+"""Weeks 7-10: Verified Work Record, PDF Invoice + UPI Link, Ratings & Profile Stats."""
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import qrcode
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+from app import config
+
+_TZ = ZoneInfo("Asia/Kolkata")
+RECORDS_FILE = config.DATA_DIR / "work_records.json"
+INVOICES_DIR = config.DATA_DIR / "invoices"
+
+
+def _now() -> str:
+    return datetime.now(_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def load_records() -> list[dict]:
+    if not RECORDS_FILE.exists():
+        return []
+    return json.loads(RECORDS_FILE.read_text(encoding="utf-8"))
+
+
+def save_records(records: list[dict]) -> None:
+    RECORDS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    RECORDS_FILE.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def find_job_owner(job_id: str) -> tuple[str | None, dict | None]:
+    job_id = job_id.strip().upper()
+    for path in config.DATA_DIR.rglob("*.json"):
+        if path.name in {"worker.json", "worker_inbox.json", "work_records.json", "schedule.json"}:
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and "jobs" in data:
+            for job in data.get("jobs", []):
+                if str(job.get("job_id", "")).upper() == job_id:
+                    cust_id = str(data.get("_id", path.stem)).lstrip("+")
+                    return cust_id, {**job, "customer_name": data.get("name", "Customer")}
+    return None, None
+
+
+def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_id: str = "") -> tuple[dict | None, str]:
+    job_id = job_id.strip().upper()
+    cust_id, job = find_job_owner(job_id)
+    if not job:
+        if not fallback_chat_id:
+            return None, f"Job ID {job_id} kedaikala. Correct ID podunga (e.g. /done JOB-4E094E 200)."
+        cust_id = str(fallback_chat_id)
+        job = {"job_id": job_id, "service": "Electrical Service", "address": "Chennai", "customer_name": "Customer"}
+
+    records = [r for r in load_records() if r["job_id"] != job_id]
+    record = {
+        "job_id": job_id,
+        "customer_chat_id": cust_id,
+        "customer_name": job.get("customer_name", "Customer"),
+        "service": job.get("service", "Electrical Service"),
+        "address": job.get("address", ""),
+        "amount": int(amount),
+        "notes": notes or "Completed as requested",
+        "status": "awaiting_confirmation",
+        "completed_at": _now(),
+        "verified_at": None,
+        "paid": False,
+        "rating": None,
+        "review": None,
+    }
+    records.append(record)
+    save_records(records)
+    return record, "ok"
+
+
+def generate_pdf_invoice(record: dict) -> Path:
+    INVOICES_DIR.mkdir(parents=True, exist_ok=True)
+    worker_file = config.DATA_DIR / "worker.json"
+    worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
+    worker_name = worker.get("name", "Ravi Kumar")
+    upi_id = worker.get("upi_id", "ravikumar@okicici")
+
+    pn = worker_name.replace(" ", "%20")
+    amt = record["amount"]
+    jid = record["job_id"]
+    upi_uri = f"upi://pay?pa={upi_id}&pn={pn}&am={amt}&cu=INR&tn={jid}"
+    qr_path = INVOICES_DIR / f"QR-{jid}.png"
+    qrcode.make(upi_uri).save(qr_path)
+
+    pdf_path = INVOICES_DIR / f"INV-{jid}.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+    w, h = A4
+
+    c.setFont("Helvetica-Bold", 20)
+    c.drawString(50, h - 60, "SAATCHI VERIFIED WORK INVOICE")
+    c.setFont("Helvetica", 11)
+    ver_time = record["verified_at"] or _now()
+    c.drawString(50, h - 82, f"Invoice No: INV-{jid}   |   Date: {ver_time}")
+    c.line(50, h - 95, w - 50, h - 95)
+
+    y = h - 130
+    trade = worker.get("trade", "Electrician")
+    details = [
+        ("Service Provider:", f"{worker_name} ({trade})"),
+        ("Customer Name:", record["customer_name"]),
+        ("Service Address:", record["address"] or "On-site"),
+        ("Job ID:", f"{jid}  [VERIFIED BY CUSTOMER]"),
+        ("Work Done:", record["service"]),
+        ("Work Notes:", record["notes"]),
+    ]
+    for label, val in details:
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(50, y, label)
+        c.setFont("Helvetica", 11)
+        c.drawString(180, y, str(val))
+        y -= 24
+
+    c.line(50, y - 5, w - 50, y - 5)
+    y -= 35
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(50, y, f"Total Labour Amount Due: Rs. {amt}")
+
+    c.setFont("Helvetica", 10)
+    c.drawString(50, y - 25, f"Pay via UPI ID: {upi_id}")
+    c.drawString(50, y - 42, "Scan the QR code below using GPay / PhonePe / Paytm:")
+    c.drawImage(str(qr_path), 50, y - 190, width=130, height=130)
+
+    c.setFont("Helvetica-Oblique", 9)
+    c.drawString(50, 50, "Generated by Saatchi 24/7 AI Admin Agent - Verified Proof of Work")
+    c.save()
+    return pdf_path
+
+
+def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, Path | None]:
+    clean = text.strip()
+    low = clean.lower()
+    records = load_records()
+    user_recs = [r for r in records if str(r["customer_chat_id"]) == str(chat_id)]
+    if not user_recs:
+        return False, "", None
+
+    latest = user_recs[-1]
+    jid = latest["job_id"]
+    amt = latest["amount"]
+
+    if latest["status"] == "awaiting_confirmation" and low in {"confirm", "yes confirm", "verified", "ok confirm"}:
+        latest["status"] = "verified"
+        latest["verified_at"] = _now()
+        save_records(records)
+        pdf_path = generate_pdf_invoice(latest)
+        worker_file = config.DATA_DIR / "worker.json"
+        worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
+        upi_id = worker.get("upi_id", "ravikumar@okicici")
+        msg = (
+            f"Work Record Verified ({jid})!\n\n"
+            f"Unga Verified PDF Invoice mela anuppirukken.\n"
+            f"Amount: Rs. {amt}\n"
+            f"UPI ID: {upi_id}\n\n"
+            "Payment mudinjadhum PAID nu reply pannunga!"
+        )
+        return True, msg, pdf_path
+
+    if latest["status"] == "verified" and not latest["paid"] and low in {"paid", "payment done", "done paid"}:
+        latest["paid"] = True
+        latest["status"] = "awaiting_rating"
+        save_records(records)
+        msg = (
+            f"Payment Rs. {amt} received for {jid}! Thank you.\n\n"
+            "Ravi Kumar-oda velai epdi irundhuchu? 1 to 5 star rating kudukka mudiyuma? "
+            "(Example: 5 or 5 Super work)"
+        )
+        return True, msg, None
+
+    if latest["status"] == "awaiting_rating":
+        m = re.match(r"^([1-5])(?:\s+(.*))?$", clean)
+        if m:
+            latest["rating"] = int(m.group(1))
+            latest["review"] = (m.group(2) or "Good work!").strip()
+            latest["status"] = "closed"
+            save_records(records)
+            stars = latest["rating"]
+            return True, f"{stars}/5 rating saved to Ravi Kumar verified profile! Romba nandri.", None
+
+    return False, "", None
+
+
+def get_profile_stats() -> dict:
+    records = load_records()
+    verified = [r for r in records if r.get("verified_at")]
+    rated = [r for r in records if r.get("rating")]
+    avg_rating = round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else 5.0
+    return {
+        "verified_count": len(verified),
+        "avg_rating": avg_rating,
+        "review_count": len(rated),
+        "recent_reviews": rated[-5:][::-1],
+    }

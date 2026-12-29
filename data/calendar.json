@@ -1,0 +1,35 @@
+[
+  {
+    "id": "JOB-DC52E7",
+    "date": "2026-12-28",
+    "start": "2026-12-28T10:00:00+05:30",
+    "end": "2026-12-28T11:00:00+05:30",
+    "phone": "+919000000001",
+    "service": "2 Ceiling fan installation",
+    "address": "12, Gandhi Street, Velachery",
+    "details": "2 ceiling fan installation",
+    "status": "booked"
+  },
+  {
+    "id": "JOB-30C22D",
+    "date": "2026-12-30",
+    "start": "2026-12-30T10:00:00+05:30",
+    "end": "2026-12-30T12:00:00+05:30",
+    "phone": "+2064000264",
+    "service": "Ceiling fan installation x2",
+    "address": "12 Gandhi Street, Velachery",
+    "details": "Ceiling fan installation x2 (hook and wiring ready)",
+    "status": "booked"
+  },
+  {
+    "id": "JOB-4E094E",
+    "date": "2026-12-30",
+    "start": "2026-12-30T15:00:00+05:30",
+    "end": "2026-12-30T16:00:00+05:30",
+    "phone": "+2064000264",
+    "service": "Switch board replacement x2",
+    "address": "12 Gandhi Street, Velachery",
+    "details": "2 switch board replacement",
+    "status": "booked"
+  }
+]

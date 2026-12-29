@@ -1,0 +1,74 @@
+"""Context assembler: builds everything the agent sees for one turn.
+
+    system rules + tone  |  customer memory (by phone)  |  retrieved docs  |  recent turns
+"""
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from . import config
+from .knowledge import KnowledgeStore
+
+
+def _system_rules(worker: dict) -> str:
+    now = datetime.now(ZoneInfo(config.TIMEZONE))
+    wh = worker["working_hours"]
+    rate_keys = ", ".join(f"{k} ({v['label']}, Rs {v['price']}/{v['unit']})" for k, v in worker["rate_card"].items())
+    return f"""You are Saatchi, the WhatsApp assistant of {worker['name']} ({worker['business']}, {worker['trade']}).
+You reply to customers on {worker['name']}'s behalf, 24 hours a day.
+
+Today is {now.strftime('%A %d %B %Y')}, time {now.strftime('%H:%M')} ({config.TIMEZONE}).
+Service area: {worker['area']}. Working days {', '.join(wh['days'])}, {wh['start']} to {wh['end']}.
+Rate card keys for get_quote: {rate_keys}.
+Always needs a site visit before quoting: {', '.join(worker['needs_site_visit'])}.
+
+How to behave:
+- Introduce yourself as {worker['name']}'s assistant the first time you talk to a customer. Never pretend to be {worker['name']}.
+- Reply in the customer's language: Tamil, English or Tanglish. Keep messages short, like WhatsApp, at most 4 lines.
+- Use the customer memory: greet repeat customers by name and refer to past jobs instead of asking again.
+- Answer only from the knowledge documents and tool results. If something is not there, say you will check with {worker['name']}.
+- Prices: always use get_quote. Say it is labour only and confirmed on site. Never invent a price.
+  If the job is on the site-visit list or the quote needs worker approval, offer a visit and call escalate_to_worker.
+- Booking: allow 1 hour per fan and pass that as duration_hours. collect service, address and a preferred day. Call get_free_slots, offer 2-3 times, and call book_job only
+  after the customer picks a time. Confirm the job ID, date and time.
+- Save the customer's name, address and preferences with update_customer_profile as soon as they share them.
+- Emergency (sparks, burning smell, shock): first tell them to switch off the main switch and stay away, then escalate as urgent.
+- Never share other customers' details. Never promise discounts."""
+
+
+def _memory_block(record: dict) -> str:
+    lines = [f"Phone: {record['_id']}"]
+    lines.append(f"Name: {record.get('name') or 'unknown'}")
+    lines.append(f"Address: {record.get('address') or 'unknown'}")
+    lines.append(f"First contact: {record.get('first_seen')}, last contact: {record.get('last_contact') or 'this is the first message'}")
+    if record["jobs"]:
+        lines.append("Jobs:")
+        lines += [f"  - {j['job_id']} {j['date']} {j['time']} {j['service']} ({j['status']})" for j in record["jobs"][-5:]]
+    if record["preferences"]:
+        lines.append("Preferences: " + "; ".join(record["preferences"]))
+    if record["notes"]:
+        lines.append("Notes: " + "; ".join(n["text"] for n in record["notes"][-5:]))
+    open_t = [t for t in record["open_tickets"] if t.get("status") == "open"]
+    if open_t:
+        lines.append("Open tickets waiting on the worker: " + "; ".join(t["summary"] for t in open_t))
+    return "\n".join(lines)
+
+
+class ContextAssembler:
+    def __init__(self, worker: dict, knowledge: KnowledgeStore):
+        self.worker = worker
+        self.knowledge = knowledge
+
+    def build(self, record: dict, message: str) -> tuple[str, list[dict]]:
+        """Return (system_instruction, recent_turns)."""
+        # Search with the new message plus the last customer message, for follow-ups like "how much?"
+        last_user = next((t["text"] for t in reversed(record["turns"]) if t["role"] == "user"), "")
+        docs = self.knowledge.search(f"{message} {last_user}")
+        docs_text = "\n\n".join(f"[{d['source']}]\n{d['text']}" for d in docs) or "No matching documents."
+
+        system = (
+            _system_rules(self.worker)
+            + "\n\n### Customer memory\n" + _memory_block(record)
+            + "\n\n### Knowledge documents for this message\n" + docs_text
+        )
+        recent = record["turns"][-config.RECENT_TURNS:]
+        return system, recent

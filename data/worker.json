@@ -1,0 +1,24 @@
+{
+  "name": "Ravi Kumar",
+  "business": "Ravi Electricals",
+  "trade": "Electrician",
+  "area": "Velachery, Adyar, Guindy and Tambaram (Chennai)",
+  "languages": ["Tamil", "English"],
+  "working_hours": {
+    "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+    "start": "09:00",
+    "end": "18:00"
+  },
+  "rate_card": {
+    "visit_charge":        {"label": "Inspection / visit charge", "price": 200, "unit": "visit"},
+    "fan_install":         {"label": "Ceiling fan installation", "price": 350, "unit": "fan"},
+    "fan_repair":          {"label": "Fan repair (labour only)", "price": 300, "unit": "fan"},
+    "switch_replace":      {"label": "Switch or socket replacement", "price": 100, "unit": "point"},
+    "light_install":       {"label": "Light or tube light fitting", "price": 150, "unit": "point"},
+    "mcb_replace":         {"label": "MCB replacement (labour only)", "price": 250, "unit": "MCB"},
+    "inverter_install":    {"label": "Inverter installation", "price": 800, "unit": "inverter"},
+    "new_point_wiring":    {"label": "New wiring point", "price": 450, "unit": "point"}
+  },
+  "needs_site_visit": ["full house rewiring", "earthing", "short circuit tracing", "meter shifting"],
+  "auto_approve_limit": 2000
+}

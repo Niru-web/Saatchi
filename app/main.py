@@ -1,0 +1,75 @@
+"""FastAPI server. Twilio calls POST /webhook/whatsapp for every WhatsApp message."""
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import Response
+from twilio.request_validator import RequestValidator
+from twilio.twiml.messaging_response import MessagingResponse
+
+from . import config
+from .agent import SaatchiAgent
+
+app = FastAPI(title="Saatchi agent")
+agent = SaatchiAgent()
+
+
+@app.get("/")
+def health():
+    return {"status": "ok", "worker": agent.worker["business"]}
+
+
+@app.post("/webhook/whatsapp")
+async def whatsapp_webhook(request: Request, From: str = Form(...), Body: str = Form("")):
+    if config.TWILIO_AUTH_TOKEN:
+        form = dict(await request.form())
+        signature = request.headers.get("X-Twilio-Signature", "")
+        url = str(request.url).replace("http://", "https://", 1) if request.headers.get("x-forwarded-proto") == "https" else str(request.url)
+        if not RequestValidator(config.TWILIO_AUTH_TOKEN).validate(url, form, signature):
+            raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+
+    text = Body.strip() or "(empty message)"
+    reply = agent.handle_message(From, text)
+
+    twiml = MessagingResponse()
+    twiml.message(reply)
+    return Response(content=str(twiml), media_type="application/xml")
+
+import io
+import json
+import qrcode
+from fastapi.responses import HTMLResponse, Response
+from app import config
+from app.post_job import get_profile_stats
+
+@app.get("/profile/qr.png")
+def worker_profile_qr():
+    img = qrcode.make("http://127.0.0")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png")
+
+@app.get("/profile", response_class=HTMLResponse)
+def worker_public_profile():
+    worker_file = config.DATA_DIR / "worker.json"
+    worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
+    stats = get_profile_stats()
+    reviews_html = "".join(
+        f"<li><b>{r['customer_name']}</b> ({r['rating']}/5 ⭐) — {r['service']}: <i>\"{r['review']}\"</i></li>"
+        for r in stats["recent_reviews"]
+    ) or "<li>No reviews yet</li>"
+
+    return f"""
+    <html>
+    <head><title>{worker.get('name', 'Ravi Kumar')} - Saatchi Verified Profile</title></head>
+    <body style="font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; border: 1px solid #ddd; border-radius: 12px;">
+        <h2>🛠️ {worker.get('name', 'Ravi Kumar')} — {worker.get('trade', 'Electrician')}</h2>
+        <p><b>Service Areas:</b> {', '.join(worker.get('areas', ['Chennai']))}</p>
+        <p><b>✅ Verified Jobs Completed:</b> {stats['verified_count']} &nbsp;|&nbsp; <b>⭐ Rating:</b> {stats['avg_rating']}/5 ({stats['review_count']} reviews)</p>
+        <hr/>
+        <h3>Recent Verified Customer Reviews</h3>
+        <ul>{reviews_html}</ul>
+        <hr/>
+        <h3>Share Profile QR Code</h3>
+        <img src="/profile/qr.png" width="160" height="160" alt="Profile QR"/>
+        <p style="color: #666; font-size: 12px;">Powered by Saatchi 24/7 AI Admin Agent</p>
+    </body>
+    </html>
+    """

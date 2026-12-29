@@ -1,0 +1,17 @@
+[
+  {
+    "job_id": "JOB-4E094E",
+    "customer_chat_id": "2064000264",
+    "customer_name": "Customer",
+    "service": "Electrical Service",
+    "address": "Chennai",
+    "amount": 200,
+    "notes": "2 switch board replaced",
+    "status": "awaiting_rating",
+    "completed_at": "2026-12-29 20:21",
+    "verified_at": "2026-12-29 20:25",
+    "paid": true,
+    "rating": null,
+    "review": null
+  }
+]

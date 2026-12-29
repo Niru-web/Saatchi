@@ -1,0 +1,209 @@
+"""Saatchi Telegram Bot: Text, Tamil Voice, Booking Alert, Verified Record, PDF Invoice + UPI QR, Ratings."""
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+from google import genai
+from google.genai import types
+
+from app.agent import SaatchiAgent  # also loads .env
+from app.post_job import (
+    create_work_record,
+    handle_customer_post_job_reply,
+    load_records,
+)
+
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+WORKER_CHAT_ID = os.getenv("WORKER_CHAT_ID", "").strip()
+
+
+def call(method: str, **params) -> dict:
+    url = "https://api.telegram.org/bot" + TOKEN + "/" + method
+    data = urllib.parse.urlencode(params).encode()
+    with urllib.request.urlopen(url, data=data, timeout=60) as resp:
+        return json.load(resp)
+
+
+def send_pdf(chat_id: str | int, pdf_path: Path, caption: str = "") -> dict:
+    """Send generated PDF invoice directly on Telegram."""
+    url = "https://api.telegram.org/bot" + TOKEN + "/sendDocument"
+    boundary = uuid.uuid4().hex
+    lines = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n".encode(),
+        (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; "
+            f"filename=\"{pdf_path.name}\"\r\nContent-Type: application/pdf\r\n\r\n"
+        ).encode(),
+        pdf_path.read_bytes(),
+        f"\r\n--{boundary}--\r\n".encode(),
+    ]
+    body = b"".join(lines)
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
+
+
+def transcribe_voice(client: genai.Client, file_id: str, mime_type: str) -> str:
+    file_info = call("getFile", file_id=file_id)["result"]
+    file_url = "https://api.telegram.org/bot" + TOKEN + "/" + file_info["file_path"]
+    with urllib.request.urlopen(file_url, timeout=60) as resp:
+        audio_bytes = resp.read()
+
+    prompt = (
+        "Transcribe this voice note accurately in Tamil, English, or Tanglish "
+        "exactly as spoken. Output only the spoken words."
+    )
+    res = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=[prompt, types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)],
+    )
+    return (res.text or "").strip()
+
+
+def notify_worker(customer_msg: str, agent_reply: str):
+    if not WORKER_CHAT_ID:
+        return
+    if "JOB-" in agent_reply:
+        alert = (
+            "🔔 NEW JOB BOOKED (Saatchi Alert)\n\n"
+            f"Customer said: {customer_msg}\n\n"
+            f"Details:\n{agent_reply}"
+        )
+        try:
+            call("sendMessage", chat_id=WORKER_CHAT_ID, text=alert)
+            print("Worker alert sent!")
+        except Exception as e:
+            print("Worker alert failed:", e)
+
+
+def handle_worker_command(chat_id: str, text: str) -> bool:
+    """Handle worker commands: /done JOB-XXXX 700 notes  OR  /summary"""
+    parts = text.strip().split()
+    cmd = parts[0].lower()
+
+    if cmd == "/summary":
+        records = load_records()
+        unpaid = [r for r in records if r.get("verified_at") and not r.get("paid")]
+        completed = [r for r in records if r.get("paid")]
+        msg = (
+            "📋 SAATCHI WORKER SUMMARY\n\n"
+            f"✅ Paid & Closed Jobs: {len(completed)}\n"
+            f"⏳ Pending Payments: {len(unpaid)}\n"
+        )
+        for r in unpaid:
+            msg += f"  • {r['job_id']} ({r['customer_name']}): ₹{r['amount']}\n"
+        call("sendMessage", chat_id=chat_id, text=msg)
+        return True
+
+    if cmd == "/done":
+        if len(parts) < 3 or not parts[2].isdigit():
+            call(
+                "sendMessage",
+                chat_id=chat_id,
+                text="Format: /done JOB-4E094E 700 2 switch board replaced",
+            )
+            return True
+        job_id = parts[1].upper()
+        amount = int(parts[2])
+        notes = " ".join(parts[3:]) if len(parts) > 3 else "Work completed"
+        rec, status = create_work_record(job_id, amount, notes, fallback_chat_id=chat_id)
+        if not rec:
+            call("sendMessage", chat_id=chat_id, text=status)
+            return True
+
+        cust_msg = (
+            f"🛠️ Work Completed Update ({rec['job_id']})\n\n"
+            f"Service: {rec['service']}\n"
+            f"Notes: {rec['notes']}\n"
+            f"Total Amount: ₹{rec['amount']}\n\n"
+            "Velai sariya mudinjidhu na **CONFIRM** nu reply pannunga. "
+            "Verified PDF invoice + UPI payment QR udane varum!"
+        )
+        call("sendMessage", chat_id=rec["customer_chat_id"], text=cust_msg)
+        if str(rec["customer_chat_id"]) != str(chat_id):
+            call("sendMessage", chat_id=chat_id, text=f"📩 Verification request sent to customer for {job_id}.")
+        return True
+
+    return False
+
+
+def main():
+    if not TOKEN:
+        raise SystemExit("TELEGRAM_BOT_TOKEN is missing in .env")
+    agent = SaatchiAgent()
+    gemini_client = genai.Client(api_key=GEMINI_KEY)
+    print("Saatchi Telegram bot (Full W1-W10 Loop) is running. Press Ctrl+C to stop.")
+    offset = 0
+    while True:
+        try:
+            updates = call("getUpdates", offset=offset, timeout=30)["result"]
+        except Exception as e:
+            print("Connection problem:", e)
+            time.sleep(5)
+            continue
+        for update in updates:
+            offset = update["update_id"] + 1
+            message = update.get("message") or {}
+            chat_id = (message.get("chat") or {}).get("id")
+            if not chat_id:
+                continue
+
+            text = message.get("text")
+            voice = message.get("voice") or message.get("audio")
+
+            if voice and not text:
+                try:
+                    mime = voice.get("mime_type", "audio/ogg")
+                    text = transcribe_voice(gemini_client, voice["file_id"], mime)
+                    print("Voice:", text)
+                except Exception as e:
+                    print("Voice error:", e)
+                    call("sendMessage", chat_id=chat_id, text="Voice note clear-a kekkala, konjam thirumba anuppureengala?")
+                    continue
+            elif text:
+                print("Message:", text)
+
+            if not text:
+                continue
+
+            # 1. Check worker commands (/done, /summary)
+            if text.strip().startswith("/") and handle_worker_command(str(chat_id), text):
+                continue
+
+            # 2. Check post-job customer steps (CONFIRM -> PDF+UPI, PAID -> Rating, 1-5 -> Save)
+            handled, post_reply, pdf_path = handle_customer_post_job_reply(str(chat_id), text)
+            if handled:
+                if pdf_path and pdf_path.exists():
+                    send_pdf(chat_id, pdf_path, caption=f"Verified Invoice {pdf_path.stem}")
+                call("sendMessage", chat_id=chat_id, text=post_reply)
+                print("Saatchi (Post-Job):", post_reply)
+                continue
+
+            # 3. Normal AI Agent conversation (Inquiry -> Quote -> Booking)
+            try:
+                reply = agent.handle_message(f"+{chat_id}", text)
+            except Exception as e:
+                print("Agent error:", e)
+                reply = "Sorry, a small problem. Please try again."
+
+            try:
+                call("sendMessage", chat_id=chat_id, text=reply)
+                print("Saatchi:", reply)
+                notify_worker(text, reply)
+            except Exception as e:
+                print("Send failed:", e)
+
+
+if __name__ == "__main__":
+    main()
