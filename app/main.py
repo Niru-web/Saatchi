@@ -73,3 +73,11 @@ def worker_public_profile():
     </body>
     </html>
     """
+import os
+import threading
+from telegram_bot import main as run_telegram_bot
+
+@app.on_event("startup")
+def start_telegram_in_background():
+    if os.getenv("TELEGRAM_BOT_TOKEN"):
+        threading.Thread(target=run_telegram_bot, daemon=True).start()
