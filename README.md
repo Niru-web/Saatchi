@@ -1,68 +1,22 @@
-# Saatchi - 24/7 AI admin agent for contract workers
+# Saatchi — 24/7 AI Admin Agent for Contract Workers
 
-Saatchi answers a worker's customers on WhatsApp, day and night. It remembers each customer by phone number,
-answers from the worker's own price list and policies, gives quotes, books jobs on the worker's calendar
-and passes anything unusual to the worker.
+Saatchi is an end-to-end AI administrator for independent contract workers (electricians, plumbers, painters, technicians) on **Telegram** and **WhatsApp**. Built with **Python, FastAPI, and Google Gemini**, it handles the entire job lifecycle in Tamil, Tanglish, and English without requiring workers to install a separate app.
 
-## How one message flows
+## Key Features
+- **24/7 Multilingual Inquiry & Voice Agent:** Responds within seconds to text and **Tamil/Tanglish voice notes** using Gemini audio transcription.
+- **Rate-Card Quoting & Grounded Catalog:** Calculates accurate labour estimates from `data/worker.json` and escalates complex/on-site jobs to the worker.
+- **Smart Scheduling & Customer Memory:** Remembers repeat customers (name, address, job history), checks holidays/free slots, books jobs (`JOB-XXXX`), and sends instant worker alerts.
+- **Verified Work Record & PDF/UPI Invoicing:** Workers log completion (`/done`), customers verify (`CONFIRM`), and Saatchi generates a **ReportLab PDF invoice** with an embedded **UPI payment QR code**.
+- **Ratings & Public Worker QR Profile:** Collects post-payment 1–5 star ratings and displays verified job stats on a live web profile (`/profile`) with a scannable QR code.
 
-```
-WhatsApp (Twilio) -> FastAPI webhook -> Context assembler -> Gemini agent -> tools -> reply
-                                          |-- customer memory (keyed by E.164 phone)
-                                          |-- knowledge store (services, prices, policies, FAQ)
-                                          |-- recent conversation turns
-```
+## Architecture Flow
+`Telegram / WhatsApp -> Context Assembler (Customer Memory + Rate Card + History) -> Gemini Function-Calling Agent -> Tools (Quotes, Slots, Booking, Alerts) -> Post-Job Pipeline (Work Verification -> PDF + UPI QR -> Ratings -> Public Profile)`
 
-## Project layout
-
-| Path | What it does |
-| --- | --- |
-| `app/phone.py` | Normalises phone numbers to E.164 (`+919876543210`) |
-| `app/memory.py` | Customer memory: profile, jobs, notes, preferences, open tickets, recent turns (MongoDB or local JSON) |
-| `app/knowledge.py` | Knowledge store: searches `data/knowledge/*.md` |
-| `app/context.py` | Context assembler: system rules + memory + retrieved docs + recent turns |
-| `app/tools.py` | Agent tools: free slots, booking, quotes, profile updates, escalation to worker |
-| `app/calendar_tool.py` | Worker calendar (local JSON now, Google Calendar next) |
-| `app/agent.py` | Gemini function-calling loop for one turn |
-| `app/main.py` | FastAPI server with the Twilio WhatsApp webhook |
-| `chat.py` | Talk to the agent in your terminal |
-| `data/worker.json` | The worker's profile, hours and rate card |
-
-## Setup (Windows)
-
-```
-cd project\saatchi
+## Quick Start (Windows)
+```powershell
+git clone https://github.com/Niru-web/Saatchi.git
+cd Saatchi
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env
-```
-
-Open `.env` and paste your Gemini API key from https://aistudio.google.com/apikey
-
-## Run
-
-Offline checks (no API key needed):
-```
-python test_offline.py
-```
-
-Chat in the terminal:
-```
-python chat.py
-```
-
-WhatsApp server:
-```
-uvicorn app.main:app --reload --port 8000
-```
-Expose it with `ngrok http 8000`, then in the Twilio Console (Messaging > Try it out > WhatsApp sandbox)
-set "When a message comes in" to `https://<your-ngrok-url>/webhook/whatsapp` (POST).
-
-## Next steps
-
-- Send escalations and a daily summary to the worker on WhatsApp
-- Google Calendar API instead of the local calendar
-- Voice notes: speech-to-text for Tamil
-- Invoices with UPI payment links, reminders, ratings and the public profile page
-- MongoDB Atlas Vector Search for the knowledge store
