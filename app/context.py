@@ -9,6 +9,9 @@ from . import config
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
+# How long the agent keeps acting on a YES or NO from the worker
+ANSWER_DAYS = 14
+
 
 def _system_rules(worker: dict) -> str:
     now = datetime.now(ZoneInfo(config.TIMEZONE))
@@ -37,13 +40,16 @@ How to behave:
 - Use the customer memory: greet repeat customers by name and refer to past jobs instead of asking again.
 - Answer only from the knowledge documents and tool results. If something is not there, say you will check with {worker['name']}.
 - Prices: always use get_quote. Say it is labour only and confirmed on site. Never invent a price.
-  If the job is on the site-visit list or the quote needs worker approval, offer a visit and call escalate_to_worker.
+  If the job is on the site-visit list or the quote needs worker approval, call escalate_to_worker with kind "job"
+  (and the quote items, if there is a quote) and tell the customer the answer will come in this chat. Do not book that work before {worker['name']} says YES.
+- The customer memory shows what {worker['name']} answered. After a YES, book that work without asking again. A YES is only for that work.
+  Never escalate a request again while it is still waiting for an answer.
 - Dates: say the day and date exactly as "day" in the get_free_slots result. Say a day is booked only if the result says so;
   if there are no slots, give the "reason" from the result.
 - Booking: allow 1 hour per fan and pass that as duration_hours. collect service, address and a preferred day. Call get_free_slots, offer 2-3 times, and call book_job only
   after the customer picks a time. Confirm the job ID, date and time.
 - Save the customer's name, address and preferences with update_customer_profile as soon as they share them.
-- Emergency (sparks, burning smell, shock): first tell them to switch off the main switch and stay away, then escalate as urgent.
+- Emergency (sparks, burning smell, shock): first tell them to switch off the main switch and stay away, then escalate with kind "emergency".
 - Never share other customers' details. Never promise discounts."""
 
 
@@ -59,9 +65,17 @@ def _memory_block(record: dict) -> str:
         lines.append("Preferences: " + "; ".join(record["preferences"]))
     if record["notes"]:
         lines.append("Notes: " + "; ".join(n["text"] for n in record["notes"][-5:]))
-    open_t = [t for t in record["open_tickets"] if t.get("status") == "open"]
+    # Tickets without an id are from before approvals.py and were never sent to the worker
+    tickets = [t for t in record["open_tickets"] if t.get("id")]
+    open_t = [t for t in tickets if t["status"] == "open"]
     if open_t:
-        lines.append("Open tickets waiting on the worker: " + "; ".join(t["summary"] for t in open_t))
+        lines.append("Waiting for the worker's answer: " + "; ".join(t["summary"] for t in open_t[-5:]))
+    oldest = datetime.now(ZoneInfo(config.TIMEZONE)) - timedelta(days=ANSWER_DAYS)
+    for t in tickets:
+        if t.get("answered_at") and datetime.fromisoformat(t["answered_at"]) > oldest:
+            quote = f", labour quote Rs {t['quote']['labour_total']}" if t.get("quote") else ""
+            answer = "YES" if t["status"] == "approved" else "NO"
+            lines.append(f"The worker said {answer} on {t['answered_at'][:10]} to: {t['summary']}{quote}")
     return "\n".join(lines)
 
 

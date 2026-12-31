@@ -11,7 +11,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import reminders
+from app import approvals, reminders
 from app.agent import SaatchiAgent  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -159,13 +159,20 @@ def main():
     offset = 0
     while True:
         try:
-            updates = call("getUpdates", offset=offset, timeout=30)["result"]
+            updates = call("getUpdates", offset=offset, timeout=30,
+                           allowed_updates='["message", "callback_query"]')["result"]
         except Exception as e:
             print("Connection problem:", e)
             time.sleep(5)
             continue
         for update in updates:
             offset = update["update_id"] + 1
+            if update.get("callback_query"):
+                try:
+                    approvals.handle_tap(call, update["callback_query"], WORKER_CHAT_ID, agent.worker["name"])
+                except Exception as e:
+                    print("Button error:", type(e).__name__, e)
+                continue
             message = update.get("message") or {}
             chat_id = (message.get("chat") or {}).get("id")
             if not chat_id:
@@ -224,6 +231,12 @@ def main():
                 notify_worker(text, reply)
             except Exception as e:
                 print("Send failed:", e)
+
+        # Runs at least every 30 seconds, so a request that could not be sent is tried again
+        try:
+            approvals.send_pending(call, WORKER_CHAT_ID)
+        except Exception as e:
+            print("Worker requests check failed:", type(e).__name__)
 
 
 if __name__ == "__main__":
