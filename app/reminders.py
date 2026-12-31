@@ -33,7 +33,7 @@ def due_reminder(event: dict, now: datetime) -> str | None:
     opens = datetime.combine(evening, EVENING_START, _TZ)
     if opens <= now < datetime.combine(evening, EVENING_END, _TZ):
         # Someone who booked this same evening does not need to be told again
-        booked_at = event.get("booked_at")
+        booked_at = event.get("moved_at") or event.get("booked_at")
         if not booked_at or datetime.fromisoformat(booked_at) < opens:
             return DAY_BEFORE
     return None
@@ -61,6 +61,11 @@ def send_due(send, now: datetime | None = None) -> int:
             kind = due_reminder(event, now)
             # Claim before sending: during a redeploy two servers run together, and only one may send
             if not kind or event.get(kind) or not storage.claim("calendar", event["id"], kind):
+                continue
+            # Read it again: the customer may have cancelled or moved it a moment ago
+            event = storage.get("calendar", event["id"])
+            if due_reminder(event, now) != kind:
+                storage.release("calendar", event["id"], kind)
                 continue
             try:
                 send(event["phone"].lstrip("+"), reminder_text(event, kind))

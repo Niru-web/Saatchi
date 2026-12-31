@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import calendar_tool, config, storage
+from . import bookings, calendar_tool, config, language, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -31,6 +31,7 @@ DECLARATIONS = [
             "properties": {
                 "date": {"type": "string", "description": "Date as YYYY-MM-DD"},
                 "duration_hours": {"type": "number", "description": "Expected job length in hours, default 1"},
+                "job_id": {"type": "string", "description": "Only when moving a booking: its job ID"},
             },
             "required": ["date"],
         },
@@ -49,6 +50,33 @@ DECLARATIONS = [
                 "details": {"type": "string", "description": "Anything the worker should know before arriving"},
             },
             "required": ["date", "start_time", "service", "address"],
+        },
+    },
+    {
+        "name": "cancel_booking",
+        "description": "Cancel one of this customer's bookings, only when they clearly ask to cancel it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "e.g. JOB-4E094E, from the customer memory"},
+                "reason": {"type": "string", "description": "Only if the customer said why"},
+            },
+            "required": ["job_id"],
+        },
+    },
+    {
+        "name": "reschedule_booking",
+        "description": ("Move one of this customer's bookings to another time. Call it only after the customer picked "
+                        "a time from get_free_slots. Never cancel and book again to move a booking."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "e.g. JOB-4E094E, from the customer memory"},
+                "date": {"type": "string", "description": "New date, YYYY-MM-DD"},
+                "start_time": {"type": "string", "description": "New start, HH:MM, 24-hour, one of the free slots"},
+                "reason": {"type": "string", "description": "Only if the customer said why"},
+            },
+            "required": ["job_id", "date", "start_time"],
         },
     },
     {
@@ -103,10 +131,13 @@ def _now() -> str:
 class ToolRunner:
     """Runs one tool call for one customer."""
 
-    def __init__(self, worker: dict, record: dict):
+    def __init__(self, worker: dict, record: dict, lang: str = language.TANGLISH):
         self.worker = worker
         self.record = record  # customer memory record, updated in place
         self.phone = record["_id"]
+        self.lang = lang
+        self.booked = []   # job IDs booked in this turn
+        self.replies = []  # exact answers for the customer, used instead of the model's own words
 
     def run(self, name: str, args: dict) -> dict:
         fn = getattr(self, f"_{name}", None)
@@ -117,13 +148,18 @@ class ToolRunner:
         except TypeError as e:
             return {"error": f"Bad arguments for {name}: {e}"}
 
-    def _get_free_slots(self, date, duration_hours=1.0):
+    def _get_free_slots(self, date, duration_hours=1.0, job_id=""):
+        event = storage.get("calendar", job_id.strip().upper()) if job_id else None
+        if event and event.get("phone") == self.phone:
+            length = datetime.fromisoformat(event["end"]) - datetime.fromisoformat(event["start"])
+            return calendar_tool.free_slots(self.worker, date, length.total_seconds() / 3600, ignore_job=event["id"])
         return calendar_tool.free_slots(self.worker, date, float(duration_hours or 1.0))
 
     def _book_job(self, date, start_time, service, address, duration_hours=1.0, details=""):
         result = calendar_tool.book(self.worker, self.phone, date, start_time,
                                     float(duration_hours or 1.0), service, address, details)
         if result.get("booked"):
+            self.booked.append(result["job_id"])
             self.record["jobs"].append({
                 "job_id": result["job_id"], "date": date, "time": start_time,
                 "service": service, "address": address, "status": "booked",
@@ -131,6 +167,38 @@ class ToolRunner:
             if address and not self.record.get("address"):
                 self.record["address"] = address
         return result
+
+    def _cancel_booking(self, job_id="", reason=""):
+        return self._booking_changed(
+            bookings.cancel(self.phone, job_id, self.record.get("name") or "", reason), "Cancel")
+
+    def _reschedule_booking(self, date, start_time, job_id="", reason=""):
+        return self._booking_changed(
+            bookings.move(self.worker, self.phone, date, start_time, job_id, self.record.get("name") or "", reason),
+            f"Move to {date} {start_time}")
+
+    def _booking_changed(self, res: dict, wish: str) -> dict:
+        """Write the customer's answer from what really happened in the calendar."""
+        result, event = res["result"], res["event"]
+        if result == bookings.NOT_FOUND:
+            return {"changed": False, "reason": "this customer has no such upcoming booking. Ask which one they mean",
+                    "upcoming_bookings": [{"job_id": e["id"], "service": e["service"], "time": bookings.when(e["start"])}
+                                          for e in bookings.upcoming(self.phone)]}
+        if result == bookings.SLOT_NOT_FREE:
+            return {"changed": False, "reason": "the new time is not free, the old booking is unchanged. Offer other times",
+                    "free_slots": res["free"]}
+        if result == bookings.SAME_TIME:
+            return {"changed": False, "reason": "the booking is already at this time. Ask for the new time"}
+        if result == bookings.TOO_LATE:
+            summary = f"{wish}: {event['id']}, {event['service']}, {bookings.when(event['start'])}"
+            if not any(t["summary"] == summary for t in self.record["open_tickets"]):
+                self._escalate_to_worker("Customer asked less than 2 hours before the slot. It is still booked.",
+                                         summary, kind="other")
+        self.replies.append(bookings.text(result, self.lang, self.worker["name"], event, res.get("old_start", "")))
+        for job in self.record["jobs"]:
+            if job["job_id"] == event["id"]:
+                bookings.update_job(job, event)
+        return {"changed": result in (bookings.CANCELLED, bookings.MOVED), "result": result}
 
     def _get_quote(self, items):
         card = self.worker["rate_card"]

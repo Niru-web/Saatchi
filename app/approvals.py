@@ -111,6 +111,34 @@ def send_pending(call, worker_chat_id: str) -> int:
     return sent
 
 
+def send_notices(call, worker_chat_id: str) -> int:
+    """Tell the worker about cancelled and moved bookings (see bookings.py). Returns how many messages were sent."""
+    if not worker_chat_id:
+        return 0
+    sent = 0
+    for event in storage.all_docs("calendar"):
+        notice = event.get("worker_notice")
+        # Taking the notice off first: during a redeploy two servers run together, and only one may send it
+        if not notice or not storage.change_if("calendar", event["id"], {"worker_notice": notice}, {}, ["worker_notice"]):
+            continue
+        try:
+            call("sendMessage", chat_id=worker_chat_id, text=notice[-4000:])
+            sent += 1
+        except Exception as e:
+            print("Worker notice failed:", event["id"], type(e).__name__)
+            if not _cannot_deliver(e):
+                _put_back(event["id"], notice)
+    return sent
+
+
+def _put_back(job_id: str, notice: str) -> None:
+    for _ in range(3):
+        newer = (storage.get("calendar", job_id) or {}).get("worker_notice")
+        if storage.change_if("calendar", job_id, {"worker_notice": newer},
+                             {"worker_notice": f"{notice}\n\n{newer}" if newer else notice}):
+            return
+
+
 def _save_on_customer(ticket: dict, message: str = "") -> None:
     """Put the worker's answer in the customer's memory, so the agent knows it in the next turn."""
     record = storage.get("customers", ticket["customer_phone"])

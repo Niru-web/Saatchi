@@ -4,7 +4,7 @@ import json
 from google import genai
 from google.genai import types
 
-from . import config
+from . import bookings, config, language
 from .context import ContextAssembler
 from .knowledge import KnowledgeStore
 from .memory import CustomerMemory
@@ -22,11 +22,15 @@ class SaatchiAgent:
         self.worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
         self.memory = CustomerMemory()
         self.assembler = ContextAssembler(self.worker, KnowledgeStore())
+        self.new_jobs = []  # job IDs booked in the last turn
         self.tools = [types.Tool(function_declarations=DECLARATIONS)]
 
     def handle_message(self, raw_phone: str, message: str) -> str:
+        self.new_jobs = []
         phone = normalize_phone(raw_phone)
         record = self.memory.load(phone)
+        bookings.sync_jobs(record)
+        lang = language.detect(message) or language.of_customer(record)
         system, recent = self.assembler.build(record, message)
 
         contents = [
@@ -41,7 +45,8 @@ class SaatchiAgent:
             temperature=0.3,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        runner = ToolRunner(self.worker, record)
+        runner = ToolRunner(self.worker, record, lang)
+        self.new_jobs = runner.booked
         reply = ""
         for _ in range(MAX_TOOL_ROUNDS):
             resp = self.client.models.generate_content(model=config.GEMINI_MODEL, contents=contents, config=cfg)
@@ -52,15 +57,34 @@ class SaatchiAgent:
             contents.append(resp.candidates[0].content)
             parts = []
             for call in calls:
-                result = runner.run(call.name, dict(call.args or {}))
+                try:
+                    result = runner.run(call.name, dict(call.args or {}))
+                except Exception as e:
+                    if not runner.replies:
+                        raise
+                    # An earlier call in this turn did change a booking, and the customer must hear that
+                    print("Tool failed:", call.name, type(e).__name__)
+                    break
                 print(f"  [tool] {call.name}({dict(call.args or {})}) -> {result}")
                 parts.append(types.Part.from_function_response(name=call.name, response={"result": result}))
+            if runner.replies:
+                # A booking was changed: the answer comes from the calendar, not from the model
+                reply = "\n\n".join(runner.replies)
+                break
             contents.append(types.Content(role="user", parts=parts))
 
         if not reply:
             reply = f"Sorry, I could not finish that. I have passed your message to {self.worker['name']}."
 
+        if not runner.replies:
+            reply = bookings.checked_reply(reply, phone, lang)
+
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)
-        self.memory.save(record)
+        try:
+            self.memory.save(record)
+        except Exception as e:
+            if not runner.replies:
+                raise
+            print("Saving the chat failed:", type(e).__name__)  # sync_jobs() corrects the memory next time
         return reply

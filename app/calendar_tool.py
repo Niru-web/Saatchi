@@ -11,7 +11,7 @@ from . import config, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 _DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-_lock = threading.Lock()
+lock = threading.Lock()  # held while a slot is checked and then taken
 
 
 def _parse_hm(text: str) -> time:
@@ -25,8 +25,9 @@ def day_label(day: date, today: date) -> str:
     return f"{text} ({near})" if near else text
 
 
-def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0) -> dict:
-    """Return free start times on a date, in 1-hour steps inside working hours."""
+def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0, ignore_job: str = "") -> dict:
+    """Return free start times on a date, in 1-hour steps inside working hours.
+    ignore_job: a booking that is being moved, so its own time counts as free."""
     try:
         day = datetime.strptime(date_str, "%Y-%m-%d").date()
     except ValueError:
@@ -43,7 +44,7 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0) -> dict
     end = datetime.combine(day, _parse_hm(wh["end"]), _TZ)
     length = timedelta(hours=duration_hours)
     busy = [(datetime.fromisoformat(e["start"]), datetime.fromisoformat(e["end"]))
-            for e in storage.all_docs("calendar") if e["date"] == date_str and e["status"] != "cancelled"]
+            for e in storage.all_docs("calendar") if e["date"] == date_str and e["status"] != "cancelled" and e["id"] != ignore_job]
 
     slots, t, too_late = [], start, True
     while t + length <= end:
@@ -66,7 +67,7 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0) -> dict
 def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours: float,
          service: str, address: str, details: str) -> dict:
     """Book a slot after checking it is still free."""
-    with _lock:
+    with lock:
         available = free_slots(worker, date_str, duration_hours)
         if "error" in available:
             return available
