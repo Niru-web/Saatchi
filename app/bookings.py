@@ -77,9 +77,11 @@ def text(kind: str, lang: str, worker_name: str, event: dict, old_start: str = "
 
 
 def upcoming(phone: str, now: datetime | None = None) -> list[dict]:
+    """Booked, not started yet, and not closed with /done. Only these may be shown as bookings or changed."""
     now = now or datetime.now(_TZ)
+    done = {r["job_id"] for r in storage.all_docs("work_records")}
     events = [e for e in storage.all_docs("calendar") if e.get("phone") == phone and e.get("status") == "booked"
-              and datetime.fromisoformat(e["start"]) > now]
+              and datetime.fromisoformat(e["start"]) > now and e["id"] not in done]
     return sorted(events, key=lambda e: datetime.fromisoformat(e["start"]))
 
 

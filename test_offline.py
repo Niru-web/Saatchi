@@ -642,6 +642,73 @@ def test_leave_by_voice_through_the_bot_loop():
     assert "leave pottachu" in run(777)[0] and worker_day.is_leave(tomorrow)
 
 
+def test_past_jobs_are_not_upcoming():
+    """A job from an earlier day that was never closed with /done stays "booked" in the calendar."""
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    now = datetime.now(calendar_tool._TZ)
+
+    def job(job_id, start, service, status="booked"):
+        storage.add("calendar", {"id": job_id, "date": start.date().isoformat(), "start": start.isoformat(),
+                                 "end": (start + timedelta(hours=1)).isoformat(), "phone": PHONE, "service": service,
+                                 "address": "Adyar", "status": status})
+    job("JOB-PAST", now - timedelta(days=2), "Switch board")
+    job("JOB-PASTDONE", now - timedelta(days=3), "Tube light")
+    job("JOB-PASTGONE", now - timedelta(days=4), "Geyser", "cancelled")
+    job("JOB-STARTED", now - timedelta(minutes=5), "Inverter")
+    job("JOB-EARLY", now + timedelta(days=4), "MCB")  # finished before its date
+    for job_id in ("JOB-PASTDONE", "JOB-EARLY"):
+        storage.add("work_records", {"job_id": job_id, "customer_chat_id": "1", "status": "closed"})
+
+    def memory():
+        record = CustomerMemory().load(PHONE)
+        bookings.sync_jobs(record)
+        return record, context._memory_block(record)
+
+    record, block = memory()
+    assert "Upcoming bookings:\n  none" in block, block
+    job("JOB-NEXT", now + timedelta(days=5), "Ceiling fan")
+    record, block = memory()
+    upcoming, earlier = block.split("Earlier jobs")
+    assert "JOB-NEXT" in upcoming and upcoming.count("JOB-") == 1, block
+    assert "Switch board (over)" in earlier and "booked" not in earlier and "JOB-PAST " not in earlier
+    assert "Geyser (cancelled)" in earlier
+    assert [e["id"] for e in bookings.upcoming(PHONE)] == ["JOB-NEXT"]
+
+    # No new times, no cancel and no move for a past job
+    before = storage.all_docs("calendar")
+    runner = ToolRunner(worker, record)
+    day = _future_day(worker, 10).isoformat()
+    for job_id in ("JOB-PAST", "JOB-STARTED", "JOB-EARLY"):
+        for name, args in (("get_free_slots", {"date": day}), ("cancel_booking", {}),
+                           ("reschedule_booking", {"date": day, "start_time": "10:00"})):
+            res = runner.run(name, {"job_id": job_id, **args})
+            assert "slots" not in res and [b["job_id"] for b in res["upcoming_bookings"]] == ["JOB-NEXT"], (name, res)
+    assert not runner.replies and storage.all_docs("calendar") == before
+    assert runner.run("get_free_slots", {"date": day, "job_id": "JOB-NEXT"})["slots"]
+    # The booking list that code writes itself
+    assert "JOB-PAST" not in bookings.checked_reply("Your booking is cancelled", PHONE, "english")
+
+    # The worker sees it in the morning summary until /done, and nothing was changed by that
+    today = now.date()
+    text = worker_day.summary_text(today)
+    old = text.split("Mudikkaadha pazhaya jobs")[1]
+    assert "JOB-PAST -" in old and "/done JOB-PAST" in old, text
+    assert not any(j in old for j in ("JOB-PASTDONE", "JOB-PASTGONE", "JOB-NEXT", "JOB-EARLY"))
+    assert "JOB-STARTED" not in worker_day.summary_text((now - timedelta(minutes=5)).date()).split("pazhaya jobs")[1]
+    assert storage.all_docs("calendar") == before
+    post_job.create_work_record("JOB-PAST", 700, "ok", fallback_chat_id="1")
+    assert "pazhaya jobs" not in worker_day.summary_text((now - timedelta(minutes=5)).date())
+
+    # Very many of them still fit in one Telegram message
+    post_job.create_work_record("JOB-STARTED", 700, "ok", fallback_chat_id="1")  # just after midnight it is an old job
+    for n in range(40):
+        job(f"JOB-X{n:03}", now - timedelta(days=60 - n), "Long service name " * 20)
+        job(f"JOB-NOW{n:03}", now.replace(hour=12), "Long service name " * 20)
+    text = worker_day.summary_text(today)
+    assert len(text) <= 4000 and "Innum 30 job" in text and "/done JOB-X000" in text
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -761,4 +828,5 @@ if __name__ == "__main__":
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
+    test_past_jobs_are_not_upcoming()
     print("All offline tests passed")

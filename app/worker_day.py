@@ -56,7 +56,38 @@ def _set_leave(day: date, leave: bool) -> None:
 
 # --- Morning summary -----------------------------------------------------------------------------------------------
 
+MAX_OLD_JOBS = 10
+
+
+def unfinished_before(day: date) -> list[dict]:
+    """Jobs from earlier days that were neither cancelled nor closed with /done, oldest first."""
+    done = {r["job_id"] for r in storage.all_docs("work_records")}
+    jobs = [e for e in storage.all_docs("calendar")
+            if e["date"] < day.isoformat() and e["status"] == "booked" and e["id"] not in done]
+    return sorted(jobs, key=lambda e: datetime.fromisoformat(e["start"]))
+
+
+def _old_jobs_text(day: date) -> str:
+    jobs = unfinished_before(day)
+    if not jobs:
+        return ""
+    lines = []
+    for e in jobs[:MAX_OLD_JOBS]:
+        d = date.fromisoformat(e["date"])
+        name = (storage.get("customers", e["phone"]) or {}).get("name") or "Customer"
+        lines.append(f"• {e['id']} - {d.day} {d:%B}, {name[:30]}, {e['service'][:60]}")
+    if len(jobs) > MAX_OLD_JOBS:
+        lines.append(f"• Innum {len(jobs) - MAX_OLD_JOBS} job irukku")
+    return ("\n\n📌 Mudikkaadha pazhaya jobs:\n" + "\n".join(lines)
+            + f"\n\nVelai mudinjirundha close pannunga, e.g.\n/done {jobs[0]['id']} 700 velai mudinjadhu")
+
+
 def summary_text(day: date) -> str:
+    old = _old_jobs_text(day)
+    return _today_text(day)[:4000 - len(old)] + old  # Telegram allows 4096 characters
+
+
+def _today_text(day: date) -> str:
     jobs = jobs_on(day)
     text = f"☀️ Kaalai vanakkam! Innaiku {_day_text(day)}.\n\n"
     if is_leave(day):
@@ -68,7 +99,7 @@ def summary_text(day: date) -> str:
         return text + "Innaiku job edhuvum book aagala."
     else:
         text += f"Innaiku {len(jobs)} job:\n\n"
-    return (text + _job_lines(jobs))[:4000]  # Telegram allows 4096 characters
+    return text + _job_lines(jobs)
 
 
 def send_summary(send, worker_chat_id: str, now: datetime | None = None) -> bool:

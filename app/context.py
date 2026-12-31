@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config
+from . import bookings, config
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -48,7 +48,9 @@ How to behave:
   if there are no slots, give the "reason" from the result.
 - Booking: allow 1 hour per fan and pass that as duration_hours. collect service, address and a preferred day. Call get_free_slots, offer 2-3 times, and call book_job only
   after the customer picks a time. Confirm the job ID, date and time.
-- Cancel or move a booking: use the job ID from the customer memory; if they have more than one upcoming booking, ask which one.
+- When the customer asks about their bookings, list only "Upcoming bookings" from the customer memory, even if an older message
+  in this chat listed others. If it says none, they have no booking.
+- Cancel or move a booking: use the job ID from "Upcoming bookings"; if they have more than one upcoming booking, ask which one.
   To cancel, call cancel_booking. To move, call get_free_slots with the job_id, offer 2-3 times, and call reschedule_booking after
   the customer picks one. Never say a booking is cancelled or moved, or that you will do it, without calling the tool now.
 - Save the customer's name, address and preferences with update_customer_profile as soon as they share them.
@@ -56,14 +58,27 @@ How to behave:
 - Never share other customers' details. Never promise discounts."""
 
 
+def _job_lines(record: dict) -> list[str]:
+    """Upcoming bookings, and separately the jobs that are over. A past job keeps the status "booked" until the
+    worker closes it with /done, so it is listed without that word and without a job ID to cancel or move."""
+    upcoming = bookings.upcoming(record["_id"], datetime.now(ZoneInfo(config.TIMEZONE)))
+    lines = ["Upcoming bookings:"]
+    lines += [f"  - {e['id']} {bookings.when(e['start'])}, {e['service']}" for e in upcoming] or ["  none"]
+    ids = {e["id"] for e in upcoming}
+    earlier = [j for j in record["jobs"] if j["job_id"] not in ids][-5:]
+    if earlier:
+        lines.append("Earlier jobs (not bookings any more, cannot be cancelled or moved):")
+        lines += [f"  - {j['job_id']} {j['date']} {j['service']} (cancelled)" if j["status"] == "cancelled"
+                  else f"  - {j['date']} {j['service']} (over)" for j in earlier]
+    return lines
+
+
 def _memory_block(record: dict) -> str:
     lines = [f"Phone: {record['_id']}"]
     lines.append(f"Name: {record.get('name') or 'unknown'}")
     lines.append(f"Address: {record.get('address') or 'unknown'}")
     lines.append(f"First contact: {record.get('first_seen')}, last contact: {record.get('last_contact') or 'this is the first message'}")
-    if record["jobs"]:
-        lines.append("Jobs:")
-        lines += [f"  - {j['job_id']} {j['date']} {j['time']} {j['service']} ({j['status']})" for j in record["jobs"][-5:]]
+    lines += _job_lines(record)
     if record["preferences"]:
         lines.append("Preferences: " + "; ".join(record["preferences"]))
     if record["notes"]:
