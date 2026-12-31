@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from app import approvals, calendar_tool, config, context, language, post_job, ratings, reminders, storage
+from app import agent as agent_module, approvals, bookings, calendar_tool, config, context, language, post_job, ratings, reminders, storage
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -313,6 +313,186 @@ def test_accidental_rating():
     assert reply("4") and storage.get("work_records", "JOB-B")["rating"] == 4
 
 
+PHONE = "+919000000009"
+
+
+def _future_day(worker, days=7):
+    d = datetime.now(calendar_tool._TZ).date() + timedelta(days=days)
+    while d.strftime("%a") not in worker["working_hours"]["days"]:
+        d += timedelta(days=1)
+    return d
+
+
+def _check_bookings(worker):
+    """Cancel and move, on whichever storage is in use."""
+    tz = calendar_tool._TZ
+    d1 = _future_day(worker)
+    d2 = _future_day(worker, (d1 - datetime.now(tz).date()).days + 1)
+    day, next_day = d1.isoformat(), d2.isoformat()
+
+    def book(at, hours=1):
+        res = calendar_tool.book(worker, PHONE, day, at, hours, "Fan", "Adyar", "")
+        assert res["booked"], res
+        return res["job_id"]
+
+    def free(on):
+        return calendar_tool.free_slots(worker, on)["slots"]
+
+    # change_if: all or nothing
+    a = book("13:00")
+    assert not storage.change_if("calendar", a, {"status": "booked", "phone": "+1"}, {"status": "x"}, ["date"])
+    assert not storage.change_if("calendar", "JOB-NONE", {}, {"status": "x"}) and not storage.get("calendar", "JOB-NONE")
+    assert storage.get("calendar", a)["status"] == "booked" and storage.get("calendar", a)["date"] == day
+
+    # Only the customer's own booking
+    before = storage.get("calendar", a)
+    assert bookings.cancel("+915550000000", a)["result"] == bookings.NOT_FOUND
+    assert bookings.move(worker, "+915550000000", next_day, "13:00", a)["result"] == bookings.NOT_FOUND
+    assert storage.get("calendar", a) == before
+
+    # Move: the old time is free, the new one is not, and the reminders start again
+    assert storage.claim("calendar", a, reminders.DAY_BEFORE)
+    assert bookings.move(worker, PHONE, day, "13:00", a)["result"] == bookings.SAME_TIME
+    res = bookings.move(worker, PHONE, next_day, "15:00", a, "Meena")
+    assert res["result"] == bookings.MOVED and "13:00" in free(day) and "15:00" not in free(next_day)
+    assert reminders.DAY_BEFORE not in storage.get("calendar", a)
+
+    # A taken time: nothing changes. A 2 hour job can move by 1 hour, over its own old time
+    b = book("13:00", 2)
+    before = storage.get("calendar", b)
+    assert bookings.move(worker, PHONE, next_day, "14:00", b)["result"] == bookings.SLOT_NOT_FREE
+    assert bookings.move(worker, PHONE, "2020-01-01", "10:00", b)["result"] == bookings.SLOT_NOT_FREE
+    assert bookings.move(worker, PHONE, "rubbish", "10:00", b)["result"] == bookings.SLOT_NOT_FREE
+    assert storage.get("calendar", b) == before
+    assert bookings.move(worker, PHONE, day, "14:00", b)["result"] == bookings.MOVED
+    assert "13:00" in free(day) and "14:00" not in free(day) and "15:00" not in free(day)
+
+    # Cancel: once, and the time is free again
+    assert bookings.cancel(PHONE, b.lower())["result"] == bookings.CANCELLED and "15:00" in free(day)
+    assert bookings.cancel(PHONE, b)["result"] == bookings.ALREADY_CANCELLED
+    assert bookings.move(worker, PHONE, day, "16:00", b)["result"] == bookings.ALREADY_CANCELLED
+
+    # The 2 hour rule, and finished jobs
+    start = datetime.fromisoformat(storage.get("calendar", a)["start"])
+    assert bookings.cancel(PHONE, a, now=start - timedelta(minutes=119))["result"] == bookings.TOO_LATE
+    assert bookings.cancel(PHONE, a, now=start)["result"] == bookings.NOT_FOUND
+    assert storage.get("calendar", a)["status"] == "booked"
+
+    # The worker hears about every change, once, also after a network problem
+    sent, broken = [], [True]
+
+    def call(method, **params):
+        if broken[0]:
+            raise TimeoutError()
+        sent.append(params)
+    assert approvals.send_notices(call, "") == 0 and approvals.send_notices(call, "777") == 0
+    broken[0] = False
+    assert approvals.send_notices(call, "777") == 2 and approvals.send_notices(call, "777") == 0
+    texts = "\n".join(p["text"] for p in sent)
+    assert all(p["chat_id"] == "777" for p in sent) and "Meena" in texts and "BOOKING CANCELLED" in texts
+    assert texts.count("BOOKING MOVED") == 2 and f"Pudhu neram: {bookings.when(start.isoformat())}" in texts
+    assert bookings.cancel(PHONE, a, now=start - timedelta(hours=2))["result"] == bookings.CANCELLED
+    assert approvals.send_notices(call, "777") == 1
+
+
+def test_cancel_and_move():
+    _reset_data()
+    _check_bookings(json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8")))
+
+
+def test_reminder_stops_after_cancel():
+    """Also when the customer cancels while the reminders are being sent."""
+    _reset_data()
+    tz = calendar_tool._TZ
+    now = datetime(2027, 1, 4, 18, 30, tzinfo=tz)
+    for job_id in ("JOB-A", "JOB-B", "JOB-C"):
+        storage.add("calendar", {"id": job_id, "date": "2027-01-05", "start": "2027-01-05T11:00:00+05:30",
+                                 "end": "2027-01-05T12:00:00+05:30", "phone": PHONE, "service": "Fan",
+                                 "address": "Adyar", "status": "booked"})
+    assert bookings.cancel(PHONE, "JOB-A", now=now)["result"] == bookings.CANCELLED
+    sent = []
+
+    def send(chat_id, text):
+        sent.append(text)
+        bookings.cancel(PHONE, "JOB-C", now=now)
+    assert reminders.send_due(send, now) == 1 and "JOB-B" in sent[0]
+    assert reminders.send_due(send, now + timedelta(hours=16, minutes=1)) == 1 and "JOB-B" in sent[1]
+
+
+def test_agent_never_claims_a_change_that_did_not_happen():
+    """The whole turn, with a fake AI model."""
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+
+    def turn(message, *answers):
+        """Each answer of the fake model is a text, or a list of (tool, arguments)."""
+        steps = []
+        for a in answers:
+            calls = [] if isinstance(a, str) else [mock.Mock(args=args) for _, args in a]
+            for c, (name, _) in zip(calls, [] if isinstance(a, str) else a):
+                c.name = name
+            content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+            steps.append(mock.Mock(function_calls=calls, text=a if isinstance(a, str) else "",
+                                   candidates=[mock.Mock(content=content)]))
+        agent.client.models.generate_content = mock.Mock(side_effect=steps)
+        return agent.handle_message(PHONE, message)
+
+    day = _future_day(worker).isoformat()
+    args = {"date": day, "start_time": "10:00", "service": "Fan", "address": "Adyar"}
+    assert turn("Naalaiku 10 mani", [("book_job", args)], "Booked!") == "Booked!" and len(agent.new_jobs) == 1
+    job = agent.new_jobs[0]
+
+    def status():
+        return storage.get("calendar", job)["status"]
+
+    # The model only says it: the customer gets the real bookings
+    for claim in ("Your booking is cancelled.", f"Done! {job} has been canceled", "Cancel pannitten!", "Booking cancel aagiduchu",
+                  "Unga booking-a cancel pannidaren", "உங்கள் புக்கிங் ரத்து செய்யப்பட்டது", "Your booking has been moved to 5 PM",
+                  "Reschedule pannitten", "Booking-a 5 PM-ku maathitten"):
+        reply = turn("cancel pannunga", claim)
+        assert job in reply and "maatramum pannala" in reply, (claim, reply)
+    assert status() == "booked"
+    # No claim: the reply is not touched
+    for text in ("You can cancel up to 2 hours before.", "Bookings can be cancelled up to 2 hours before.",
+                 "It has not been cancelled.", "Endha booking cancel pannanum?", "Cancel panna mudiyum", "Seri, sollunga"):
+        assert turn("cancel panna mudiyuma?", text) == text
+
+    # A database problem: no "cancelled", and nothing changed
+    with mock.patch.object(storage, "change_if", side_effect=TimeoutError()):
+        try:
+            turn("cancel", [("cancel_booking", {"job_id": job})], "Your booking is cancelled")
+            raise AssertionError("the error must reach telegram_bot.py")
+        except TimeoutError:
+            assert status() == "booked"
+
+    # Moving to a time that is not free
+    calendar_tool.book(worker, "+1234567890", day, "12:00", 1, "x", "y", "")
+    move = {"job_id": job, "date": day, "start_time": "12:00"}
+    assert "12:00 is taken" in turn("12 manikku maathunga", [("reschedule_booking", move)], "12:00 is taken")
+    # The real move and cancel, in the customer's language, and still told when saving the chat fails
+    reply = turn("Please move my booking to 3 PM", [("reschedule_booking", {**move, "start_time": "15:00"})])
+    assert "Your booking is moved" in reply and "3:00 PM" in reply and "10:00 AM" in reply and agent.new_jobs == []
+    assert CustomerMemory().load(PHONE)["jobs"][0]["time"] == "15:00"
+    with mock.patch.object(agent.memory, "save", side_effect=TimeoutError()):
+        assert "ரத்து செய்யப்பட்டது" in turn("என் புக்கிங்கை ரத்து செய்யுங்கள்", [("cancel_booking", {"job_id": job})])
+    assert status() == "cancelled"
+    assert turn("Is my booking cancelled or not?", f"Yes, {job} was cancelled.") == f"Yes, {job} was cancelled."
+    assert CustomerMemory().load(PHONE)["jobs"][0]["status"] == "cancelled"  # corrected from the calendar
+
+    # Less than 2 hours before: still booked, and the worker is asked once
+    soon = datetime.now(calendar_tool._TZ) + timedelta(minutes=90)
+    storage.add("calendar", {"id": "JOB-SOON", "date": soon.date().isoformat(), "start": soon.isoformat(),
+                             "end": (soon + timedelta(hours=1)).isoformat(), "phone": PHONE, "service": "Fan",
+                             "address": "Adyar", "status": "booked"})
+    for _ in range(2):
+        assert "still booked" in turn("Please cancel my fan booking", [("cancel_booking", {"job_id": "JOB-SOON"})])
+    assert storage.get("calendar", "JOB-SOON")["status"] == "booked"
+    tickets = [t for t in storage.all_docs("worker_inbox") if "JOB-SOON" in t["summary"]]
+    assert len(tickets) == 1 and tickets[0]["kind"] == "other"
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -354,6 +534,7 @@ def _check_storage():
     assert storage.claim("calendar", job["job_id"], "flag") and not storage.claim("calendar", job["job_id"], "flag")
     storage.release("calendar", job["job_id"], "flag")
     assert storage.claim("calendar", job["job_id"], "flag")
+    _check_bookings(worker)
 
 
 def test_reminders():
@@ -428,4 +609,5 @@ def test_storage_mongodb():
 if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
+    test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
     print("All offline tests passed")

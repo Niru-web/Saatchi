@@ -78,17 +78,16 @@ def transcribe_voice(client: genai.Client, file_id: str, mime_type: str) -> str:
 def notify_worker(customer_msg: str, agent_reply: str):
     if not WORKER_CHAT_ID:
         return
-    if "JOB-" in agent_reply:
-        alert = (
-            "🔔 NEW JOB BOOKED (Saatchi Alert)\n\n"
-            f"Customer said: {customer_msg}\n\n"
-            f"Details:\n{agent_reply}"
-        )
-        try:
-            call("sendMessage", chat_id=WORKER_CHAT_ID, text=alert)
-            print("Worker alert sent!")
-        except Exception as e:
-            print("Worker alert failed:", e)
+    alert = (
+        "🔔 NEW JOB BOOKED (Saatchi Alert)\n\n"
+        f"Customer said: {customer_msg}\n\n"
+        f"Details:\n{agent_reply}"
+    )
+    try:
+        call("sendMessage", chat_id=WORKER_CHAT_ID, text=alert)
+        print("Worker alert sent!")
+    except Exception as e:
+        print("Worker alert failed:", e)
 
 
 def handle_paid(chat_id: str, job_id: str, worker_name: str) -> None:
@@ -295,13 +294,15 @@ def main():
             try:
                 call("sendMessage", chat_id=chat_id, text=reply)
                 print("Saatchi:", reply)
-                notify_worker(text, reply)
+                if agent.new_jobs:  # not for every reply with a job ID: that may be a cancelled one
+                    notify_worker(text, reply)
             except Exception as e:
                 print("Send failed:", e)
 
         # Runs at least every 30 seconds, so a request that could not be sent is tried again
         try:
             approvals.send_pending(call, WORKER_CHAT_ID)
+            approvals.send_notices(call, WORKER_CHAT_ID)
         except Exception as e:
             print("Worker requests check failed:", type(e).__name__)
 

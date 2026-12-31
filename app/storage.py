@@ -66,6 +66,14 @@ class _JsonBackend:
             self.update(name, {**doc, flag: True})
             return True
 
+    def change_if(self, name, key, expected, changes, remove):
+        with _lock:
+            doc = self.get(name, key)
+            if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+                return False
+            self.update(name, {k: v for k, v in {**doc, **changes}.items() if k not in remove})
+            return True
+
     def release(self, name, key, flag):
         with _lock:
             doc = self.get(name, key)
@@ -128,6 +136,15 @@ class _MongoBackend:
         # One atomic step, so two servers can never both claim the same flag
         return self.db[name].update_one({"_id": key, flag: {"$ne": True}}, {"$set": {flag: True}}).modified_count == 1
 
+    def change_if(self, name, key, expected, changes, remove):
+        # None in the filter also matches a missing field
+        step = {}
+        if changes:
+            step["$set"] = changes
+        if remove:
+            step["$unset"] = {f: "" for f in remove}
+        return self.db[name].update_one({"_id": key, **expected}, step).matched_count == 1
+
     def release(self, name, key, flag):
         self.db[name].update_one({"_id": key}, {"$unset": {flag: ""}})
 
@@ -174,6 +191,12 @@ def update(name: str, doc: dict) -> None:
 def claim(name: str, key: str, flag: str) -> bool:
     """Set a flag on a document. True only for the one caller that set it first."""
     return _backend().claim(name, key, flag)
+
+
+def change_if(name: str, key: str, expected: dict, changes: dict, remove: list[str] = ()) -> bool:
+    """Change a document in one atomic step, only if its fields still have the expected values (None: not set).
+    True only when it was really changed."""
+    return _backend().change_if(name, key, expected, changes, remove)
 
 
 def release(name: str, key: str, flag: str) -> None:

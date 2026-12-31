@@ -31,5 +31,8 @@ Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker
 ## Worker-only commands
 `/done JOB-XXXX 700 notes`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.
 
+## Cancel and reschedule
+Customers can cancel or move their own booking in the chat, up to 2 hours before it starts (`app/bookings.py`). The old time becomes free, its reminders stop, and the worker gets a message. Later than that the booking stays, and the request is passed to the worker. The confirmation is written by code after the database has changed, never by the AI model.
+
 ## Data storage
 Customers, bookings, work records and the worker inbox are kept in MongoDB when `MONGODB_URI` is set, otherwise in JSON files in `data/`. On Render the local files are reset on every redeploy, so set `MONGODB_URI` there. The first connection copies the existing JSON files into MongoDB once. Open `/health/db` to see which storage is in use and whether it is connected.
