@@ -41,8 +41,8 @@ from app import config
 from app.post_job import get_profile_stats
 
 @app.get("/profile/qr.png")
-def worker_profile_qr():
-    img = qrcode.make("http://127.0.0")
+def worker_profile_qr(request: Request):
+    img = qrcode.make(str(request.base_url).replace("http://", "https://", 1).rstrip("/") + "/profile")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")
@@ -53,7 +53,8 @@ def worker_public_profile():
     worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
     stats = get_profile_stats()
     reviews_html = "".join(
-        f"<li><b>{escape(str(r['customer_name'] or 'Customer').split(' ')[0])}</b> ({r['rating']}/5 ⭐) — {escape(str(r['service']))}: <i>\"{escape(str(r['review'] or ''))}\"</i></li>"
+        f"<li><b>{escape(str(r.get('customer_name') or 'Customer').split(' ')[0])}</b> ({r.get('rating')}/5 ⭐) — {escape(str(r.get('service') or ''))}: <i>\"{escape(str(r.get('review') or ''))}\"</i></li>"
+        for r in stats["recent_reviews"]
     ) or "<li>No reviews yet</li>"
 
     return f"""
