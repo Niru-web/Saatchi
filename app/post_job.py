@@ -118,6 +118,30 @@ def generate_pdf_invoice(record: dict) -> Path:
     return pdf_path
 
 
+def unpaid_records(chat_id: str = "") -> list[dict]:
+    """Jobs the customer confirmed that are not paid yet, newest last. With chat_id, only that customer's."""
+    return [r for r in load_records() if r.get("status") == "verified" and not r.get("paid")
+            and (not chat_id or str(r["customer_chat_id"]) == str(chat_id))]
+
+
+def mark_paid(job_id: str) -> dict | None:
+    """Record the payment and wait for a rating. None if this job has no payment to record."""
+    record = next((r for r in unpaid_records() if r["job_id"] == job_id), None)
+    if not record or not storage.claim("work_records", job_id, "paid"):
+        return None
+    record.update(paid=True, status="awaiting_rating")
+    try:
+        storage.update("work_records", record)
+    except Exception:
+        storage.release("work_records", job_id, "paid")
+        raise
+    return record
+
+
+def _newest(records: list[dict], status: str) -> dict | None:
+    return next((r for r in reversed(records) if r.get("status") == status), None)
+
+
 def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, Path | None]:
     clean = text.strip()
     low = clean.lower()
@@ -126,11 +150,10 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
     if not user_recs:
         return False, "", None
 
-    latest = user_recs[-1]
-    jid = latest["job_id"]
-    amt = latest["amount"]
-
-    if latest["status"] == "awaiting_confirmation" and low in {"confirm", "yes confirm", "verified", "ok confirm"}:
+    # By status, not simply the last job: the worker may record a payment for an older one
+    latest = _newest(user_recs, "awaiting_confirmation")
+    if latest and low in {"confirm", "yes confirm", "verified", "ok confirm"}:
+        jid, amt = latest["job_id"], latest["amount"]
         latest["status"] = "verified"
         latest["verified_at"] = _now()
         storage.update("work_records", latest)
@@ -147,18 +170,8 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
         )
         return True, msg, pdf_path
 
-    if latest["status"] == "verified" and not latest["paid"] and low in {"paid", "payment done", "done paid"}:
-        latest["paid"] = True
-        latest["status"] = "awaiting_rating"
-        storage.update("work_records", latest)
-        msg = (
-            f"Payment Rs. {amt} received for {jid}! Thank you.\n\n"
-            "Ravi Kumar-oda velai epdi irundhuchu? 1 to 5 star rating kudukka mudiyuma? "
-            "(Example: 5 or 5 Super work)"
-        )
-        return True, msg, None
-
-    if latest["status"] == "awaiting_rating":
+    latest = _newest(user_recs, "awaiting_rating")
+    if latest:
         m = re.match(r"^([1-5])(?:\s+(.*))?$", clean)
         if m:
             latest["rating"] = int(m.group(1))

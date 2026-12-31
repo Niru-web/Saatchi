@@ -11,12 +11,14 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import approvals, reminders
+from app import approvals, reminders, storage, worker_only
 from app.agent import SaatchiAgent  # also loads .env
 from app.post_job import (
     create_work_record,
     handle_customer_post_job_reply,
     load_records,
+    mark_paid,
+    unpaid_records,
 )
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -89,10 +91,74 @@ def notify_worker(customer_msg: str, agent_reply: str):
             print("Worker alert failed:", e)
 
 
+def handle_paid(chat_id: str, job_id: str, worker_name: str) -> None:
+    """The worker confirms a payment: PAID JOB-XXXX, or only PAID when one job is unpaid."""
+    unpaid = unpaid_records()
+    if not job_id and len(unpaid) == 1:
+        job_id = unpaid[0]["job_id"]
+    rec = mark_paid(job_id) if job_id else None
+    if not rec:
+        note = f"{job_id}-ku pending payment illa." if job_id else "Endha job nu sollunga."
+        jobs = "\n".join(f"  • PAID {r['job_id']} ({r['customer_name']}, ₹{r['amount']})" for r in unpaid)
+        call("sendMessage", chat_id=chat_id, text=f"{note}\n\nPending payments:\n{jobs or '  Edhuvum illa'}")
+        return
+    customer_id = str(rec["customer_chat_id"])
+    note = f"✅ {rec['job_id']} ₹{rec['amount']} PAID nu save aagiduchu."
+    try:
+        call("sendMessage", chat_id=customer_id, text=worker_only.customer_text(
+            "received", storage.get("customers", f"+{customer_id}"), worker_name,
+            job_id=rec["job_id"], amount=rec["amount"]))
+    except Exception as e:
+        print("Customer message failed:", type(e).__name__)
+        note += " Aana customer-ku message poga mudiyala."
+    call("sendMessage", chat_id=chat_id, text=note)
+
+
+def handle_customer_paid(chat_id: str, job_id: str, worker_name: str) -> bool:
+    """A customer says they paid. Nothing is marked as paid: the worker is asked to check it."""
+    mine = [r for r in unpaid_records(chat_id) if not job_id or r["job_id"] == job_id]
+    if not mine or not WORKER_CHAT_ID:
+        return False
+    rec = mine[-1]
+    if storage.claim("work_records", rec["job_id"], "customer_says_paid"):  # tell the worker only once
+        try:
+            call("sendMessage", chat_id=WORKER_CHAT_ID, text=(
+                f"💰 {rec['customer_name']} {rec['job_id']}-ku ₹{rec['amount']} pay pannitten nu solraanga.\n\n"
+                f"UPI / cash check pannitu, vandhirundha idha anuppunga:\nPAID {rec['job_id']}"))
+        except Exception:
+            storage.release("work_records", rec["job_id"], "customer_says_paid")
+            raise
+    call("sendMessage", chat_id=chat_id, text=worker_only.customer_text(
+        "told_worker", storage.get("customers", f"+{chat_id}"), worker_name,
+        job_id=rec["job_id"], amount=rec["amount"]))
+    return True
+
+
+def handle_command(chat_id: str, user_id: str, text: str, worker_name: str) -> bool:
+    """Every worker-only command comes through here. Returns False when the text is not a command."""
+    is_paid, job_id = worker_only.parse_paid(text)
+    is_command = worker_only.command_name(text) in worker_only.COMMANDS
+    if not is_paid and not is_command:
+        return False
+    if worker_only.is_worker(user_id, chat_id, WORKER_CHAT_ID):
+        if is_paid:
+            handle_paid(chat_id, job_id, worker_name)
+            return True
+        return handle_worker_command(chat_id, text)
+    if is_paid:
+        if handle_customer_paid(chat_id, job_id, worker_name):
+            return True
+        if not is_command and not job_id:
+            return False  # just the word "paid", with no payment pending: normal conversation
+    call("sendMessage", chat_id=chat_id, text=worker_only.customer_text(
+        "refused", storage.get("customers", f"+{chat_id}"), worker_name))
+    return True
+
+
 def handle_worker_command(chat_id: str, text: str) -> bool:
-    """Handle worker commands: /done JOB-XXXX 700 notes  OR  /summary"""
+    """/done JOB-XXXX 700 notes  OR  /summary. Only handle_command() may call this, after checking the account."""
     parts = text.strip().split()
-    cmd = parts[0].lower()
+    cmd = worker_only.command_name(text)
 
     if cmd == "/summary":
         records = load_records()
@@ -197,11 +263,12 @@ def main():
                 continue
 
             try:
-                # 1. Check worker commands (/done, /summary)
-                if text.strip().startswith("/") and handle_worker_command(str(chat_id), text):
+                # 1. Worker-only commands (/done, /summary, PAID): customers are refused
+                user_id = str((message.get("from") or {}).get("id") or "")
+                if handle_command(str(chat_id), user_id, text, agent.worker["name"]):
                     continue
 
-                # 2. Check post-job customer steps (CONFIRM -> PDF+UPI, PAID -> Rating, 1-5 -> Save)
+                # 2. Check post-job customer steps (CONFIRM -> PDF+UPI, 1-5 -> Save)
                 handled, post_reply, pdf_path = handle_customer_post_job_reply(str(chat_id), text)
                 if handled:
                     if pdf_path and pdf_path.exists():
