@@ -83,6 +83,7 @@ def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours:
             "address": address,
             "details": details,
             "status": "booked",
+            "booked_at": datetime.now(_TZ).isoformat(timespec="seconds"),
         }
         storage.add("calendar", event)
     return {"booked": True, "job_id": event["id"], "date": date_str, "time": start_hm, "service": service}

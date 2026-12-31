@@ -1,6 +1,7 @@
 """Saatchi Telegram Bot: Text, Tamil Voice, Booking Alert, Verified Record, PDF Invoice + UPI QR, Ratings."""
 import json
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -10,6 +11,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
+from app import reminders
 from app.agent import SaatchiAgent  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -149,6 +151,11 @@ def main():
     agent = SaatchiAgent()
     gemini_client = genai.Client(api_key=GEMINI_KEY)
     print("Saatchi Telegram bot (Full W1-W10 Loop) is running. Press Ctrl+C to stop.")
+    threading.Thread(
+        target=reminders.run_forever,
+        args=(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text),),
+        daemon=True,
+    ).start()
     offset = 0
     while True:
         try:

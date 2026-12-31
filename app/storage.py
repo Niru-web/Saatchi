@@ -58,6 +58,20 @@ class _JsonBackend:
             docs = [doc if d.get(field) == doc[field] else d for d in self.all(name)]
             self._write(name, docs)
 
+    def claim(self, name, key, flag):
+        with _lock:
+            doc = self.get(name, key)
+            if doc is None or doc.get(flag):
+                return False
+            self.update(name, {**doc, flag: True})
+            return True
+
+    def release(self, name, key, flag):
+        with _lock:
+            doc = self.get(name, key)
+            if doc and doc.pop(flag, None):
+                self.update(name, doc)
+
     def find_customer_by_job(self, job_id):
         return next((c for c in self.all("customers")
                      if any(j.get("job_id") == job_id for j in c.get("jobs", []))), None)
@@ -110,6 +124,13 @@ class _MongoBackend:
         body = {k: v for k, v in doc.items() if k != "_id"}
         self.db[name].update_one({"_id": key}, {"$set": body})
 
+    def claim(self, name, key, flag):
+        # One atomic step, so two servers can never both claim the same flag
+        return self.db[name].update_one({"_id": key, flag: {"$ne": True}}, {"$set": {flag: True}}).modified_count == 1
+
+    def release(self, name, key, flag):
+        self.db[name].update_one({"_id": key}, {"$unset": {flag: ""}})
+
     def find_customer_by_job(self, job_id):
         return self._clean("customers", self.db["customers"].find_one({"jobs.job_id": job_id}))
 
@@ -148,6 +169,16 @@ def add(name: str, doc: dict) -> None:
 def update(name: str, doc: dict) -> None:
     """Save changes to an existing document, keeping its place in the order."""
     _backend().update(name, doc)
+
+
+def claim(name: str, key: str, flag: str) -> bool:
+    """Set a flag on a document. True only for the one caller that set it first."""
+    return _backend().claim(name, key, flag)
+
+
+def release(name: str, key: str, flag: str) -> None:
+    """Remove a flag set by claim(), so it can be claimed again."""
+    _backend().release(name, key, flag)
 
 
 def find_customer_by_job(job_id: str) -> dict | None:
