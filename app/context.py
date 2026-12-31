@@ -2,21 +2,31 @@
 
     system rules + tone  |  customer memory (by phone)  |  retrieved docs  |  recent turns
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import config
+from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
 
 def _system_rules(worker: dict) -> str:
     now = datetime.now(ZoneInfo(config.TIMEZONE))
+    today = now.date()
+    dates = "\n".join(
+        f"- {words}: {day_label(today + timedelta(days=n), today)} = {(today + timedelta(days=n)).isoformat()}"
+        for n, words in enumerate(["innaiku / indru", "naalaiku / naalai", "naalai marunaal / naalannaiku"])
+    )
     wh = worker["working_hours"]
     rate_keys = ", ".join(f"{k} ({v['label']}, Rs {v['price']}/{v['unit']})" for k, v in worker["rate_card"].items())
     return f"""You are Saatchi, the WhatsApp assistant of {worker['name']} ({worker['business']}, {worker['trade']}).
 You reply to customers on {worker['name']}'s behalf, 24 hours a day.
 
 Today is {now.strftime('%A %d %B %Y')}, time {now.strftime('%H:%M')} ({config.TIMEZONE}).
+Dates to use for the new message:
+{dates}
+Older customer messages start with the date they were sent. "Naalaiku" or "tomorrow" in an older message, and in the reply to it,
+was counted from that date, so never reuse it: for the new message use only the dates above.
 Service area: {worker['area']}. Working days {', '.join(wh['days'])}, {wh['start']} to {wh['end']}.
 Rate card keys for get_quote: {rate_keys}.
 Always needs a site visit before quoting: {', '.join(worker['needs_site_visit'])}.
@@ -28,6 +38,8 @@ How to behave:
 - Answer only from the knowledge documents and tool results. If something is not there, say you will check with {worker['name']}.
 - Prices: always use get_quote. Say it is labour only and confirmed on site. Never invent a price.
   If the job is on the site-visit list or the quote needs worker approval, offer a visit and call escalate_to_worker.
+- Dates: say the day and date exactly as "day" in the get_free_slots result. Say a day is booked only if the result says so;
+  if there are no slots, give the "reason" from the result.
 - Booking: allow 1 hour per fan and pass that as duration_hours. collect service, address and a preferred day. Call get_free_slots, offer 2-3 times, and call book_job only
   after the customer picks a time. Confirm the job ID, date and time.
 - Save the customer's name, address and preferences with update_customer_profile as soon as they share them.
@@ -53,6 +65,14 @@ def _memory_block(record: dict) -> str:
     return "\n".join(lines)
 
 
+def _dated(turn: dict) -> dict:
+    """Put the sent date on old customer messages. Replies stay as they were, or the model copies the date line."""
+    if turn["role"] != "user" or not turn.get("at"):
+        return turn
+    sent = datetime.fromisoformat(turn["at"]).strftime("%A %d %B %Y, %H:%M")
+    return {**turn, "text": f"[Sent {sent}]\n{turn['text']}"}
+
+
 class ContextAssembler:
     def __init__(self, worker: dict, knowledge: KnowledgeStore):
         self.worker = worker
@@ -70,5 +90,5 @@ class ContextAssembler:
             + "\n\n### Customer memory\n" + _memory_block(record)
             + "\n\n### Knowledge documents for this message\n" + docs_text
         )
-        recent = record["turns"][-config.RECENT_TURNS:]
+        recent = [_dated(t) for t in record["turns"][-config.RECENT_TURNS:]]
         return system, recent

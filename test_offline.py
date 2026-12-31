@@ -8,10 +8,11 @@ import json
 import os
 import shutil
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
-from app import calendar_tool, config, post_job, storage
+from app import calendar_tool, config, context, post_job, storage
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -69,6 +70,35 @@ def test_calendar_and_quote():
     assert q["labour_total"] == 700 and not q["needs_worker_approval"]
     q2 = runner.run("get_quote", {"items": [{"service_key": "rewiring", "quantity": 1}]})
     assert q2["needs_worker_approval"]
+
+
+def test_relative_dates():
+    """31 Dec 2026, 20:19: "naalaiku" is 1 Jan, and today is over, not booked."""
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+
+    class FixedNow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 31, 20, 19, tzinfo=tz)
+
+    with mock.patch.object(calendar_tool, "datetime", FixedNow), mock.patch.object(context, "datetime", FixedNow):
+        today = calendar_tool.free_slots(worker, "2026-12-31")
+        assert today["slots"] == [] and "too late" in today["reason"], today
+        tomorrow = calendar_tool.free_slots(worker, "2027-01-01")
+        assert "11:00" in tomorrow["slots"] and tomorrow["day"] == "Friday 01 January 2027 (tomorrow)", tomorrow
+        assert "reason" not in tomorrow
+        calendar_tool.book(worker, "+919000000009", "2027-01-01", "09:00", 9, "Wiring", "Adyar", "")
+        assert "no free gap" in calendar_tool.free_slots(worker, "2027-01-01")["reason"]
+
+        record = {**CustomerMemory().load("+919000000009"), "turns": [
+            {"role": "user", "text": "Naalaiku varamudiyuma?", "at": "2026-12-29T19:26:35+05:30"},
+            {"role": "assistant", "text": "Naalaiku (Dec 30) free-a iruku", "at": "2026-12-29T19:26:35+05:30"}]}
+        system, recent = context.ContextAssembler(worker, KnowledgeStore()).build(record, "Naalaiku kaalai 11 manikku")
+    assert "naalaiku / naalai: Friday 01 January 2027 (tomorrow) = 2027-01-01" in system
+    assert recent[0]["text"] == "[Sent Tuesday 29 December 2026, 19:26]\nNaalaiku varamudiyuma?"
+    assert recent[1]["text"] == "Naalaiku (Dec 30) free-a iruku"
+    assert record["turns"][0]["text"] == "Naalaiku varamudiyuma?"  # the saved turn is not changed
 
 
 def _check_storage():
@@ -131,5 +161,5 @@ def test_storage_mongodb():
 
 
 if __name__ == "__main__":
-    test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote()
+    test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates()
     print("All offline tests passed")
