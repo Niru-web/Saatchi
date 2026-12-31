@@ -1,3 +1,4 @@
+from html import escape
 """FastAPI server. Twilio calls POST /webhook/whatsapp for every WhatsApp message."""
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import Response
@@ -52,8 +53,7 @@ def worker_public_profile():
     worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
     stats = get_profile_stats()
     reviews_html = "".join(
-        f"<li><b>{r['customer_name']}</b> ({r['rating']}/5 ⭐) — {r['service']}: <i>\"{r['review']}\"</i></li>"
-        for r in stats["recent_reviews"]
+        f"<li><b>{escape(str(r['customer_name'] or 'Customer').split(' ')[0])}</b> ({r['rating']}/5 ⭐) — {escape(str(r['service']))}: <i>\"{escape(str(r['review'] or ''))}\"</i></li>"
     ) or "<li>No reviews yet</li>"
 
     return f"""
