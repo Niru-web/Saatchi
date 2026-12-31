@@ -149,8 +149,10 @@ class ToolRunner:
             return {"error": f"Bad arguments for {name}: {e}"}
 
     def _get_free_slots(self, date, duration_hours=1.0, job_id=""):
-        event = storage.get("calendar", job_id.strip().upper()) if job_id else None
-        if event and event.get("phone") == self.phone:
+        if job_id:
+            event = next((e for e in bookings.upcoming(self.phone) if e["id"] == job_id.strip().upper()), None)
+            if not event:
+                return self._no_such_booking()
             length = datetime.fromisoformat(event["end"]) - datetime.fromisoformat(event["start"])
             return calendar_tool.free_slots(self.worker, date, length.total_seconds() / 3600, ignore_job=event["id"])
         return calendar_tool.free_slots(self.worker, date, float(duration_hours or 1.0))
@@ -177,13 +179,16 @@ class ToolRunner:
             bookings.move(self.worker, self.phone, date, start_time, job_id, self.record.get("name") or "", reason),
             f"Move to {date} {start_time}")
 
+    def _no_such_booking(self) -> dict:
+        return {"reason": "this customer has no such upcoming booking. Ask which one they mean",
+                "upcoming_bookings": [{"job_id": e["id"], "service": e["service"], "time": bookings.when(e["start"])}
+                                      for e in bookings.upcoming(self.phone)]}
+
     def _booking_changed(self, res: dict, wish: str) -> dict:
         """Write the customer's answer from what really happened in the calendar."""
         result, event = res["result"], res["event"]
         if result == bookings.NOT_FOUND:
-            return {"changed": False, "reason": "this customer has no such upcoming booking. Ask which one they mean",
-                    "upcoming_bookings": [{"job_id": e["id"], "service": e["service"], "time": bookings.when(e["start"])}
-                                          for e in bookings.upcoming(self.phone)]}
+            return {"changed": False, **self._no_such_booking()}
         if result == bookings.SLOT_NOT_FREE:
             return {"changed": False, "reason": "the new time is not free, the old booking is unchanged. Offer other times",
                     "free_slots": res["free"]}
