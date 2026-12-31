@@ -1,10 +1,10 @@
 """Tools the agent can call. The customer's phone number is always supplied by the
 server from the incoming message, never by the model, so one customer can never act on another's record."""
-import json
+import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import calendar_tool, config
+from . import calendar_tool, config, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -161,9 +161,7 @@ class ToolRunner:
         ticket = {"reason": reason, "summary": summary, "urgent": bool(urgent),
                   "status": "open", "at": _now()}
         self.record["open_tickets"].append(ticket)
-        inbox = config.DATA_DIR / "worker_inbox.json"
-        items = json.loads(inbox.read_text(encoding="utf-8")) if inbox.exists() else []
-        items.append({**ticket, "customer_phone": self.phone, "customer_name": self.record.get("name")})
-        inbox.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+        storage.add("worker_inbox", {"id": uuid.uuid4().hex, **ticket, "customer_phone": self.phone,
+                                     "customer_name": self.record.get("name")})
         # Next step: also send this to the worker on WhatsApp
         return {"sent_to_worker": True, "tell_customer": "The worker will get back to you shortly."}

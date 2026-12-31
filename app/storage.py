@@ -1,0 +1,164 @@
+"""Storage for customers, bookings, work records and the worker inbox.
+
+Uses MongoDB when MONGODB_URI is set, otherwise the JSON files in data/ (good for development).
+The first time a MongoDB database is used, the JSON files are copied into it once.
+"""
+import json
+import threading
+import time
+
+from . import config
+
+# collection -> (JSON file, field that identifies one document)
+COLLECTIONS = {
+    "customers": ("customers.json", "_id"),
+    "calendar": ("calendar.json", "id"),
+    "work_records": ("work_records.json", "job_id"),
+    "worker_inbox": ("worker_inbox.json", "id"),
+}
+
+DB_NAME = "saatchi"
+TIMEOUT_MS = 5000
+
+_lock = threading.RLock()
+
+
+class _JsonBackend:
+    """customers.json is {phone: record}; the other files are lists, newest last."""
+
+    def _path(self, name):
+        return config.DATA_DIR / COLLECTIONS[name][0]
+
+    def all(self, name) -> list[dict]:
+        path = self._path(name)
+        if not path.exists():
+            return []
+        data = json.loads(path.read_text(encoding="utf-8") or "[]")
+        return list(data.values()) if isinstance(data, dict) else data
+
+    def _write(self, name, docs):
+        data = {d["_id"]: d for d in docs} if name == "customers" else docs
+        path = self._path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def get(self, name, key):
+        field = COLLECTIONS[name][1]
+        return next((d for d in self.all(name) if d.get(field) == key), None)
+
+    def add(self, name, doc):
+        field = COLLECTIONS[name][1]
+        with _lock:
+            docs = [d for d in self.all(name) if d.get(field) != doc[field]]
+            self._write(name, docs + [doc])
+
+    def update(self, name, doc):
+        field = COLLECTIONS[name][1]
+        with _lock:
+            docs = [doc if d.get(field) == doc[field] else d for d in self.all(name)]
+            self._write(name, docs)
+
+    def find_customer_by_job(self, job_id):
+        return next((c for c in self.all("customers")
+                     if any(j.get("job_id") == job_id for j in c.get("jobs", []))), None)
+
+    def ping(self):
+        pass
+
+
+class _MongoBackend:
+    """Each document keeps its key in _id and its insertion order in _seq."""
+
+    def __init__(self, uri):
+        from pymongo import MongoClient
+        self.db = MongoClient(uri, serverSelectionTimeoutMS=TIMEOUT_MS, connectTimeoutMS=TIMEOUT_MS)[DB_NAME]
+        self._copy_json_files_once()
+
+    def _copy_json_files_once(self):
+        if self.db["meta"].find_one({"_id": "json_import"}):
+            return
+        files = _JsonBackend()
+        for name, (_, field) in COLLECTIONS.items():
+            for i, doc in enumerate(files.all(name)):
+                if field in doc:
+                    body = {k: v for k, v in doc.items() if k != "_id"}
+                    # $setOnInsert: never overwrite something already in the database
+                    self.db[name].update_one({"_id": doc[field]}, {"$setOnInsert": {**body, "_seq": i}}, upsert=True)
+        self.db["meta"].update_one({"_id": "json_import"}, {"$set": {"done": True}}, upsert=True)
+
+    @staticmethod
+    def _clean(name, doc):
+        if doc is None:
+            return None
+        doc.pop("_seq", None)
+        if name != "customers":
+            doc.pop("_id", None)
+        return doc
+
+    def all(self, name):
+        return [self._clean(name, d) for d in self.db[name].find().sort("_seq", 1)]
+
+    def get(self, name, key):
+        return self._clean(name, self.db[name].find_one({"_id": key}))
+
+    def add(self, name, doc):
+        key = doc[COLLECTIONS[name][1]]
+        self.db[name].replace_one({"_id": key}, {**doc, "_id": key, "_seq": time.time_ns()}, upsert=True)
+
+    def update(self, name, doc):
+        key = doc[COLLECTIONS[name][1]]
+        body = {k: v for k, v in doc.items() if k != "_id"}
+        self.db[name].update_one({"_id": key}, {"$set": body})
+
+    def find_customer_by_job(self, job_id):
+        return self._clean("customers", self.db["customers"].find_one({"jobs.job_id": job_id}))
+
+    def ping(self):
+        self.db.command("ping")
+
+
+_mongo = None
+
+
+def _backend():
+    """Connects on first use, so a database outage never stops the server from starting."""
+    global _mongo
+    if not config.MONGODB_URI:
+        return _JsonBackend()
+    with _lock:
+        if _mongo is None:
+            _mongo = _MongoBackend(config.MONGODB_URI)
+        return _mongo
+
+
+def all_docs(name: str) -> list[dict]:
+    """Every document in a collection, oldest first."""
+    return _backend().all(name)
+
+
+def get(name: str, key: str) -> dict | None:
+    return _backend().get(name, key)
+
+
+def add(name: str, doc: dict) -> None:
+    """Save a document as the newest one, replacing any document with the same key."""
+    _backend().add(name, doc)
+
+
+def update(name: str, doc: dict) -> None:
+    """Save changes to an existing document, keeping its place in the order."""
+    _backend().update(name, doc)
+
+
+def find_customer_by_job(job_id: str) -> dict | None:
+    return _backend().find_customer_by_job(job_id)
+
+
+def status() -> dict:
+    """Which storage is in use and whether it answers. Never includes the connection string."""
+    kind = "mongodb" if config.MONGODB_URI else "local files"
+    try:
+        _backend().ping()
+        return {"storage": kind, "connected": True}
+    except Exception as e:
+        return {"storage": kind, "connected": False, "error": type(e).__name__}
