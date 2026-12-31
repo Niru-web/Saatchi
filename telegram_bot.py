@@ -160,7 +160,7 @@ def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent
 
 
 def handle_worker_command(chat_id: str, text: str) -> bool:
-    """/done JOB-XXXX 700 notes  OR  /summary. Only handle_command() may call this, after checking the account."""
+    """/done JOB-XXXX 700 notes, /notdone JOB-XXXX or /summary. Only handle_command() may call this, after checking the account."""
     parts = text.strip().split()
     cmd = worker_only.command_name(text)
 
@@ -176,6 +176,12 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
         for r in unpaid:
             msg += f"  • {r['job_id']} ({r['customer_name']}): ₹{r['amount']}\n"
         call("sendMessage", chat_id=chat_id, text=msg)
+        return True
+
+    if cmd == "/notdone":
+        reply = (worker_day.close_not_done(parts[1], " ".join(parts[2:])) if len(parts) > 1
+                 else "Format: /notdone JOB-4E094E")
+        call("sendMessage", chat_id=chat_id, text=reply)
         return True
 
     if cmd == "/done":
@@ -273,7 +279,7 @@ def main():
                 continue
 
             try:
-                # 1. Worker-only commands (/done, /summary, PAID, leave): customers are refused
+                # 1. Worker-only commands (/done, /notdone, /summary, PAID, leave): customers are refused
                 user_id = str((message.get("from") or {}).get("id") or "")
                 # "naalaiku" counts from when it was sent, also when the bot reads it after midnight
                 sent_at = datetime.fromtimestamp(message["date"], timezone.utc) if message.get("date") else None

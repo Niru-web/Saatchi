@@ -709,6 +709,53 @@ def test_past_jobs_are_not_upcoming():
     assert len(text) <= 4000 and "Innum 30 job" in text and "/done JOB-X000" in text
 
 
+def test_notdone():
+    """/notdone closes a past job that never happened: worker only, silent for the customer, not a verified job."""
+    _reset_data()
+    now = datetime.now(calendar_tool._TZ)
+    for job_id, days in (("JOB-PAST", -2), ("JOB-PAST2", -2), ("JOB-DONE", -2), ("JOB-NEXT", 5)):
+        start = now + timedelta(days=days)
+        storage.add("calendar", {"id": job_id, "date": start.date().isoformat(), "start": start.isoformat(),
+                                 "end": (start + timedelta(hours=1)).isoformat(), "phone": "+555", "service": "Fan",
+                                 "address": "Adyar", "status": "booked"})
+    storage.add("calendar", {**storage.get("calendar", "JOB-PAST"), "id": "JOB-GONE", "status": "cancelled"})
+    storage.add("work_records", {"job_id": "JOB-DONE", "customer_chat_id": "555", "status": "awaiting_confirmation"})
+    sent = []
+
+    def say(text, user="777"):
+        sent.clear()
+        with mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"), mock.patch.object(
+                telegram_bot, "call", lambda method, **p: sent.append((p["chat_id"], p["text"]))):
+            assert telegram_bot.handle_command(user, user, text, "Ravi"), text
+        assert len(sent) == 1 and sent[0][0] == user, sent  # nobody else ever gets a message
+        return sent[0][1]
+
+    # Refused, with nothing changed: a customer, future, finished, cancelled and unknown jobs
+    before, records, stats = storage.all_docs("calendar"), storage.all_docs("work_records"), post_job.get_profile_stats()
+    assert "Ravi mattum" in say("/notdone JOB-PAST", user="555")
+    reply = say("/notdone JOB-NEXT")
+    assert "cancel illa reschedule" in reply and "varapora" in reply
+    assert "/done pottachu" in say("/notdone JOB-DONE") and "cancel aagiduchu" in say("/notdone JOB-GONE")
+    assert "kedaikala" in say("/notdone JOB-NONE") and "Format" in say("/notdone")
+    assert storage.all_docs("calendar") == before
+
+    # Closed, and the record is kept
+    assert "/notdone JOB-PAST" in worker_day.summary_text(now.date())
+    assert "close pannitten" in say("/notdone@SaatchiBot job-past customer illa")
+    event = storage.get("calendar", "JOB-PAST")
+    assert event["status"] == "not_done" and event["not_done_note"] == "customer illa" and event["service"] == "Fan"
+    assert len(storage.all_docs("calendar")) == len(before) and "munnadiye" in say("/notdone JOB-PAST")
+    text = worker_day.summary_text(now.date())
+    assert "JOB-PAST2" in text and "JOB-PAST " not in text and "JOB-PAST\n" not in text
+    assert storage.all_docs("work_records") == records and post_job.get_profile_stats() == stats
+
+    record = CustomerMemory().load("+555")
+    bookings.sync_jobs(record)
+    assert context._memory_block(record).count("did not happen") == 1
+    assert bookings.cancel("+555", "JOB-PAST")["result"] == bookings.NOT_FOUND
+    assert reminders.send_due(lambda *a: sent.append(a), now) == 0
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -828,5 +875,5 @@ if __name__ == "__main__":
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
-    test_past_jobs_are_not_upcoming()
+    test_past_jobs_are_not_upcoming(); test_notdone()
     print("All offline tests passed")

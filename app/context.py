@@ -69,7 +69,8 @@ def _job_lines(record: dict) -> list[str]:
     if earlier:
         lines.append("Earlier jobs (not bookings any more, cannot be cancelled or moved):")
         lines += [f"  - {j['job_id']} {j['date']} {j['service']} (cancelled)" if j["status"] == "cancelled"
-                  else f"  - {j['date']} {j['service']} (over)" for j in earlier]
+                  else f"  - {j['date']} {j['service']} ({'did not happen' if j['status'] == 'not_done' else 'over'})"
+                  for j in earlier]
     return lines
 
 

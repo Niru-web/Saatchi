@@ -67,6 +67,32 @@ def unfinished_before(day: date) -> list[dict]:
     return sorted(jobs, key=lambda e: datetime.fromisoformat(e["start"]))
 
 
+def close_not_done(job_id: str, note: str = "", now: datetime | None = None) -> str:
+    """/notdone: close a past job that never happened. Returns the answer for the worker; the customer hears nothing.
+    The booking is kept with the status "not_done". No work record is made, so it is never a verified job."""
+    now = now or datetime.now(_TZ)
+    job_id = job_id.strip().upper()
+    event = storage.get("calendar", job_id)
+    if not event:
+        return f"Job ID {job_id} kedaikala. Correct ID podunga."
+    if storage.get("work_records", job_id):
+        return f"{job_id} munnadiye /done pottachu, so edhuvum maathala."
+    if event["status"] != "booked":
+        state = {"cancelled": "cancel aagiduchu", "not_done": "\"not done\" nu close aagiduchu"}.get(event["status"], "close aagiduchu")
+        return f"{job_id} munnadiye {state}."
+    start = datetime.fromisoformat(event["start"])
+    if start > now:
+        return (f"{job_id} innum varapora job ({_day_text(start.date())}, {start.strftime('%I:%M %p').lstrip('0')}), "
+                "so /notdone poda mudiyaadhu. Idha cancel illa reschedule pannanum: customer-a inga bot-la "
+                "\"cancel pannunga\" illa \"vera time-ku maathunga\" nu anuppa sollunga.")
+    changes = {"status": "not_done", "not_done_at": now.isoformat(timespec="seconds")}
+    if note:
+        changes["not_done_note"] = note[:300]
+    if not storage.change_if("calendar", job_id, {"status": "booked", "start": event["start"]}, changes):
+        return f"{job_id} ippo dhaan maarirukku. Thirumba try pannunga."
+    return f"✅ {job_id} \"not done\" nu close pannitten. Customer-ku edhuvum anuppala."
+
+
 def _old_jobs_text(day: date) -> str:
     jobs = unfinished_before(day)
     if not jobs:
@@ -79,7 +105,8 @@ def _old_jobs_text(day: date) -> str:
     if len(jobs) > MAX_OLD_JOBS:
         lines.append(f"• Innum {len(jobs) - MAX_OLD_JOBS} job irukku")
     return ("\n\n📌 Mudikkaadha pazhaya jobs:\n" + "\n".join(lines)
-            + f"\n\nVelai mudinjirundha close pannunga, e.g.\n/done {jobs[0]['id']} 700 velai mudinjadhu")
+            + f"\n\nVelai mudinjirundha close pannunga, e.g.\n/done {jobs[0]['id']} 700 velai mudinjadhu"
+            + f"\n\nVelai nadakkalana:\n/notdone {jobs[0]['id']}")
 
 
 def summary_text(day: date) -> str:
