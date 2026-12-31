@@ -8,7 +8,7 @@ import urllib.error
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import config, storage
+from . import config, language, storage
 from .memory import CustomerMemory
 
 _TZ = ZoneInfo(config.TIMEZONE)
@@ -38,21 +38,52 @@ def worker_text(ticket: dict) -> str:
     return "\n".join(lines)[:3500]  # Telegram allows 4096 characters
 
 
-def customer_text(ticket: dict, answer: str, worker_name: str) -> str:
-    if ticket["kind"] == "emergency":
-        if answer == YES:
-            return (f"✅ {worker_name} unga emergency request-a paathu OK sollitaaru.\n\n"
-                    "Main switch off-laye vainga, board pakkam pogaadheenga. "
-                    "Unga address and phone number inga anuppunga.")
-        return (f"❌ Sorry, {worker_name}-aala ippo vara mudiyala.\n\n"
-                "Main switch off-laye vainga, vera electrician-a udane koopidunga.")
-    if answer == YES:
-        quote = ticket.get("quote")
-        price = f"Labour quote: ₹{quote['labour_total']} (parts extra, final price on site)\n" if quote else ""
-        return (f"✅ {worker_name} unga velaikku OK sollitaaru!\n\nVelai: {ticket['summary']}\n{price}\n"
-                "Endha naal, enna neram varanum nu sollunga, book pannidaren.")
-    return (f"❌ Sorry, {worker_name}-aala indha velai ippo eduthuka mudiyala.\n\nVelai: {ticket['summary']}\n\n"
-            "Vera edhaavadhu help venumna sollunga.")
+_CUSTOMER_TEXT = {
+    language.TANGLISH: {
+        "emergency_yes": ("✅ {worker} unga emergency request-a paathu OK sollitaaru.\n\n"
+                          "Main switch off-laye vainga, board pakkam pogaadheenga. "
+                          "Unga address and phone number inga anuppunga."),
+        "emergency_no": ("❌ Sorry, {worker}-aala ippo vara mudiyala.\n\n"
+                         "Main switch off-laye vainga, vera electrician-a udane koopidunga."),
+        "price": "Labour quote: ₹{total} (parts extra, final price on site)\n",
+        "job_yes": ("✅ {worker} unga velaikku OK sollitaaru!\n\nVelai: {summary}\n{price}\n"
+                    "Endha naal, enna neram varanum nu sollunga, book pannidaren."),
+        "job_no": ("❌ Sorry, {worker}-aala indha velai ippo eduthuka mudiyala.\n\nVelai: {summary}\n\n"
+                   "Vera edhaavadhu help venumna sollunga."),
+    },
+    language.ENGLISH: {
+        "emergency_yes": ("✅ {worker} has seen your emergency request and said OK.\n\n"
+                          "Keep the main switch off and stay away from the board. "
+                          "Please send your address and phone number here."),
+        "emergency_no": ("❌ Sorry, {worker} cannot come right now.\n\n"
+                         "Keep the main switch off and call another electrician immediately."),
+        "price": "Labour quote: ₹{total} (parts extra, final price on site)\n",
+        "job_yes": ("✅ {worker} said OK to your job!\n\nWork: {summary}\n{price}\n"
+                    "Tell me which day and time suits you, and I will book it."),
+        "job_no": ("❌ Sorry, {worker} cannot take this job right now.\n\nWork: {summary}\n\n"
+                   "Tell me if you need help with anything else."),
+    },
+    language.TAMIL: {
+        "emergency_yes": ("✅ {worker} உங்கள் அவசர கோரிக்கையைப் பார்த்து OK சொல்லிவிட்டார்.\n\n"
+                          "மெயின் சுவிட்சை ஆஃப் செய்தே வையுங்கள், போர்டு பக்கம் போகாதீர்கள். "
+                          "உங்கள் முகவரியையும் போன் நம்பரையும் இங்கே அனுப்புங்கள்."),
+        "emergency_no": ("❌ மன்னிக்கவும், {worker} இப்போது வர முடியாது.\n\n"
+                         "மெயின் சுவிட்சை ஆஃப் செய்தே வையுங்கள், வேறு எலக்ட்ரீஷியனை உடனே கூப்பிடுங்கள்."),
+        "price": "வேலைக் கூலி: ₹{total} (பொருட்கள் தனி, இறுதி விலை நேரில் பார்த்த பிறகு)\n",
+        "job_yes": ("✅ {worker} உங்கள் வேலைக்கு OK சொல்லிவிட்டார்!\n\nவேலை: {summary}\n{price}\n"
+                    "எந்த நாள், எந்த நேரம் வர வேண்டும் என்று சொல்லுங்கள், புக் செய்கிறேன்."),
+        "job_no": ("❌ மன்னிக்கவும், {worker} இந்த வேலையை இப்போது எடுக்க முடியாது.\n\nவேலை: {summary}\n\n"
+                   "வேறு உதவி வேண்டுமென்றால் சொல்லுங்கள்."),
+    },
+}
+
+
+def customer_text(ticket: dict, answer: str, worker_name: str, lang: str = language.TANGLISH) -> str:
+    texts = _CUSTOMER_TEXT[lang]
+    kind = "emergency" if ticket["kind"] == "emergency" else "job"
+    quote = ticket.get("quote")
+    price = texts["price"].format(total=quote["labour_total"]) if quote else ""
+    return texts[f"{kind}_{answer}"].format(worker=worker_name, summary=ticket["summary"], price=price)
 
 
 def send_pending(call, worker_chat_id: str) -> int:
@@ -106,7 +137,8 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
                       answered_at=datetime.now(_TZ).isoformat(timespec="seconds"))
         storage.update("worker_inbox", ticket)
         _save_on_customer(ticket)
-        message = customer_text(ticket, answer, worker_name)
+        lang = language.of_customer(storage.get("customers", ticket["customer_phone"]))
+        message = customer_text(ticket, answer, worker_name, lang)
         delivered = True
         try:
             call("sendMessage", chat_id=ticket["customer_phone"].lstrip("+"), text=message)
@@ -134,8 +166,10 @@ def handle_tap(call, query: dict, worker_chat_id: str, worker_name: str) -> None
     """Handle one tap on a YES / NO button."""
     message = query.get("message") or {}
     chat_id = str((message.get("chat") or {}).get("id") or "")
+    # The account that tapped, not only the chat: in a group anyone could tap
+    user_id = str((query.get("from") or {}).get("id") or "")
     new_text = ""
-    if not worker_chat_id or chat_id != worker_chat_id:
+    if not worker_chat_id or user_id != worker_chat_id or chat_id != worker_chat_id:
         note = "Worker mattum dhaan answer panna mudiyum."
     else:
         answer, _, ticket_id = (query.get("data") or "").partition(":")

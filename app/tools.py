@@ -168,6 +168,8 @@ class ToolRunner:
                   "reason": reason, "summary": summary, "status": "open", "at": _now()}
         if items:
             quote = self._get_quote(items)
+            if quote["needs_worker_approval"] and ticket["kind"] == "other":
+                ticket["kind"] = "job"  # a price above the limit always needs the YES / NO buttons
             if quote["lines"] and not quote["unknown_items"]:
                 ticket["quote"] = {"lines": quote["lines"], "labour_total": quote["labour_total"]}
         self.record["open_tickets"].append(ticket)
