@@ -8,11 +8,12 @@ import json
 import os
 import shutil
 import tempfile
+import urllib.error
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from app import calendar_tool, config, context, post_job, storage
+from app import calendar_tool, config, context, post_job, reminders, storage
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -133,6 +134,53 @@ def _check_storage():
     assert stats["recent_reviews"][0]["review"] == "Nice work"
     assert storage.status()["connected"]
 
+    assert storage.claim("calendar", job["job_id"], "flag") and not storage.claim("calendar", job["job_id"], "flag")
+    storage.release("calendar", job["job_id"], "flag")
+    assert storage.claim("calendar", job["job_id"], "flag")
+
+
+def test_reminders():
+    _reset_data()
+    tz = calendar_tool._TZ
+
+    def at(day, hour, minute=0):
+        return datetime(2027, 1, day, hour, minute, tzinfo=tz)
+
+    def job(job_id, **extra):
+        storage.add("calendar", {"id": job_id, "date": "2027-01-05", "start": at(5, 11).isoformat(),
+                                 "end": at(5, 12).isoformat(), "phone": "+123456789", "service": "Fan",
+                                 "address": "Adyar", "status": "booked", **extra})
+
+    sent = []
+
+    def send(chat_id, text):
+        sent.append((chat_id, text))
+
+    job("JOB-A")
+    job("JOB-CANCELLED", status="cancelled")
+    job("JOB-LATE", booked_at=at(4, 19).isoformat())  # booked the same evening: only the 1 hour reminder
+    assert reminders.send_due(send, at(4, 17, 59)) == 0
+    assert reminders.send_due(send, at(4, 22)) == 0
+    assert reminders.send_due(send, at(4, 20)) == 1
+    assert sent[0][0] == "123456789" and "naalaiku (Tuesday 5 January) 11:00 AM" in sent[0][1], sent
+    assert reminders.send_due(send, at(4, 20, 1)) == 0  # never twice
+    assert reminders.send_due(send, at(5, 9, 59)) == 0
+    assert reminders.send_due(send, at(5, 10)) == 2
+    assert "innaiku 11:00 AM" in sent[1][1] and "JOB-CANCELLED" not in str(sent)
+    assert reminders.send_due(send, at(5, 11)) == 0
+
+    # A network problem is tried again; a customer who blocked the bot is not
+    def fail(error):
+        def f(chat_id, text):
+            raise error
+        return f
+    job("JOB-B")
+    assert reminders.send_due(fail(TimeoutError()), at(4, 18)) == 0
+    assert reminders.send_due(send, at(4, 18, 1)) == 1
+    job("JOB-C")
+    assert reminders.send_due(fail(urllib.error.HTTPError("", 403, "", None, None)), at(4, 18)) == 0
+    assert reminders.send_due(send, at(4, 18, 1)) == 0
+
 
 def test_storage_json():
     _reset_data()
@@ -161,5 +209,5 @@ def test_storage_mongodb():
 
 
 if __name__ == "__main__":
-    test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates()
+    test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     print("All offline tests passed")
