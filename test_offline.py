@@ -18,8 +18,10 @@ from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
+import telegram_bot
 
 config.MONGODB_URI = ""  # ignore the real database from .env
+telegram_bot.TOKEN = telegram_bot.WORKER_CHAT_ID = ""  # and the real bot
 _real_data = config.DATA_DIR
 config.DATA_DIR = Path(tempfile.mkdtemp()) / "data"
 post_job.INVOICES_DIR = config.DATA_DIR / "invoices"
@@ -184,6 +186,84 @@ def test_large_quote_always_gets_buttons():
         assert storage.all_docs("worker_inbox")[-1]["kind"] == kind
 
 
+def test_worker_only_commands():
+    """Customer 555 is refused; worker 777 is not."""
+    _reset_data()
+    sent, fail = [], set()
+
+    def call(method, **params):
+        if params["chat_id"] in fail:
+            raise TimeoutError()
+        sent.append((params["chat_id"], params["text"]))
+
+    def say(text, user="555", chat=None):
+        sent.clear()
+        return telegram_bot.handle_command(chat or user, user, text, "Ravi")
+
+    def record(job_id):
+        return storage.get("work_records", job_id)
+
+    def job(job_id, status="verified", customer="555"):
+        storage.add("work_records", {"job_id": job_id, "customer_chat_id": customer, "customer_name": "Meena",
+                                     "service": "Fan", "amount": 700, "status": status, "paid": False,
+                                     "verified_at": "2026-12-31 10:00", "rating": None, "review": None})
+
+    storage.add("customers", {**CustomerMemory().load("+555"),
+                              "turns": [{"role": "user", "text": "Can you fix my fan today?"}]})
+    with mock.patch.object(telegram_bot, "call", call), mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"):
+        job("JOB-OLD001", status="closed")  # the sample record has no name or amount
+        # Refused, and nothing is saved or shown
+        job("JOB-OTHER", customer="556")
+        before = storage.all_docs("work_records")
+        for text in ("/done JOB-X 700 fan", "/DONE", "/done@SaatchiBot JOB-X 1", " /summary", "/summary@SaatchiBot",
+                     "/paid", "/paid JOB-OTHER", "PAID JOB-OTHER", "paid job-other"):
+            assert say(text), text
+            assert sent == [("555", "Sorry, only Ravi can use this command.")], (text, sent)
+        assert say("/summary", user="555", chat="777") and "Ravi mattum" in sent[0][1]  # another account in his chat
+        assert say("/summary", user="777", chat="-100") and "Ravi mattum" in sent[0][1]
+        assert storage.all_docs("work_records") == before
+
+        # Not commands: these go on to the normal conversation
+        for text in ("paid", "I paid you yesterday", "hello", "/start", "CONFIRM", "5 Super work"):
+            assert not say(text) and not sent, text
+
+        # The customer's PAID only asks the worker, once
+        job("JOB-A")
+        fail.add("777")
+        try:
+            say("PAID")
+            raise AssertionError("the customer must not be told that the worker knows")
+        except TimeoutError:
+            assert not sent
+        fail.clear()
+        assert say("PAID") and [c for c, _ in sent] == ["777", "555"], sent
+        assert "PAID JOB-A" in sent[0][1] and "check and confirm" in sent[1][1]
+        assert say("payment done") and [c for c, _ in sent] == ["555"]
+        assert record("JOB-A")["paid"] is False and record("JOB-A")["status"] == "verified"
+
+        # The worker's PAID
+        assert say("PAID", user="777") and "Endha job" in sent[0][1] and "JOB-A" in sent[0][1]  # two are unpaid
+        assert say("PAID JOB-NONE", user="777") and "illa" in sent[0][1]
+        job("JOB-B", status="awaiting_confirmation")  # a newer job must not hide the rating for JOB-A
+        assert say("paid job-a", user="777") and [c for c, _ in sent] == ["555", "777"], sent
+        assert record("JOB-A")["paid"] is True and "rating" in sent[0][1]
+        assert say("PAID JOB-A", user="777") and [c for c, _ in sent] == ["777"]  # a second time does nothing
+        assert post_job.handle_customer_post_job_reply("555", "5 Super")[0] and record("JOB-A")["rating"] == 5
+        assert record("JOB-B")["status"] == "awaiting_confirmation"
+        assert say("PAID", user="777") and record("JOB-OTHER")["paid"] is True  # the only one left
+
+        # The worker's other commands still work
+        assert say("/summary", user="777") and "Paid & Closed Jobs: 2" in sent[0][1]
+        storage.add("customers", {**CustomerMemory().load("+555"), "jobs": [{"job_id": "JOB-C", "service": "Fan"}]})
+        assert say("/done JOB-C 350 ok", user="777") and [c for c, _ in sent] == ["555", "777"]
+        assert record("JOB-C")["amount"] == 350
+
+    # Without WORKER_CHAT_ID nobody is the worker
+    with mock.patch.object(telegram_bot, "call", call):
+        for user in ("555", "777", ""):
+            assert say("/summary", user=user, chat="555") and "Pending" not in sent[0][1]
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -212,9 +292,11 @@ def _check_storage():
 
     rec, _ = post_job.create_work_record(job["job_id"], 350, "done", fallback_chat_id="1")
     assert (rec["customer_chat_id"], rec["customer_name"], rec["service"]) == ("919000000009", "Meena", "Fan")
-    for text in ("CONFIRM", "PAID", "4 Nice work"):
-        handled, _, _ = post_job.handle_customer_post_job_reply("919000000009", text)
-        assert handled, text
+    assert post_job.mark_paid(job["job_id"]) is None  # not confirmed by the customer yet
+    assert post_job.handle_customer_post_job_reply("919000000009", "CONFIRM")[0]
+    assert not post_job.handle_customer_post_job_reply("919000000009", "PAID")[0]
+    assert post_job.mark_paid(job["job_id"])["paid"] and post_job.mark_paid(job["job_id"]) is None
+    assert post_job.handle_customer_post_job_reply("919000000009", "4 Nice work")[0]
     stats = post_job.get_profile_stats()
     assert stats["verified_count"] == 2 and stats["avg_rating"] == 4 and stats["review_count"] == 1
     assert stats["recent_reviews"][0]["review"] == "Nice work"
@@ -296,5 +378,5 @@ def test_storage_mongodb():
 
 if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
-    test_language(); test_large_quote_always_gets_buttons()
+    test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands()
     print("All offline tests passed")

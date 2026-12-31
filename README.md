@@ -28,5 +28,8 @@ The Telegram bot reminds the customer between 6 PM and 10 PM the evening before 
 ## One-tap worker approval
 Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker.json`, or an emergency goes to the worker's Telegram chat (`WORKER_CHAT_ID`) with **YES** and **NO** buttons. One tap sends the answer to the customer, and the agent remembers it for 14 days (`app/approvals.py`). Complaints and questions are sent without buttons.
 
+## Worker-only commands
+`/done JOB-XXXX 700 notes`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.
+
 ## Data storage
 Customers, bookings, work records and the worker inbox are kept in MongoDB when `MONGODB_URI` is set, otherwise in JSON files in `data/`. On Render the local files are reset on every redeploy, so set `MONGODB_URI` there. The first connection copies the existing JSON files into MongoDB once. Open `/health/db` to see which storage is in use and whether it is connected.
