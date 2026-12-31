@@ -40,6 +40,9 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0, ignore_
     if _DAYS[day.weekday()] not in wh["days"]:
         return {"date": date_str, "day": label, "slots": [], "reason": f"{_DAYS[day.weekday()]} is a holiday"}
 
+    if (storage.get("worker_days", day.isoformat()) or {}).get("leave"):
+        return {"date": date_str, "day": label, "slots": [], "reason": f"{worker['name']} is on leave this day"}
+
     start = datetime.combine(day, _parse_hm(wh["start"]), _TZ)
     end = datetime.combine(day, _parse_hm(wh["end"]), _TZ)
     length = timedelta(hours=duration_hours)
@@ -72,7 +75,7 @@ def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours:
         if "error" in available:
             return available
         if start_hm not in available["slots"]:
-            return {"booked": False, "reason": "slot not free", "free_slots": available["slots"]}
+            return {"booked": False, "reason": available.get("reason", "slot not free"), "free_slots": available["slots"]}
         start = datetime.combine(datetime.strptime(date_str, "%Y-%m-%d").date(), _parse_hm(start_hm), _TZ)
         event = {
             "id": "JOB-" + uuid.uuid4().hex[:6].upper(),

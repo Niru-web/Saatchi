@@ -15,6 +15,7 @@ COLLECTIONS = {
     "calendar": ("calendar.json", "id"),
     "work_records": ("work_records.json", "job_id"),
     "worker_inbox": ("worker_inbox.json", "id"),
+    "worker_days": ("worker_days.json", "date"),  # leave days, and the morning summary that was sent
 }
 
 DB_NAME = "saatchi"
@@ -57,6 +58,11 @@ class _JsonBackend:
         with _lock:
             docs = [doc if d.get(field) == doc[field] else d for d in self.all(name)]
             self._write(name, docs)
+
+    def create(self, name, doc):
+        with _lock:
+            if self.get(name, doc[COLLECTIONS[name][1]]) is None:
+                self.add(name, doc)
 
     def claim(self, name, key, flag):
         with _lock:
@@ -132,6 +138,11 @@ class _MongoBackend:
         body = {k: v for k, v in doc.items() if k != "_id"}
         self.db[name].update_one({"_id": key}, {"$set": body})
 
+    def create(self, name, doc):
+        key = doc[COLLECTIONS[name][1]]
+        body = {k: v for k, v in doc.items() if k != "_id"}
+        self.db[name].update_one({"_id": key}, {"$setOnInsert": {**body, "_seq": time.time_ns()}}, upsert=True)
+
     def claim(self, name, key, flag):
         # One atomic step, so two servers can never both claim the same flag
         return self.db[name].update_one({"_id": key, flag: {"$ne": True}}, {"$set": {flag: True}}).modified_count == 1
@@ -186,6 +197,11 @@ def add(name: str, doc: dict) -> None:
 def update(name: str, doc: dict) -> None:
     """Save changes to an existing document, keeping its place in the order."""
     _backend().update(name, doc)
+
+
+def create(name: str, doc: dict) -> None:
+    """Save a document only if there is none with the same key yet."""
+    _backend().create(name, doc)
 
 
 def claim(name: str, key: str, flag: str) -> bool:

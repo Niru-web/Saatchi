@@ -1,0 +1,216 @@
+"""The worker's day: the morning summary of jobs, and leave days ("naalaiku leave").
+
+A leave day is a document in worker_days. calendar_tool.free_slots() gives no times on such a day.
+Dates are worked out here from the time the worker sent the message, never by the AI model.
+"""
+import json
+import re
+import urllib.error
+from datetime import date, datetime, time as clock, timedelta
+from zoneinfo import ZoneInfo
+
+from . import calendar_tool, config, storage
+
+_TZ = ZoneInfo(config.TIMEZONE)
+
+# The summary goes out at 7 AM, or later in the morning when the server was not running then
+SUMMARY_START, SUMMARY_END = clock(7, 0), clock(12, 0)
+SUMMARY_SENT = "summary_sent"
+
+BLOCK, KEEP = "leave-yes", "leave-no"  # button data: "leave-yes:2027-01-05"
+
+
+def _day_text(day: date) -> str:
+    return f"{day:%A} {day.day} {day:%B}"
+
+
+def jobs_on(day: date, now: datetime | None = None) -> list[dict]:
+    """Booked jobs on a day, earliest first. With now, only those that are not over yet."""
+    jobs = [e for e in storage.all_docs("calendar") if e["date"] == day.isoformat() and e["status"] == "booked"
+            and (now is None or datetime.fromisoformat(e["end"]) > now)]
+    return sorted(jobs, key=lambda e: datetime.fromisoformat(e["start"]))
+
+
+def _job_lines(jobs: list[dict]) -> str:
+    lines = []
+    for e in jobs:
+        start = datetime.fromisoformat(e["start"])
+        name = (storage.get("customers", e["phone"]) or {}).get("name") or "Customer"
+        line = f"🕘 {start.strftime('%I:%M %p').lstrip('0')} - {e['service']}\n{name}, {e['address']}\n{e['id']}"
+        details = (e.get("details") or "").strip()
+        if details and details != e["service"]:
+            line += f"\nNote: {details[:200]}"
+        lines.append(line)
+    return "\n\n".join(lines)
+
+
+def is_leave(day: date) -> bool:
+    return bool((storage.get("worker_days", day.isoformat()) or {}).get("leave"))
+
+
+def _set_leave(day: date, leave: bool) -> None:
+    storage.create("worker_days", {"date": day.isoformat()})
+    if not storage.change_if("worker_days", day.isoformat(), {}, {"leave": leave}):
+        raise RuntimeError("leave was not saved")
+
+
+# --- Morning summary -----------------------------------------------------------------------------------------------
+
+def summary_text(day: date) -> str:
+    jobs = jobs_on(day)
+    text = f"☀️ Kaalai vanakkam! Innaiku {_day_text(day)}.\n\n"
+    if is_leave(day):
+        text += "🏖️ Innaiku neenga leave.\n\n"
+        if not jobs:
+            return text.strip()
+        text += "⚠️ Aana indha jobs innum booked-aa irukku:\n\n"
+    elif not jobs:
+        return text + "Innaiku job edhuvum book aagala."
+    else:
+        text += f"Innaiku {len(jobs)} job:\n\n"
+    return (text + _job_lines(jobs))[:4000]  # Telegram allows 4096 characters
+
+
+def send_summary(send, worker_chat_id: str, now: datetime | None = None) -> bool:
+    """Send today's jobs to the worker, once a day. True when it was sent now."""
+    now = now or datetime.now(_TZ)
+    if not worker_chat_id or not SUMMARY_START <= now.time() < SUMMARY_END:
+        return False
+    key = now.date().isoformat()
+    if (storage.get("worker_days", key) or {}).get(SUMMARY_SENT):
+        return False
+    text = summary_text(now.date())
+    storage.create("worker_days", {"date": key})
+    # Claim before sending: during a redeploy two servers run together, and only one may send
+    if not storage.claim("worker_days", key, SUMMARY_SENT):
+        return False
+    try:
+        send(worker_chat_id, text)
+    except Exception as e:
+        # 400/403: the worker blocked the bot, so trying again every minute cannot help
+        if not (isinstance(e, urllib.error.HTTPError) and e.code in (400, 403)):
+            storage.release("worker_days", key, SUMMARY_SENT)
+        raise
+    print("Morning summary sent")
+    return True
+
+
+# --- Leave ---------------------------------------------------------------------------------------------------------
+
+_LEAVE = re.compile(r"\b(?:leave|leavu|leev|leevu|holiday)\b(?!\s+(?:it|the|that|this|me|them)\b)|லீவ|விடுமுறை", re.IGNORECASE)
+_LEAVE_WORD = r"(?:\b(?:leave|leavu|leev|leevu|holiday)\b|லீவ\S*|விடுமுறை\S*)"
+_UNDO_WORD = (r"(?:\b(?:cancel|illa|illai|illaa|vendam|vendaam|venam|venaam|remove|not|no)\b"
+              r"|இல்ல|வேண்டாம்|வேணாம்|ரத்து|கேன்சல்)")
+_UNDO = re.compile(rf"{_LEAVE_WORD}[\s\-,.a]*{_UNDO_WORD}|{_UNDO_WORD}\s+(?:\w+\s+)?{_LEAVE_WORD}", re.IGNORECASE)
+# Longest first: "naalai marunaal" must not also count as "naalai"
+_DAYS = [
+    (2, re.compile(r"\b(?:na+la+i?(?:kk?u)?\s+ma+runaa?l|na+lan+a+i?kk?u|day after tomorrow)\b"
+                   r"|நாளை(?:க்கு)?\s*மறு\s*நாள்|நாளன்னைக்கு|நாளான்னைக்கு", re.IGNORECASE)),
+    (1, re.compile(r"\b(?:na+la+i?(?:kk?[ui])?|tomorrow|tmrw)\b|நாளைக்கு|நாளைக்கி|நாளை", re.IGNORECASE)),
+    (0, re.compile(r"\b(?:inn?aii?kk?u|inn?ikk?u|indru|today)\b|இன்னைக்கு|இன்னிக்கு|இன்று", re.IGNORECASE)),
+]
+
+
+def parse_leave(text: str, sent_at: datetime) -> tuple[str, date | None] | None:
+    """('block' or 'undo', day), ('ask', None) when it is about leave but not clear, None when it is not about leave."""
+    if not _LEAVE.search(text):
+        return None
+    days, rest = [], text
+    for n, pattern in _DAYS:
+        rest, found = pattern.subn(" ", rest)
+        if found:
+            days.append(n)
+    if len(days) != 1 or "?" in text:
+        return "ask", None
+    return ("undo" if _UNDO.search(rest) else "block"), sent_at.astimezone(_TZ).date() + timedelta(days=days[0])
+
+
+def _blocked_text(day: date, jobs: list[dict]) -> str:
+    text = f"🏖️ {_day_text(day)} leave pottachu. Andha naal pudhu booking edukka maatten."
+    if jobs:
+        text += ("\n\n⚠️ Indha jobs innum booked-aa irukku. Customers-kitta naan sollala, neenga pesunga:\n\n"
+                 + _job_lines(jobs))
+    return (text + "\n\nLeave vendamna, andha naala solli \"leave cancel\" nu anuppunga.")[:4000]
+
+
+def _help_text(today: date) -> str:
+    leaves = sorted(d["date"] for d in storage.all_docs("worker_days") if d.get("leave") and d["date"] >= today.isoformat())
+    listed = "\n".join(f"• {_day_text(date.fromisoformat(d))}" for d in leaves) or "Edhuvum illa"
+    return ("Leave-la endha maatramum pannala. Oru naal mattum solli anuppunga:\n"
+            "• innaiku leave\n• naalaiku leave\n• naalai marunaal leave\n• naalaiku leave cancel\n\n"
+            f"Ippo irukkura leave:\n{listed}")
+
+
+def handle_message(call, chat_id: str, text: str, sent_at: datetime | None = None) -> bool:
+    """A text or voice message from the worker. True when it was about leave.
+    Only telegram_bot.handle_command() may call this, after checking the account."""
+    now = datetime.now(_TZ)
+    parsed = parse_leave(text, sent_at or now)
+    if not parsed:
+        return False
+    action, day = parsed
+    params = {}
+    if action == "ask" or day < now.date():
+        reply = _help_text(now.date())
+    elif action == "undo":
+        if is_leave(day):
+            _set_leave(day, False)
+            reply = f"✅ {_day_text(day)} leave cancel pannitten. Andha naal booking edukkalaam."
+        else:
+            reply = f"{_day_text(day)} leave podala, so edhuvum maathala."
+    else:
+        with calendar_tool.lock:  # nobody can book this day between the check and the block
+            already, jobs = is_leave(day), jobs_on(day, now)
+            if not already and not jobs:
+                _set_leave(day, True)
+        if already:
+            reply = f"{_day_text(day)} munnadiye leave dhaan."
+        elif jobs:
+            reply = (f"⚠️ {_day_text(day)} {len(jobs)} job book aagirukku:\n\n{_job_lines(jobs)}"[:3700]
+                     + "\n\nInnum leave podala. Leave pottaalum indha jobs cancel aagaadhu. Leave podalaama?")
+            params["reply_markup"] = json.dumps({"inline_keyboard": [[
+                {"text": "🏖️ Leave podu", "callback_data": f"{BLOCK}:{day.isoformat()}"},
+                {"text": "❌ Vendam", "callback_data": f"{KEEP}:{day.isoformat()}"}]]})
+        else:
+            reply = _blocked_text(day, [])
+    call("sendMessage", chat_id=chat_id, text=reply, **params)
+    return True
+
+
+def is_leave_tap(query: dict) -> bool:
+    return (query.get("data") or "").partition(":")[0] in (BLOCK, KEEP)
+
+
+def handle_tap(call, query: dict, allowed: bool) -> None:
+    """A tap on the leave buttons. allowed: the worker's own account tapped it."""
+    answer, _, day_text = query["data"].partition(":")
+    new_text = ""
+    if not allowed:
+        note = "Worker mattum dhaan answer panna mudiyum."
+    else:
+        now = datetime.now(_TZ)
+        day = date.fromisoformat(day_text)
+        if day < now.date():
+            note = new_text = f"{_day_text(day)} mudinjiduchu, edhuvum maathala."
+        elif answer == KEEP:
+            note = "Leave podala."
+            new_text = f"{_day_text(day)}: indha request-la leave podala."
+            if is_leave(day):
+                note = new_text = f"{_day_text(day)} munnadiye leave pottachu."
+        else:
+            with calendar_tool.lock:
+                _set_leave(day, True)
+                jobs = jobs_on(day, now)
+            note, new_text = "Leave pottachu.", _blocked_text(day, jobs)
+    message = query.get("message") or {}
+    for method, params in (
+        ("answerCallbackQuery", {"callback_query_id": query["id"], "text": note}),
+        ("editMessageText", {"chat_id": (message.get("chat") or {}).get("id"), "message_id": message.get("message_id"),
+                             "text": new_text}),
+    ):
+        if method == "editMessageText" and not new_text:
+            continue
+        try:
+            call(method, **params)
+        except Exception as e:  # only the worker's screen: the leave is already saved
+            print(method, "failed:", type(e).__name__)
