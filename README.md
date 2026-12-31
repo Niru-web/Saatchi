@@ -34,5 +34,8 @@ Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker
 ## Cancel and reschedule
 Customers can cancel or move their own booking in the chat, up to 2 hours before it starts (`app/bookings.py`). The old time becomes free, its reminders stop, and the worker gets a message. Later than that the booking stays, and the request is passed to the worker. The confirmation is written by code after the database has changed, never by the AI model.
 
+## Morning summary and leave
+Every morning at 7 AM the worker gets the day's jobs (`app/worker_day.py`). The worker can send `naalaiku leave` as text or voice to block a day (also `innaiku` and `naalai marunaal`), and `naalaiku leave cancel` to open it again. If jobs are already booked, the bot lists them and blocks the day only after the worker taps the button. Those jobs stay booked, and their customers are not told automatically.
+
 ## Data storage
 Customers, bookings, work records and the worker inbox are kept in MongoDB when `MONGODB_URI` is set, otherwise in JSON files in `data/`. On Render the local files are reset on every redeploy, so set `MONGODB_URI` there. The first connection copies the existing JSON files into MongoDB once. Open `/health/db` to see which storage is in use and whether it is connected.

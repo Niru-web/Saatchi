@@ -9,11 +9,11 @@ import os
 import shutil
 import tempfile
 import urllib.error
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from app import agent as agent_module, approvals, bookings, calendar_tool, config, context, language, post_job, ratings, reminders, storage
+from app import agent as agent_module, approvals, bookings, calendar_tool, config, context, language, post_job, ratings, reminders, storage, worker_day
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -493,6 +493,155 @@ def test_agent_never_claims_a_change_that_did_not_happen():
     assert len(tickets) == 1 and tickets[0]["kind"] == "other"
 
 
+def _check_leave(worker):
+    """Leave and the morning summary, on whichever storage is in use. Uses a week without other jobs."""
+    tz = calendar_tool._TZ
+    today = datetime.now(tz).date()
+    d = _future_day(worker, 20)
+    noon_before = datetime(d.year, d.month, d.day, 12, tzinfo=tz) - timedelta(days=1)
+    sent = []
+
+    def call(method, **params):
+        sent.append((method, params))
+
+    def say(text, sent_at=noon_before, user="777"):
+        sent.clear()
+        with mock.patch.object(telegram_bot, "call", call), mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"):
+            return telegram_bot.handle_command(user, user, text, "Ravi", sent_at)
+
+    def slots():
+        return calendar_tool.free_slots(worker, d.isoformat())["slots"]
+
+    # A customer cannot block a day
+    assert not say("naalaiku leave", user="555") and not sent and slots()
+
+    # No jobs: blocked at once, no booking or move to that day, and undo
+    assert say("naalaiku leave") and "leave pottachu" in sent[0][1]["text"] and str(d.day) in sent[0][1]["text"]
+    assert slots() == [] and "on leave" in calendar_tool.free_slots(worker, d.isoformat())["reason"]
+    res = calendar_tool.book(worker, PHONE, d.isoformat(), "10:00", 1, "Fan", "Adyar", "")
+    assert not res["booked"] and "on leave" in res["reason"]
+    assert say("naalaiku leave") and "munnadiye leave" in sent[0][1]["text"]
+    assert say("naalaiku leave cancel") and "10:00" in slots()
+    assert say("naalaiku leave cancel") and "podala" in sent[0][1]["text"]
+
+    # A job is booked: warned first, nothing blocked until the button, and only the worker's tap counts
+    storage.add("customers", {**CustomerMemory().load(PHONE), "name": "Meena"})
+    job = calendar_tool.book(worker, PHONE, d.isoformat(), "10:00", 1, "Fan", "Adyar", "Bring ladder")["job_id"]
+    assert say("நாளைக்கு லீவு") and job in sent[0][1]["text"] and "Meena" in sent[0][1]["text"]
+    assert "11:00" in slots()
+    yes, no = [b["callback_data"] for b in json.loads(sent[0][1]["reply_markup"])["inline_keyboard"][0]]
+
+    def tap(data, allowed=True):
+        sent.clear()
+        query = {"id": "q", "data": data, "message": {"message_id": 5, "chat": {"id": 777}}}
+        assert worker_day.is_leave_tap(query)
+        worker_day.handle_tap(call, query, allowed)
+        return [m for m, _ in sent]
+    assert tap(yes, allowed=False) == ["answerCallbackQuery"] and slots()
+    assert tap(no) == ["answerCallbackQuery", "editMessageText"] and slots()
+    assert tap(yes) == ["answerCallbackQuery", "editMessageText"] and slots() == []
+    assert job in sent[1][1]["text"] and storage.get("calendar", job)["status"] == "booked"
+    assert tap(no) and "munnadiye" in sent[1][1]["text"] and slots() == []
+    assert "mudinjiduchu" in (tap(f"{worker_day.BLOCK}:2020-01-01") and sent[1][1]["text"])
+    assert not worker_day.is_leave(date(2020, 1, 1))
+
+    # Not clear: nothing changes. Not about leave: goes on to the normal conversation
+    before = storage.all_docs("worker_days")
+    for text in ("leave", "Friday leave", "innaiku naalaiku leave", "naalaiku leave podalama?"):
+        assert say(text) and "endha maatramum pannala" in sent[0][1]["text"], text
+    assert say("naalaiku leave", datetime(2020, 1, 1, tzinfo=tz)) and "endha maatramum" in sent[0][1]["text"]  # too old
+    for text in ("naalaiku job irukka", "leave it, tomorrow is fine", "hello"):
+        assert not say(text) and not sent, text
+    assert storage.all_docs("worker_days") == before
+
+    # The summary: once, from 7 AM, tried again after a network problem
+    def at(hour, minute=0):
+        return datetime(d.year, d.month, d.day, hour, minute, tzinfo=tz)
+    texts, broken = [], [True]
+
+    def send(chat_id, text):
+        if broken[0]:
+            raise TimeoutError()
+        texts.append((chat_id, text))
+    assert not worker_day.send_summary(send, "777", at(6, 59)) and not worker_day.send_summary(send, "", at(7))
+    try:
+        worker_day.send_summary(send, "777", at(7))
+        raise AssertionError("the error must reach the loop")
+    except TimeoutError:
+        broken[0] = False
+    assert worker_day.send_summary(send, "777", at(7, 1)) and not worker_day.send_summary(send, "777", at(7, 2))
+    assert len(texts) == 1 and texts[0][0] == "777"
+    text = texts[0][1]
+    assert all(w in text for w in (job, "10:00 AM", "Meena", "Adyar", "Bring ladder", "neenga leave")), text
+    assert worker_day.is_leave(d)  # sending the summary keeps the leave
+
+
+def test_leave_and_summary():
+    _reset_data()
+    _check_leave(json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8")))
+
+    day = date(2027, 3, 1)
+    assert "job edhuvum book aagala" in worker_day.summary_text(day)
+    for job_id, hour, status in (("JOB-LATER", 15, "booked"), ("JOB-FIRST", 9, "booked"), ("JOB-GONE", 11, "cancelled")):
+        storage.add("calendar", {"id": job_id, "date": "2027-03-01", "start": f"2027-03-01T{hour:02}:00:00+05:30",
+                                 "end": f"2027-03-01T{hour + 1:02}:00:00+05:30", "phone": "+555", "service": "Fan",
+                                 "address": "Adyar", "status": status})
+    text = worker_day.summary_text(day)
+    assert "2 job" in text and text.index("JOB-FIRST") < text.index("JOB-LATER") and "JOB-GONE" not in text
+
+
+def test_leave_words():
+    tz = calendar_tool._TZ
+    sent_at = datetime(2026, 12, 31, 23, 50, tzinfo=tz)
+    for text, action, day in (
+            ("naalaiku leave", "block", "2027-01-01"), ("Naalaikku naan leave.", "block", "2027-01-01"),
+            ("Nalaiku leave", "block", "2027-01-01"), ("tomorrow leave", "block", "2027-01-01"),
+            ("நாளைக்கு லீவு", "block", "2027-01-01"), ("நாளைக்கு லீவ்.", "block", "2027-01-01"),
+            ("நாளை விடுமுறை", "block", "2027-01-01"), ("innaiku leave", "block", "2026-12-31"),
+            ("naalai marunaal leave", "block", "2027-01-02"), ("நாளை மறுநாள் லீவு", "block", "2027-01-02"),
+            ("day after tomorrow leave", "block", "2027-01-02"), ("naalaiku leave cancel", "undo", "2027-01-01"),
+            ("naalaiku leave illa", "undo", "2027-01-01"), ("நாளைக்கு லீவு வேண்டாம்", "undo", "2027-01-01"),
+            ("naalaiku leave cancel pannunga", "undo", "2027-01-01"), ("cancel tomorrow leave", "undo", "2027-01-01")):
+        assert worker_day.parse_leave(text, sent_at) == (action, date.fromisoformat(day)), (
+            text, worker_day.parse_leave(text, sent_at))
+    # The server clock is UTC: 19:00 UTC is already the next day in Chennai
+    utc = datetime(2026, 12, 31, 19, 0, tzinfo=timezone.utc)
+    assert worker_day.parse_leave("naalaiku leave", utc) == ("block", date(2027, 1, 2))
+
+
+def test_leave_by_voice_through_the_bot_loop():
+    """A real turn of the bot: voice note -> transcript -> leave, for the worker only."""
+    _reset_data()
+    now = datetime.now(calendar_tool._TZ)
+    tomorrow = now.date() + timedelta(days=1)
+
+    def run(user):
+        sent, polls = [], []
+
+        def call(method, **params):
+            if method == "getUpdates":
+                polls.append(1)
+                if len(polls) > 1:
+                    raise KeyboardInterrupt
+                return {"result": [{"update_id": 1, "message": {
+                    "chat": {"id": user}, "from": {"id": user}, "date": int(now.timestamp()), "voice": {"file_id": "f"}}}]}
+            sent.append(params.get("text"))
+            return {"result": {}}
+        fake = mock.MagicMock()
+        fake.return_value.worker, fake.return_value.new_jobs = {"name": "Ravi"}, []
+        fake.return_value.handle_message.return_value = "AI reply"
+        with mock.patch.multiple(telegram_bot, call=call, TOKEN="x", WORKER_CHAT_ID="777", SaatchiAgent=fake,
+                                 genai=mock.MagicMock(), transcribe_voice=lambda *a: "நாளைக்கு லீவு"), \
+                mock.patch.object(reminders, "run_forever"):
+            try:
+                telegram_bot.main()
+            except KeyboardInterrupt:
+                pass
+        return sent
+    assert run(555) == ["AI reply"] and not worker_day.is_leave(tomorrow)
+    assert "leave pottachu" in run(777)[0] and worker_day.is_leave(tomorrow)
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -535,6 +684,7 @@ def _check_storage():
     storage.release("calendar", job["job_id"], "flag")
     assert storage.claim("calendar", job["job_id"], "flag")
     _check_bookings(worker)
+    _check_leave(worker)
 
 
 def test_reminders():
@@ -610,4 +760,5 @@ if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
+    test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     print("All offline tests passed")

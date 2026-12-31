@@ -6,12 +6,13 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from google import genai
 from google.genai import types
 
-from app import approvals, reminders, storage, worker_only
+from app import approvals, reminders, storage, worker_day, worker_only
 from app.agent import SaatchiAgent  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -133,8 +134,12 @@ def handle_customer_paid(chat_id: str, job_id: str, worker_name: str) -> bool:
     return True
 
 
-def handle_command(chat_id: str, user_id: str, text: str, worker_name: str) -> bool:
+def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent_at: datetime | None = None) -> bool:
     """Every worker-only command comes through here. Returns False when the text is not a command."""
+    # "naalaiku leave". From a customer it is normal conversation
+    if (worker_only.is_worker(user_id, chat_id, WORKER_CHAT_ID)
+            and worker_day.handle_message(call, chat_id, text, sent_at)):
+        return True
     is_paid, job_id = worker_only.parse_paid(text)
     is_command = worker_only.command_name(text) in worker_only.COMMANDS
     if not is_paid and not is_command:
@@ -218,7 +223,7 @@ def main():
     print("Saatchi Telegram bot (Full W1-W10 Loop) is running. Press Ctrl+C to stop.")
     threading.Thread(
         target=reminders.run_forever,
-        args=(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text),),
+        args=(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text), WORKER_CHAT_ID),
         daemon=True,
     ).start()
     offset = 0
@@ -233,8 +238,14 @@ def main():
         for update in updates:
             offset = update["update_id"] + 1
             if update.get("callback_query"):
+                query = update["callback_query"]
                 try:
-                    approvals.handle_tap(call, update["callback_query"], WORKER_CHAT_ID, agent.worker["name"])
+                    if worker_day.is_leave_tap(query):
+                        user_id = (query.get("from") or {}).get("id")
+                        tap_chat = ((query.get("message") or {}).get("chat") or {}).get("id")
+                        worker_day.handle_tap(call, query, worker_only.is_worker(user_id, tap_chat, WORKER_CHAT_ID))
+                    else:
+                        approvals.handle_tap(call, query, WORKER_CHAT_ID, agent.worker["name"])
                 except Exception as e:
                     print("Button error:", type(e).__name__, e)
                 continue
@@ -262,9 +273,11 @@ def main():
                 continue
 
             try:
-                # 1. Worker-only commands (/done, /summary, PAID): customers are refused
+                # 1. Worker-only commands (/done, /summary, PAID, leave): customers are refused
                 user_id = str((message.get("from") or {}).get("id") or "")
-                if handle_command(str(chat_id), user_id, text, agent.worker["name"]):
+                # "naalaiku" counts from when it was sent, also when the bot reads it after midnight
+                sent_at = datetime.fromtimestamp(message["date"], timezone.utc) if message.get("date") else None
+                if handle_command(str(chat_id), user_id, text, agent.worker["name"], sent_at):
                     continue
 
                 # 2. Check post-job customer steps (CONFIRM -> PDF+UPI, 1-5 -> Save)
