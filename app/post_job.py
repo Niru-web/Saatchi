@@ -1,6 +1,5 @@
 """Weeks 7-10: Verified Work Record, PDF Invoice + UPI Link, Ratings & Profile Stats."""
 import json
-import re
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -9,7 +8,7 @@ import qrcode
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from app import config, storage
+from app import config, ratings, storage
 
 _TZ = ZoneInfo("Asia/Kolkata")
 INVOICES_DIR = config.DATA_DIR / "invoices"
@@ -129,13 +128,22 @@ def mark_paid(job_id: str) -> dict | None:
     record = next((r for r in unpaid_records() if r["job_id"] == job_id), None)
     if not record or not storage.claim("work_records", job_id, "paid"):
         return None
-    record.update(paid=True, status="awaiting_rating")
+    record.update(paid=True, status="awaiting_rating",
+                  rating_asked_at=datetime.now(_TZ).isoformat(timespec="seconds"))
     try:
         storage.update("work_records", record)
     except Exception:
         storage.release("work_records", job_id, "paid")
         raise
     return record
+
+
+def _bot_asked_since(record: dict) -> bool:
+    """Did the bot ask the customer something in the chat after asking for this rating?"""
+    asked_at = (record.get("rating_asked_at") or record.get("verified_at") or "").replace(" ", "T")
+    customer = storage.get("customers", f"+{record['customer_chat_id']}") or {}
+    last = next((t for t in reversed(customer.get("turns", [])) if t["role"] == "assistant"), None)
+    return bool(last and "?" in last["text"] and last.get("at", "") > asked_at)
 
 
 def _newest(records: list[dict], status: str) -> dict | None:
@@ -172,10 +180,10 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
 
     latest = _newest(user_recs, "awaiting_rating")
     if latest:
-        m = re.match(r"^([1-5])(?:\s+(.*))?$", clean)
-        if m:
-            latest["rating"] = int(m.group(1))
-            latest["review"] = (m.group(2) or "Good work!").strip()
+        rating = ratings.parse(clean, answering_question=_bot_asked_since(latest))
+        if rating:
+            latest["rating"] = rating[0]
+            latest["review"] = rating[1] or "Good work!"
             latest["status"] = "closed"
             storage.update("work_records", latest)
             stars = latest["rating"]
