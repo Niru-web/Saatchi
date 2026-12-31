@@ -1,33 +1,17 @@
 """Worker calendar: finds free slots and books jobs.
 
-Stored in data/calendar.json for now. Same function signatures will later call the Google Calendar API.
+Bookings are kept by storage.py. Same function signatures will later call the Google Calendar API.
 """
-import json
 import threading
 import uuid
 from datetime import datetime, timedelta, time
 from zoneinfo import ZoneInfo
 
-from . import config
+from . import config, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 _DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 _lock = threading.Lock()
-
-
-def _path():
-    return config.DATA_DIR / "calendar.json"
-
-
-def _load() -> list[dict]:
-    p = _path()
-    if not p.exists():
-        return []
-    return json.loads(p.read_text(encoding="utf-8") or "[]")
-
-
-def _save(events: list[dict]) -> None:
-    _path().write_text(json.dumps(events, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def _parse_hm(text: str) -> time:
@@ -51,7 +35,7 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0) -> dict
     end = datetime.combine(day, _parse_hm(wh["end"]), _TZ)
     length = timedelta(hours=duration_hours)
     busy = [(datetime.fromisoformat(e["start"]), datetime.fromisoformat(e["end"]))
-            for e in _load() if e["date"] == date_str and e["status"] != "cancelled"]
+            for e in storage.all_docs("calendar") if e["date"] == date_str and e["status"] != "cancelled"]
 
     slots, t = [], start
     while t + length <= end:
@@ -83,7 +67,5 @@ def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours:
             "details": details,
             "status": "booked",
         }
-        events = _load()
-        events.append(event)
-        _save(events)
+        storage.add("calendar", event)
     return {"booked": True, "job_id": event["id"], "date": date_str, "time": start_hm, "service": service}

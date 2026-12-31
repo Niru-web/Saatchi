@@ -1,11 +1,38 @@
-"""Checks that work without an API key: phone numbers, knowledge search, calendar and quotes."""
-import json
-from datetime import date, timedelta
+"""Checks that work without an API key: phone numbers, knowledge search, calendar, quotes and storage.
 
-from app import calendar_tool, config
+Everything runs on a temporary copy of data/, never on the real files or the real database.
+To also check MongoDB, start a local one and set TEST_MONGODB_URI=mongodb://localhost:27017
+(it uses and deletes a database called saatchi_test).
+"""
+import json
+import os
+import shutil
+import tempfile
+from datetime import date, timedelta
+from pathlib import Path
+
+from app import calendar_tool, config, post_job, storage
 from app.knowledge import KnowledgeStore
+from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
+
+config.MONGODB_URI = ""  # ignore the real database from .env
+_real_data = config.DATA_DIR
+config.DATA_DIR = Path(tempfile.mkdtemp()) / "data"
+post_job.INVOICES_DIR = config.DATA_DIR / "invoices"
+
+
+def _reset_data():
+    """Fresh temporary data: the real worker and knowledge files, one finished job without a rating."""
+    shutil.rmtree(config.DATA_DIR, ignore_errors=True)
+    shutil.copytree(_real_data / "knowledge", config.DATA_DIR / "knowledge")
+    shutil.copy(_real_data / "worker.json", config.DATA_DIR)
+    old_job = {"job_id": "JOB-OLD001", "customer_chat_id": "1", "verified_at": "2026-12-29 20:25", "rating": None}
+    (config.DATA_DIR / "work_records.json").write_text(json.dumps([old_job]), encoding="utf-8")
+
+
+_reset_data()
 
 
 def test_phone():
@@ -22,33 +49,87 @@ def test_knowledge():
     assert "Warranty" in ks.search("warranty days")[0]["text"]
 
 
-def test_calendar_and_quote(tmp_dir=None):
+def test_calendar_and_quote():
+    _reset_data()
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
-    cal = config.DATA_DIR / "calendar.json"
-    backup = cal.read_text(encoding="utf-8") if cal.exists() else None
+    d = date.today() + timedelta(days=1)
+    while d.strftime("%a") not in worker["working_hours"]["days"]:
+        d += timedelta(days=1)
+    ds = d.isoformat()
+    slots = calendar_tool.free_slots(worker, ds)["slots"]
+    assert slots and slots[0] == "09:00", slots
+    record = {"_id": "+919000000009", "jobs": [], "address": None, "preferences": [], "notes": [], "open_tickets": []}
+    runner = ToolRunner(worker, record)
+    res = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "Fan install", "address": "Velachery"})
+    assert res["booked"], res
+    assert "10:00" not in calendar_tool.free_slots(worker, ds)["slots"]
+    again = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "x", "address": "y"})
+    assert again["booked"] is False
+    q = runner.run("get_quote", {"items": [{"service_key": "fan_install", "quantity": 2}]})
+    assert q["labour_total"] == 700 and not q["needs_worker_approval"]
+    q2 = runner.run("get_quote", {"items": [{"service_key": "rewiring", "quantity": 1}]})
+    assert q2["needs_worker_approval"]
+
+
+def _check_storage():
+    """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    assert [r["job_id"] for r in storage.all_docs("work_records")] == ["JOB-OLD001"]
+    stats = post_job.get_profile_stats()
+    assert stats["verified_count"] == 1 and stats["avg_rating"] is None and stats["review_count"] == 0
+
+    memory = CustomerMemory()
+    record = memory.load("+919000000009")
+    record["name"] = "Meena"
+    runner = ToolRunner(worker, record)
+    d = date.today() + timedelta(days=7)
+    while d.strftime("%a") not in worker["working_hours"]["days"]:
+        d += timedelta(days=1)
+    job = runner.run("book_job", {"date": d.isoformat(), "start_time": "10:00", "service": "Fan", "address": "Adyar"})
+    runner.run("escalate_to_worker", {"reason": "r", "summary": "s"})
+    memory.save(record)
+    memory.save(memory.load("+919000000009"))
+    assert memory.load("+919000000009")["name"] == "Meena"
+    assert storage.all_docs("calendar")[-1]["id"] == job["job_id"]
+    assert storage.all_docs("worker_inbox")[-1]["customer_name"] == "Meena"
+
+    rec, _ = post_job.create_work_record(job["job_id"], 350, "done", fallback_chat_id="1")
+    assert (rec["customer_chat_id"], rec["customer_name"], rec["service"]) == ("919000000009", "Meena", "Fan")
+    for text in ("CONFIRM", "PAID", "4 Nice work"):
+        handled, _, _ = post_job.handle_customer_post_job_reply("919000000009", text)
+        assert handled, text
+    stats = post_job.get_profile_stats()
+    assert stats["verified_count"] == 2 and stats["avg_rating"] == 4 and stats["review_count"] == 1
+    assert stats["recent_reviews"][0]["review"] == "Nice work"
+    assert storage.status()["connected"]
+
+
+def test_storage_json():
+    _reset_data()
+    _check_storage()
+
+
+def test_storage_mongodb():
+    uri = os.getenv("TEST_MONGODB_URI")
+    if not uri:
+        print("MongoDB check skipped (TEST_MONGODB_URI is not set)")
+        return
+    from pymongo import MongoClient
+    MongoClient(uri).drop_database("saatchi_test")
+    _reset_data()
+    config.MONGODB_URI, storage.DB_NAME = uri, "saatchi_test"
     try:
-        cal.write_text("[]", encoding="utf-8")
-        d = date.today() + timedelta(days=1)
-        while d.strftime("%a") not in worker["working_hours"]["days"]:
-            d += timedelta(days=1)
-        ds = d.isoformat()
-        slots = calendar_tool.free_slots(worker, ds)["slots"]
-        assert slots and slots[0] == "09:00", slots
-        record = {"_id": "+919000000009", "jobs": [], "address": None, "preferences": [], "notes": [], "open_tickets": []}
-        runner = ToolRunner(worker, record)
-        res = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "Fan install", "address": "Velachery"})
-        assert res["booked"], res
-        assert "10:00" not in calendar_tool.free_slots(worker, ds)["slots"]
-        again = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "x", "address": "y"})
-        assert again["booked"] is False
-        q = runner.run("get_quote", {"items": [{"service_key": "fan_install", "quantity": 2}]})
-        assert q["labour_total"] == 700 and not q["needs_worker_approval"]
-        q2 = runner.run("get_quote", {"items": [{"service_key": "rewiring", "quantity": 1}]})
-        assert q2["needs_worker_approval"]
+        _check_storage()
+        # A redeploy: the server restarts and the local files are back to the ones in the repo
+        storage._mongo = None
+        assert post_job.get_profile_stats()["review_count"] == 1
+        assert len(storage.all_docs("work_records")) == 2
+        assert CustomerMemory().load("+919000000009")["jobs"]
     finally:
-        cal.write_text(backup if backup is not None else "[]", encoding="utf-8")
+        config.MONGODB_URI, storage._mongo = "", None
+        MongoClient(uri).drop_database("saatchi_test")
 
 
 if __name__ == "__main__":
-    test_phone(); test_knowledge(); test_calendar_and_quote()
+    test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote()
     print("All offline tests passed")

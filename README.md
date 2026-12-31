@@ -20,3 +20,7 @@ python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env
+```
+
+## Data storage
+Customers, bookings, work records and the worker inbox are kept in MongoDB when `MONGODB_URI` is set, otherwise in JSON files in `data/`. On Render the local files are reset on every redeploy, so set `MONGODB_URI` there. The first connection copies the existing JSON files into MongoDB once. Open `/health/db` to see which storage is in use and whether it is connected.

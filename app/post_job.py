@@ -9,10 +9,9 @@ import qrcode
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from app import config
+from app import config, storage
 
 _TZ = ZoneInfo("Asia/Kolkata")
-RECORDS_FILE = config.DATA_DIR / "work_records.json"
 INVOICES_DIR = config.DATA_DIR / "invoices"
 
 
@@ -21,31 +20,16 @@ def _now() -> str:
 
 
 def load_records() -> list[dict]:
-    if not RECORDS_FILE.exists():
-        return []
-    return json.loads(RECORDS_FILE.read_text(encoding="utf-8"))
-
-
-def save_records(records: list[dict]) -> None:
-    RECORDS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    RECORDS_FILE.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+    return storage.all_docs("work_records")
 
 
 def find_job_owner(job_id: str) -> tuple[str | None, dict | None]:
     job_id = job_id.strip().upper()
-    for path in config.DATA_DIR.rglob("*.json"):
-        if path.name in {"worker.json", "worker_inbox.json", "work_records.json", "schedule.json"}:
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(data, dict) and "jobs" in data:
-            for job in data.get("jobs", []):
-                if str(job.get("job_id", "")).upper() == job_id:
-                    cust_id = str(data.get("_id", path.stem)).lstrip("+")
-                    return cust_id, {**job, "customer_name": data.get("name", "Customer")}
-    return None, None
+    customer = storage.find_customer_by_job(job_id)
+    if not customer:
+        return None, None
+    job = next(j for j in customer["jobs"] if j["job_id"] == job_id)
+    return customer["_id"].lstrip("+"), {**job, "customer_name": customer.get("name") or "Customer"}
 
 
 def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_id: str = "") -> tuple[dict | None, str]:
@@ -57,7 +41,6 @@ def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_
         cust_id = str(fallback_chat_id)
         job = {"job_id": job_id, "service": "Electrical Service", "address": "Chennai", "customer_name": "Customer"}
 
-    records = [r for r in load_records() if r["job_id"] != job_id]
     record = {
         "job_id": job_id,
         "customer_chat_id": cust_id,
@@ -73,8 +56,7 @@ def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_
         "rating": None,
         "review": None,
     }
-    records.append(record)
-    save_records(records)
+    storage.add("work_records", record)
     return record, "ok"
 
 
@@ -151,7 +133,7 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
     if latest["status"] == "awaiting_confirmation" and low in {"confirm", "yes confirm", "verified", "ok confirm"}:
         latest["status"] = "verified"
         latest["verified_at"] = _now()
-        save_records(records)
+        storage.update("work_records", latest)
         pdf_path = generate_pdf_invoice(latest)
         worker_file = config.DATA_DIR / "worker.json"
         worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
@@ -168,7 +150,7 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
     if latest["status"] == "verified" and not latest["paid"] and low in {"paid", "payment done", "done paid"}:
         latest["paid"] = True
         latest["status"] = "awaiting_rating"
-        save_records(records)
+        storage.update("work_records", latest)
         msg = (
             f"Payment Rs. {amt} received for {jid}! Thank you.\n\n"
             "Ravi Kumar-oda velai epdi irundhuchu? 1 to 5 star rating kudukka mudiyuma? "
@@ -182,7 +164,7 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
             latest["rating"] = int(m.group(1))
             latest["review"] = (m.group(2) or "Good work!").strip()
             latest["status"] = "closed"
-            save_records(records)
+            storage.update("work_records", latest)
             stars = latest["rating"]
             return True, f"{stars}/5 rating saved to Ravi Kumar verified profile! Romba nandri.", None
 
@@ -193,7 +175,7 @@ def get_profile_stats() -> dict:
     records = load_records()
     verified = [r for r in records if r.get("verified_at")]
     rated = [r for r in records if r.get("rating")]
-    avg_rating = round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else 5.0
+    avg_rating = round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else None
     return {
         "verified_count": len(verified),
         "avg_rating": avg_rating,

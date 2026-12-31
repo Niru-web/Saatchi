@@ -2,10 +2,11 @@ from html import escape
 """FastAPI server. Twilio calls POST /webhook/whatsapp for every WhatsApp message."""
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import Response
+from pymongo.errors import PyMongoError
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
 
-from . import config
+from . import config, storage
 from .agent import SaatchiAgent
 
 app = FastAPI(title="Saatchi agent")
@@ -15,6 +16,11 @@ agent = SaatchiAgent()
 @app.get("/")
 def health():
     return {"status": "ok", "worker": agent.worker["business"]}
+
+
+@app.get("/health/db")
+def database_health():
+    return storage.status()
 
 
 @app.post("/webhook/whatsapp")
@@ -51,7 +57,13 @@ def worker_profile_qr(request: Request):
 def worker_public_profile():
     worker_file = config.DATA_DIR / "worker.json"
     worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
-    stats = get_profile_stats()
+    try:
+        stats = get_profile_stats()
+    except PyMongoError as e:
+        print("Database error:", type(e).__name__)
+        raise HTTPException(status_code=503, detail="Profile is not available right now. Please try again soon.")
+    rating_text = (f"{stats['avg_rating']}/5 ({stats['review_count']} reviews)"
+                   if stats["review_count"] else "No ratings yet")
     reviews_html = "".join(
         f"<li><b>{escape(str(r.get('customer_name') or 'Customer').split(' ')[0])}</b> ({r.get('rating')}/5 ⭐) — {escape(str(r.get('service') or ''))}: <i>\"{escape(str(r.get('review') or ''))}\"</i></li>"
         for r in stats["recent_reviews"]
@@ -63,7 +75,7 @@ def worker_public_profile():
     <body style="font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; border: 1px solid #ddd; border-radius: 12px;">
         <h2>🛠️ {worker.get('name', 'Ravi Kumar')} — {worker.get('trade', 'Electrician')}</h2>
         <p><b>Service Areas:</b> {', '.join(worker.get('areas', ['Chennai']))}</p>
-        <p><b>✅ Verified Jobs Completed:</b> {stats['verified_count']} &nbsp;|&nbsp; <b>⭐ Rating:</b> {stats['avg_rating']}/5 ({stats['review_count']} reviews)</p>
+        <p><b>✅ Verified Jobs Completed:</b> {stats['verified_count']} &nbsp;|&nbsp; <b>⭐ Rating:</b> {rating_text}</p>
         <hr/>
         <h3>Recent Verified Customer Reviews</h3>
         <ul>{reviews_html}</ul>

@@ -130,7 +130,12 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
             "Velai sariya mudinjidhu na **CONFIRM** nu reply pannunga. "
             "Verified PDF invoice + UPI payment QR udane varum!"
         )
-        call("sendMessage", chat_id=rec["customer_chat_id"], text=cust_msg)
+        try:
+            call("sendMessage", chat_id=rec["customer_chat_id"], text=cust_msg)
+        except Exception as e:
+            print("Customer message failed:", e)
+            call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
+            return True
         if str(rec["customer_chat_id"]) != str(chat_id):
             call("sendMessage", chat_id=chat_id, text=f"📩 Verification request sent to customer for {job_id}.")
         return True
@@ -177,17 +182,26 @@ def main():
             if not text:
                 continue
 
-            # 1. Check worker commands (/done, /summary)
-            if text.strip().startswith("/") and handle_worker_command(str(chat_id), text):
-                continue
+            try:
+                # 1. Check worker commands (/done, /summary)
+                if text.strip().startswith("/") and handle_worker_command(str(chat_id), text):
+                    continue
 
-            # 2. Check post-job customer steps (CONFIRM -> PDF+UPI, PAID -> Rating, 1-5 -> Save)
-            handled, post_reply, pdf_path = handle_customer_post_job_reply(str(chat_id), text)
-            if handled:
-                if pdf_path and pdf_path.exists():
-                    send_pdf(chat_id, pdf_path, caption=f"Verified Invoice {pdf_path.stem}")
-                call("sendMessage", chat_id=chat_id, text=post_reply)
-                print("Saatchi (Post-Job):", post_reply)
+                # 2. Check post-job customer steps (CONFIRM -> PDF+UPI, PAID -> Rating, 1-5 -> Save)
+                handled, post_reply, pdf_path = handle_customer_post_job_reply(str(chat_id), text)
+                if handled:
+                    if pdf_path and pdf_path.exists():
+                        send_pdf(chat_id, pdf_path, caption=f"Verified Invoice {pdf_path.stem}")
+                    call("sendMessage", chat_id=chat_id, text=post_reply)
+                    print("Saatchi (Post-Job):", post_reply)
+                    continue
+            except Exception as e:
+                # e.g. database not reachable: tell the user and keep the bot running
+                print("Command error:", type(e).__name__, e)
+                try:
+                    call("sendMessage", chat_id=chat_id, text="Sorry, a small problem. Please try again.")
+                except Exception as e2:
+                    print("Send failed:", e2)
                 continue
 
             # 3. Normal AI Agent conversation (Inquiry -> Quote -> Booking)
