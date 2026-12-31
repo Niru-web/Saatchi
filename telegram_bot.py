@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import approvals, reminders, storage, worker_day, worker_only
+from app import approvals, config, reminders, storage, worker_day, worker_only
 from app.agent import SaatchiAgent  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -206,7 +206,7 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
             f"Notes: {rec['notes']}\n"
             f"Total Amount: ₹{rec['amount']}\n\n"
             "Velai sariya mudinjidhu na **CONFIRM** nu reply pannunga. "
-            "Verified PDF invoice + UPI payment QR udane varum!"
+            f"Verified PDF invoice{' + UPI payment QR' if config.UPI_ID else ''} udane varum!"
         )
         try:
             call("sendMessage", chat_id=rec["customer_chat_id"], text=cust_msg)

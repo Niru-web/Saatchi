@@ -39,5 +39,8 @@ Customers can cancel or move their own booking in the chat, up to 2 hours before
 ## Morning summary and leave
 Every morning at 7 AM the worker gets the day's jobs (`app/worker_day.py`), followed by jobs from earlier days that were never closed with `/done`. The worker can send `naalaiku leave` as text or voice to block a day (also `innaiku` and `naalai marunaal`), and `naalaiku leave cancel` to open it again. If jobs are already booked, the bot lists them and blocks the day only after the worker taps the button. Those jobs stay booked, and their customers are not told automatically.
 
+## Payment QR
+Set `UPI_ID` (e.g. `name@bank`) to show the worker's UPI ID and a payment QR on invoices. If it is missing or mistyped, invoices are sent without them.
+
 ## Data storage
 Customers, bookings, work records and the worker inbox are kept in MongoDB when `MONGODB_URI` is set, otherwise in JSON files in `data/`. On Render the local files are reset on every redeploy, so set `MONGODB_URI` there. The first connection copies the existing JSON files into MongoDB once. Open `/health/db` to see which storage is in use and whether it is connected.

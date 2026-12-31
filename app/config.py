@@ -1,5 +1,6 @@
 """Loads settings from the .env file."""
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -12,6 +13,20 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
+
+
+def _upi_id(value: str) -> str:
+    """'name@bank', or '' when it is missing or mistyped: a wrong ID could send the money to somebody else."""
+    value = value.strip()
+    if value and not re.fullmatch(r"[A-Za-z0-9._-]{2,}@[A-Za-z][A-Za-z0-9.-]+", value):
+        print("UPI_ID is not a valid UPI ID, so invoices have no payment QR")
+        return ""
+    return value
+
+
+# Where customers pay the worker. Without it, invoices have no UPI ID and no QR
+UPI_ID = _upi_id(os.getenv("UPI_ID", ""))
+
 TIMEZONE = os.getenv("TIMEZONE", "Asia/Kolkata")
 
 # How many past messages the agent sees in each turn

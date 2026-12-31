@@ -20,7 +20,7 @@ from app.phone import normalize_phone
 from app.tools import ToolRunner
 import telegram_bot
 
-config.MONGODB_URI = ""  # ignore the real database from .env
+config.MONGODB_URI = config.UPI_ID = ""  # ignore the real database and UPI ID from .env
 telegram_bot.TOKEN = telegram_bot.WORKER_CHAT_ID = ""  # and the real bot
 _real_data = config.DATA_DIR
 config.DATA_DIR = Path(tempfile.mkdtemp()) / "data"
@@ -756,6 +756,44 @@ def test_notdone():
     assert reminders.send_due(lambda *a: sent.append(a), now) == 0
 
 
+def test_invoice_upi_id():
+    """The UPI ID comes only from the UPI_ID environment variable. Without it there is no QR and no UPI ID."""
+    assert config._upi_id(" ravi.k-1@okaxis ") == "ravi.k-1@okaxis"
+    for wrong in ("", "  ", "ravi", "ravi@", "@okaxis", "ravi@ok axis", "ravi@okaxis&am=1", "9876543210"):
+        assert config._upi_id(wrong) == "", wrong
+
+    class Canvas(post_job.canvas.Canvas):
+        def drawString(self, x, y, text, *args, **kwargs):
+            drawn.append(text)
+            return super().drawString(x, y, text, *args, **kwargs)
+
+        def drawImage(self, image, *args, **kwargs):
+            drawn.append("QR")
+            return super().drawImage(image, *args, **kwargs)
+
+    for upi_id in ("", "ravi@okaxis"):
+        _reset_data()
+        drawn, codes, sent = [], [], []
+        make = post_job.qrcode.make
+        storage.add("customers", {**CustomerMemory().load("+555"), "jobs": [{"job_id": "JOB-A", "service": "Fan"}]})
+        with mock.patch.object(config, "UPI_ID", upi_id), mock.patch.object(post_job.canvas, "Canvas", Canvas), \
+                mock.patch.object(post_job.qrcode, "make", lambda uri: codes.append(uri) or make(uri)), \
+                mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"), \
+                mock.patch.object(telegram_bot, "call", lambda method, **p: sent.append(p["text"])):
+            assert telegram_bot.handle_command("777", "777", "/done JOB-A 700 ok", "Ravi")
+            handled, message, pdf = post_job.handle_customer_post_job_reply("555", "CONFIRM")
+        assert handled and pdf.read_bytes().startswith(b"%PDF") and "700" in message and "PAID" in message
+        everything = " ".join([message, *drawn, *sent])
+        assert "okicici" not in everything
+        if upi_id:
+            assert codes == ["upi://pay?pa=ravi@okaxis&pn=Ravi%20Kumar&am=700&cu=INR&tn=JOB-A"], codes
+            assert "QR" in drawn and "UPI ID: ravi@okaxis" in message and "Pay via UPI ID: ravi@okaxis" in drawn
+            assert "QR" in sent[0]
+        else:
+            assert not codes and "QR" not in everything and "UPI" not in everything, everything
+            assert not list(post_job.INVOICES_DIR.glob("QR-*")) and "neradiya" in message
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -875,5 +913,5 @@ if __name__ == "__main__":
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
-    test_past_jobs_are_not_upcoming(); test_notdone()
+    test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()
     print("All offline tests passed")
