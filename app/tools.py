@@ -8,6 +8,19 @@ from . import calendar_tool, config, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
+_QUOTE_ITEMS = {
+    "type": "array",
+    "description": "Work items",
+    "items": {
+        "type": "object",
+        "properties": {
+            "service_key": {"type": "string"},
+            "quantity": {"type": "integer"},
+        },
+        "required": ["service_key", "quantity"],
+    },
+}
+
 # Declarations shown to Gemini (JSON schema)
 DECLARATIONS = [
     {
@@ -44,18 +57,7 @@ DECLARATIONS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "items": {
-                    "type": "array",
-                    "description": "Work items",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "service_key": {"type": "string"},
-                            "quantity": {"type": "integer"},
-                        },
-                        "required": ["service_key", "quantity"],
-                    },
-                }
+                "items": _QUOTE_ITEMS,
             },
             "required": ["items"],
         },
@@ -80,11 +82,15 @@ DECLARATIONS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "reason": {"type": "string"},
-                "summary": {"type": "string", "description": "What the customer needs, in one or two lines"},
-                "urgent": {"type": "boolean"},
+                "kind": {"type": "string", "enum": ["job", "emergency", "other"],
+                         "description": ("job: work or a price the worker must say YES or NO to. "
+                                         "emergency: sparks, burning smell, shock. other: complaint or question")},
+                "reason": {"type": "string", "description": "Why the worker has to decide. Only the worker sees this"},
+                "summary": {"type": "string", "description": ("The work in one short line, e.g. 'Full house rewiring, "
+                                                              "2 BHK'. The customer sees this too")},
+                "items": {**_QUOTE_ITEMS, "description": "The get_quote items, when the price needs approval"},
             },
-            "required": ["reason", "summary"],
+            "required": ["kind", "reason", "summary"],
         },
     },
 ]
@@ -157,11 +163,18 @@ class ToolRunner:
             self.record["notes"].append({"text": note, "at": _now()})
         return {"saved": True}
 
-    def _escalate_to_worker(self, reason, summary, urgent=False):
-        ticket = {"reason": reason, "summary": summary, "urgent": bool(urgent),
-                  "status": "open", "at": _now()}
+    def _escalate_to_worker(self, reason, summary, kind="job", items=None):
+        ticket = {"id": uuid.uuid4().hex, "kind": kind if kind in ("job", "emergency", "other") else "job",
+                  "reason": reason, "summary": summary, "status": "open", "at": _now()}
+        if items:
+            quote = self._get_quote(items)
+            if quote["needs_worker_approval"] and ticket["kind"] == "other":
+                ticket["kind"] = "job"  # a price above the limit always needs the YES / NO buttons
+            if quote["lines"] and not quote["unknown_items"]:
+                ticket["quote"] = {"lines": quote["lines"], "labour_total": quote["labour_total"]}
         self.record["open_tickets"].append(ticket)
-        storage.add("worker_inbox", {"id": uuid.uuid4().hex, **ticket, "customer_phone": self.phone,
-                                     "customer_name": self.record.get("name")})
-        # Next step: also send this to the worker on WhatsApp
-        return {"sent_to_worker": True, "tell_customer": "The worker will get back to you shortly."}
+        # telegram_bot.py sends it to the worker right after this turn, see approvals.py
+        storage.add("worker_inbox", {**ticket, "customer_phone": self.phone,
+                                     "customer_name": self.record.get("name"),
+                                     "customer_address": self.record.get("address")})
+        return {"sent_to_worker": True, "tell_customer": "The worker will check, and the answer will come in this chat."}

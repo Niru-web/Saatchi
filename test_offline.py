@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from app import calendar_tool, config, context, post_job, reminders, storage
+from app import approvals, calendar_tool, config, context, language, post_job, reminders, storage
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -102,6 +102,88 @@ def test_relative_dates():
     assert record["turns"][0]["text"] == "Naalaiku varamudiyuma?"  # the saved turn is not changed
 
 
+def _check_approval(worker, memory):
+    """Meena's 15 fan request: sent once, only the worker can answer, once, and Meena and the agent hear the answer."""
+    calls, fail = [], {}
+
+    def call(method, **params):
+        if (method, params.get("chat_id")) in fail:
+            raise fail[method, params.get("chat_id")]
+        calls.append((method, params))
+
+    def tap(data, chat_id=777, user_id=None):
+        calls.clear()
+        approvals.handle_tap(call, {"id": "q", "data": data, "from": {"id": user_id or chat_id}, "message": {"message_id": 5, "chat": {"id": chat_id}}},
+                             "777", worker["name"])
+        return [m for m, _ in calls]
+
+    def block():
+        return context._memory_block(memory.load("+919000000009"))
+
+    storage.add("worker_inbox", {"id": "old", "reason": "r", "summary": "s", "status": "open"})  # before this feature
+    assert approvals.send_pending(call, "") == 0
+    fail["sendMessage", "777"] = TimeoutError()
+    assert approvals.send_pending(call, "777") == 0
+    fail.clear()
+    assert approvals.send_pending(call, "777") == 1 and approvals.send_pending(call, "777") == 0
+    request = calls[0][1]
+    assert "Meena" in request["text"] and "₹5250" in request["text"], request
+    yes, no = [b["callback_data"] for b in json.loads(request["reply_markup"])["inline_keyboard"][0]]
+    assert len(yes) <= 64 and "Waiting for the worker's answer: 15 fans" in block()
+
+    assert tap(yes, chat_id=919000000009) == ["answerCallbackQuery"] and "Waiting" in block()
+    assert tap(yes, user_id=888) == ["answerCallbackQuery"] and "Waiting" in block()  # another account in the worker's chat
+    fail["sendMessage", "919000000009"] = TimeoutError()
+    assert tap(yes) == ["answerCallbackQuery"]  # not delivered: the buttons stay
+    fail.clear()
+    assert tap(yes) == ["sendMessage", "answerCallbackQuery", "editMessageText"]
+    assert calls[0][1]["chat_id"] == "919000000009" and "₹5250" in calls[0][1]["text"]
+    assert tap(no) == ["answerCallbackQuery"]  # already answered
+    assert "said YES" in block() and "Rs 5250" in block() and "Waiting" not in block()
+    assert "OK sollitaaru" in memory.load("+919000000009")["turns"][-1]["text"]
+
+    # NO to an emergency, from a customer who blocked the bot: the worker is told
+    record = memory.load("+919000000009")
+    ToolRunner(worker, record).run("escalate_to_worker", {"kind": "emergency", "reason": "Sparks", "summary": "Sparks"})
+    memory.save(record)
+    calls.clear()
+    assert approvals.send_pending(call, "777") == 1
+    no = json.loads(calls[0][1]["reply_markup"])["inline_keyboard"][0][1]["callback_data"]
+    fail["sendMessage", "919000000009"] = urllib.error.HTTPError("", 403, "", None, None)
+    assert tap(no) == ["answerCallbackQuery", "editMessageText"]
+    assert "poga mudiyala" in calls[1][1]["text"] and "said NO" in block()
+
+
+def test_language():
+    for text, expected in (("நாளைக்கு வர முடியுமா?", "tamil"), ("Naalaiku varamudiyuma?", "tanglish"),
+                           ("Can you come tomorrow morning?", "english"), ("15 fans install panna evlo aagum", "tanglish"),
+                           ("More than two fans need repair", "english"), ("ok", None), ("11 AM", None)):
+        assert language.detect(text) == expected, text
+
+    def said(*texts):
+        return {"turns": [{"role": "user", "text": t} for t in texts] + [{"role": "assistant", "text": "Seri, sollunga"}]}
+    assert language.of_customer(said("Naalaiku venum", "I need full house rewiring", "ok")) == "english"
+    assert language.of_customer(None) == "tanglish"
+
+    ticket = {"summary": "Rewiring {2 BHK}", "quote": {"labour_total": 5250}}
+    for lang, word in (("tamil", "வேலை: Rewiring"), ("english", "Work: Rewiring"), ("tanglish", "Velai: Rewiring")):
+        for kind in ("job", "emergency"):
+            for answer in (approvals.YES, approvals.NO):
+                text = approvals.customer_text({**ticket, "kind": kind}, answer, "Ravi", lang)
+                assert "Ravi" in text and (kind == "emergency" or word in text), text
+        assert "₹5250" in approvals.customer_text({**ticket, "kind": "job"}, approvals.YES, "Ravi", lang)
+
+
+def test_large_quote_always_gets_buttons():
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    runner = ToolRunner(worker, CustomerMemory().load("+919000000009"))
+    for quantity, kind in ((15, "job"), (1, "other")):
+        runner.run("escalate_to_worker", {"kind": "other", "reason": "r", "summary": "Fans",
+                                          "items": [{"service_key": "fan_install", "quantity": quantity}]})
+        assert storage.all_docs("worker_inbox")[-1]["kind"] == kind
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -117,12 +199,16 @@ def _check_storage():
     while d.strftime("%a") not in worker["working_hours"]["days"]:
         d += timedelta(days=1)
     job = runner.run("book_job", {"date": d.isoformat(), "start_time": "10:00", "service": "Fan", "address": "Adyar"})
-    runner.run("escalate_to_worker", {"reason": "r", "summary": "s"})
+    res = runner.run("escalate_to_worker", {"kind": "job", "reason": "Above limit", "summary": "15 fans",
+                                            "items": [{"service_key": "fan_install", "quantity": 15}]})
+    assert res["sent_to_worker"], res
     memory.save(record)
     memory.save(memory.load("+919000000009"))
     assert memory.load("+919000000009")["name"] == "Meena"
     assert storage.all_docs("calendar")[-1]["id"] == job["job_id"]
     assert storage.all_docs("worker_inbox")[-1]["customer_name"] == "Meena"
+
+    _check_approval(worker, memory)
 
     rec, _ = post_job.create_work_record(job["job_id"], 350, "done", fallback_chat_id="1")
     assert (rec["customer_chat_id"], rec["customer_name"], rec["service"]) == ("919000000009", "Meena", "Fan")
@@ -210,4 +296,5 @@ def test_storage_mongodb():
 
 if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
+    test_language(); test_large_quote_always_gets_buttons()
     print("All offline tests passed")
