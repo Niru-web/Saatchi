@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from app import approvals, calendar_tool, config, context, language, post_job, reminders, storage
+from app import approvals, calendar_tool, config, context, language, post_job, ratings, reminders, storage
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -264,6 +264,55 @@ def test_worker_only_commands():
             assert say("/summary", user=user, chat="555") and "Pending" not in sent[0][1]
 
 
+def test_accidental_rating():
+    """A question that starts with a number must never become a public star rating."""
+    for text, expected in (
+            ("5", (5, "")), (" 4. ", (4, "")), ("5 Super work", (5, "Super work")), ("4 Nice work", (4, "Nice work")),
+            ("5/5", (5, "")), ("4 stars", (4, "")), ("5-star", (5, "")), ("5⭐", (5, "")), ("3 star Ravi", (3, "Ravi")),
+            ("1 worst, romba late", (1, "worst, romba late")), ("5, romba nalla velai", (5, "romba nalla velai")),
+            ("5 super fan fitting", (5, "super fan fitting")), ("5 நல்ல வேலை", (5, "நல்ல வேலை"))):
+        assert ratings.parse(text) == expected, (text, ratings.parse(text))
+    for text in ("2 fan install panna evlo aagum?", "2 fan install panna evlo aagum", "2 fans", "3 switch replace pannanum",
+                 "2 ceiling fans need repair", "3 manikku vaanga", "5 PM", "4 PM ok", "2 BHK full rewiring", "2-3 fans",
+                 "3 Gandhi Street, Adyar", "2 nalla fan venum", "1 good electrician please", "5 star fan evlo?", "2 மணிக்கு வாங்க",
+                 "2 ஃபேன் மாட்டணும்", "2 ஃபேன் ரிப்பேர் எவ்வளவு ஆகும்", "10", "55", "6", "0", "5th floor", "15 fans", "hello", ""):
+        assert ratings.parse(text) is None, (text, ratings.parse(text))
+    assert ratings.parse("2", answering_question=True) is None
+    assert ratings.parse("2 stars", answering_question=True) == (2, "")
+    assert ratings.parse("5 Super", answering_question=True) == (5, "Super")
+
+    # Through the real reply handler
+    _reset_data()
+
+    def paid_job(job_id):
+        storage.add("work_records", {"job_id": job_id, "customer_chat_id": "555", "customer_name": "Meena", "amount": 700,
+                                     "service": "Fan", "status": "verified", "paid": False, "rating": None,
+                                     "verified_at": "2026-12-31 10:00", "review": None})
+        assert post_job.mark_paid(job_id)
+
+    def chat(text, at):
+        record = CustomerMemory().load("+555")
+        record["turns"].append({"role": "assistant", "text": text, "at": at})
+        storage.add("customers", record)
+
+    def reply(text):
+        return post_job.handle_customer_post_job_reply("555", text)[0]
+
+    chat("Ethana fan?", "2026-01-01T10:00:00+05:30")  # asked long before the rating request
+    paid_job("JOB-A")
+    assert not reply("2 fan install panna evlo aagum?")
+    record = storage.get("work_records", "JOB-A")
+    assert record["rating"] is None and record["status"] == "awaiting_rating"  # can still be rated
+    assert post_job.get_profile_stats()["review_count"] == 0
+    assert reply("5") and storage.get("work_records", "JOB-A")["rating"] == 5
+
+    paid_job("JOB-B")
+    chat("Ethana fan install pannanum?", "2099-01-01T10:00:00+05:30")
+    assert not reply("2") and storage.get("work_records", "JOB-B")["rating"] is None
+    chat("Nandri!", "2099-01-01T10:01:00+05:30")
+    assert reply("4") and storage.get("work_records", "JOB-B")["rating"] == 4
+
+
 def _check_storage():
     """Booking -> work record -> CONFIRM -> PAID -> rating, reading everything back from storage."""
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
@@ -378,5 +427,5 @@ def test_storage_mongodb():
 
 if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
-    test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands()
+    test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     print("All offline tests passed")
