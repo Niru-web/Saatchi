@@ -4,7 +4,7 @@ Bookings are kept by storage.py. Same function signatures will later call the Go
 """
 import threading
 import uuid
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from . import config, storage
@@ -18,6 +18,13 @@ def _parse_hm(text: str) -> time:
     return datetime.strptime(text, "%H:%M").time()
 
 
+def day_label(day: date, today: date) -> str:
+    """'Friday 01 January 2027 (tomorrow)', so the model never has to work out relative days itself."""
+    text = day.strftime("%A %d %B %Y")
+    near = {0: "today", 1: "tomorrow", 2: "day after tomorrow"}.get((day - today).days)
+    return f"{text} ({near})" if near else text
+
+
 def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0) -> dict:
     """Return free start times on a date, in 1-hour steps inside working hours."""
     try:
@@ -25,11 +32,12 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0) -> dict
     except ValueError:
         return {"error": "Date must be YYYY-MM-DD"}
     now = datetime.now(_TZ)
+    label = day_label(day, now.date())
     if day < now.date():
-        return {"date": date_str, "slots": [], "reason": "date is in the past"}
+        return {"date": date_str, "day": label, "slots": [], "reason": "date is in the past"}
     wh = worker["working_hours"]
     if _DAYS[day.weekday()] not in wh["days"]:
-        return {"date": date_str, "slots": [], "reason": f"{_DAYS[day.weekday()]} is a holiday"}
+        return {"date": date_str, "day": label, "slots": [], "reason": f"{_DAYS[day.weekday()]} is a holiday"}
 
     start = datetime.combine(day, _parse_hm(wh["start"]), _TZ)
     end = datetime.combine(day, _parse_hm(wh["end"]), _TZ)
@@ -37,13 +45,22 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0) -> dict
     busy = [(datetime.fromisoformat(e["start"]), datetime.fromisoformat(e["end"]))
             for e in storage.all_docs("calendar") if e["date"] == date_str and e["status"] != "cancelled"]
 
-    slots, t = [], start
+    slots, t, too_late = [], start, True
     while t + length <= end:
         clashes = any(t < b_end and t + length > b_start for b_start, b_end in busy)
-        if not clashes and t > now + timedelta(hours=1):
-            slots.append(t.strftime("%H:%M"))
+        if t > now + timedelta(hours=1):
+            too_late = False
+            if not clashes:
+                slots.append(t.strftime("%H:%M"))
         t += timedelta(hours=1)
-    return {"date": date_str, "slots": slots}
+    result = {"date": date_str, "day": label, "slots": slots}
+    if not slots:
+        # Without a reason the model tells the customer the day is booked, even when it is just late in the day
+        if day == now.date() and too_late:
+            result["reason"] = "too late to book for today, working time is over (this does not mean it is booked)"
+        else:
+            result["reason"] = f"no free gap of {duration_hours:g} hour(s) left on this day"
+    return result
 
 
 def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours: float,
