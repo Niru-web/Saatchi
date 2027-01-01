@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from app import address_check, agent as agent_module, approvals, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -161,7 +161,8 @@ def _check_approval(worker, memory):
 def test_language():
     for text, expected in (("நாளைக்கு வர முடியுமா?", "tamil"), ("Naalaiku varamudiyuma?", "tanglish"),
                            ("Can you come tomorrow morning?", "english"), ("15 fans install panna evlo aagum", "tanglish"),
-                           ("More than two fans need repair", "english"), ("ok", None), ("11 AM", None)):
+                           ("More than two fans need repair", "english"), ("Show my bookings", "english"),
+                           ("ok", None), ("11 AM", None), ("my fan", None)):
         assert language.detect(text) == expected, text
 
     def said(*texts):
@@ -1478,6 +1479,123 @@ def test_same_work_price_and_times():
         assert language.clock24(text) == expected
 
 
+def test_all_bookings_are_listed_and_cancelled():
+    """The live bug: two bookings, one moved with the button and one less than 2 hours away. Only the second was answered."""
+    worker = json.loads((_real_data / "worker.json").read_text(encoding="utf-8"))
+    tz = calendar_tool._TZ
+    day = _future_day(worker, 2).isoformat()
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+
+    def turn(message, *steps):
+        """A step is the model's text or a list of (tool, arguments). No steps: the model must not be asked."""
+        answers = []
+        for step in steps:
+            functions = [] if isinstance(step, str) else [mock.Mock(args=args) for _, args in step]
+            for function, (name, _) in zip(functions, [] if isinstance(step, str) else step):
+                function.name = name
+            content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+            answers.append(mock.Mock(function_calls=functions, candidates=[mock.Mock(content=content)],
+                                     text=step if isinstance(step, str) else ""))
+        agent.client.models.generate_content = mock.Mock(side_effect=answers)
+        reply = agent.handle_message(PHONE, message)
+        assert agent.client.models.generate_content.call_count == len(steps), message
+        return reply
+
+    def start(lang="english"):
+        """JOB-SOON in 90 minutes, and a job moved from 9 to 11 AM with the button. Returns its ID."""
+        _reset_data()
+        soon = datetime.now(tz) + timedelta(minutes=90)
+        storage.add("calendar", {"id": "JOB-SOON", "date": soon.date().isoformat(), "start": soon.isoformat(), "phone": PHONE,
+                                 "end": (soon + timedelta(hours=1)).isoformat(), "service": "Fan", "address": "Adyar", "status": "booked"})
+        moved = calendar_tool.book(worker, PHONE, day, "09:00", 1, "Fan", "Adyar", "")["job_id"]
+        calendar_tool.book(worker, "+1234567890", day, "15:00", 1, "Fan", "Secret", "")
+        # The misleading old reply is in the chat
+        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang, "turns": [
+            {"role": "assistant", "text": "You have one booking: JOB-SOON", "at": datetime.now(tz).isoformat()}]})
+        turn("Fan at 11", [("book_job", {"date": day, "start_time": "11:00 AM", "service": "Fan", "address": "Adyar", "items": ONE_FAN})])
+        data = next(b for row in json.loads(agent.buttons)["inline_keyboard"] for b in row if moved in b["callback_data"])
+        assert agent.booking_tap(PHONE, same_service, *same_service.parse_tap({"data": data["callback_data"]}))[0]
+        assert storage.get("calendar", moved)["start"][11:16] == "11:00"
+        return moved
+
+    def status(job):
+        return storage.get("calendar", job)["status"]
+
+    for lang in language.ALL:
+        # Listed by code: a clear message without the model, another one with its tool
+        job = start(lang)
+        for steps in ([], [[("list_bookings", {})]]):
+            reply = turn("What are my bookings?" if not steps else "Remind me what I have with Ravi", *steps)
+            assert job in reply and "JOB-SOON" in reply and "11:00 AM" in reply and reply.count("JOB-") == 2, reply
+            assert language.detect(reply) == lang
+
+        # Cancel all: a result for each one, and the worker is asked about the late one only
+        for steps in ([], [[("cancel_all_bookings", {})]]):
+            job = start(lang)
+            reply = turn("Cancel all my bookings" if not steps else "I do not need Ravi any more, drop everything", *steps)
+            lines = {j: next(x for x in reply.split("\n") if j in x) for j in (job, "JOB-SOON")}
+            assert lines[job].startswith("✅") and lines["JOB-SOON"].startswith("⚠️") and "Ravi Kumar" in lines["JOB-SOON"], reply
+            assert language.detect(reply) == lang and reply.count("JOB-") == 2
+            assert status(job) == "cancelled" and status("JOB-SOON") == "booked"
+            assert [t["summary"].count("JOB-SOON") for t in storage.all_docs("worker_inbox")] == [1]
+            assert "BOOKING CANCELLED" in storage.get("calendar", job)["worker_notice"]
+            assert all(e["status"] == "booked" for e in storage.all_docs("calendar") if e["phone"] != PHONE)
+            reply = turn("What are my bookings?")
+            assert job not in reply and "JOB-SOON" in reply
+
+    # The cause: the model cancels one at a time. Its second call was never made
+    job = start()
+    reply = turn("Cancel both of these for me", [("cancel_booking", {"job_id": "JOB-SOON"})], [("cancel_booking", {"job_id": job})], "Done!")
+    assert "JOB-SOON" in reply and "less than 2 hours" in reply and job in reply and "is cancelled" in reply and "Done!" not in reply
+    assert status(job) == "cancelled"
+    # It repeats itself, or forgets the ID: nothing else is cancelled. The Gemini limit after the first: still told
+    job = start()
+    reply = turn("Cancel the first one", [("cancel_booking", {"job_id": "JOB-SOON"})], [("cancel_booking", {"job_id": "JOB-SOON"})],
+                 [("cancel_booking", {"job_id": ""})], "Done!")
+    assert reply.count("JOB-SOON") == 1 and status(job) == "booked"
+    agent.client.models.generate_content = mock.Mock(side_effect=[mock.Mock(
+        function_calls=[c], candidates=[mock.Mock(content=agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")]))])
+        for c in [mock.Mock(args={"job_id": job})] if not setattr(c, "name", "cancel_booking")] + [TimeoutError()])
+    assert "is cancelled" in agent.handle_message(PHONE, "Cancel the other one") and status(job) == "cancelled"
+
+    # One fails: the other one is still cancelled, and the customer hears both
+    job = start()
+    second = calendar_tool.book(worker, PHONE, day, "16:00", 1, "Light", "Adyar", "")["job_id"]
+    real = bookings.cancel
+
+    def broken(phone, job_id, *args):
+        if job_id == job:
+            raise TimeoutError()
+        return real(phone, job_id, *args)
+    with mock.patch.object(bookings, "cancel", broken):
+        reply = turn("cancel all")
+    assert "❌ " + job in reply and "✅ " + second in reply and "JOB-SOON" in reply
+    assert status(job) == "booked" and status(second) == "cancelled"
+
+    # The worker could not be asked about the late one: the customer is not told that he was
+    job = start()
+    with mock.patch.object(storage, "add", side_effect=TimeoutError()):
+        reply = turn("Cancel all my bookings")
+    assert "❌ JOB-SOON" in reply and "passing" not in reply and "✅ " + job in reply and status(job) == "cancelled"
+
+    # Nothing booked
+    _reset_data()
+    assert "no upcoming" in turn("Show my bookings") and "no upcoming" in turn("Cancel all my bookings")
+
+    # Only clear messages are taken by code
+    for text in ("What are my bookings?", "show my bookings", "my bookings", "When is my booking?", "Do I have any bookings?",
+                 "en bookings enna?", "ennoda booking eppo", "என் புக்கிங் என்ன?", "मेरी बुकिंग क्या है?", "मेरी बुकिंग दिखाओ"):
+        assert booking_requests.parse(text) == booking_requests.LIST, text
+    for text in ("Cancel all my bookings", "please cancel everything.", "ella booking cancel pannunga", "cancel both",
+                 "எல்லா புக்கிங்கை ரத்து செய்யுங்கள்", "मेरी सभी बुकिंग रद्द कर दो"):
+        assert booking_requests.parse(text) == booking_requests.CANCEL_ALL, text
+    for text in ("Do not cancel all my bookings", "Cancel all except Saturday", "Can I cancel all my bookings?", "cancel my booking",
+                 "ella booking cancel panna vendam", "Cancel all my bookings and book Monday", "I want a booking", "book my fan",
+                 "What is the price?", "all", "", "cancel", "सभी बुकिंग रद्द मत करो", "எல்லா புக்கிங் ரத்து வேண்டாம்"):
+        assert booking_requests.parse(text) is None, text
+
+
 def test_hindi_ratings():
     for text, expected in (("5 बहुत अच्छा काम", (5, "बहुत अच्छा काम")), ("4 बढ़िया", (4, "बढ़िया")), ("1 बेकार", (1, "बेकार")),
                            ("5 bahut accha kaam", (5, "bahut accha kaam"))):
@@ -1578,5 +1696,5 @@ if __name__ == "__main__":
     test_chosen_language_in_every_message(); test_ai_language(); test_hindi_ratings(); test_invoice_pdf_stays_in_english()
     test_language_through_the_bot_loop(); test_unanswered_message_goes_to_the_worker()
     test_voice_note_goes_to_the_worker_when_it_cannot_be_read(); test_returning_customer_confirms_the_address()
-    test_same_work_price_and_times()
+    test_same_work_price_and_times(); test_all_bookings_are_listed_and_cancelled()
     print("All offline tests passed")

@@ -36,6 +36,9 @@ Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker
 ## Address of a repeat booking
 When a customer who has booked before books again, the bot shows the saved address and asks whether the work is there, with the buttons **Same address** and **Different address** (`app/address_check.py`). Nothing is booked until they answer; typing the answer works too, which is how WhatsApp customers do it. Every booking keeps its own address, and the newest one is shown the next time.
 
+## Questions about all bookings
+"What are my bookings?" and "Cancel all my bookings" are answered by code from the live calendar, never from the chat history (`app/booking_requests.py`). Clear messages do not use the AI at all; for other wordings the AI calls a tool that does the same. After "cancel all" the customer gets a result for each booking: cancelled, too late and passed to the worker, or failed.
+
 ## Checks before a booking
 - **Same work again:** if the customer already has an upcoming booking for the same work, the bot shows it and asks whether to add another one or move it (`app/same_service.py`).
 - **Price:** a booking needs the quantity, and is made only after the customer has seen the total labour price from the rate card. Both are in the confirmation, which is written by code. Work that is not on the rate card is confirmed without a total.

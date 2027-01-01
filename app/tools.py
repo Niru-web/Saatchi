@@ -59,6 +59,18 @@ DECLARATIONS = [
         },
     },
     {
+        "name": "list_bookings",
+        "description": ("Show the customer all their upcoming bookings, from the live calendar. Call it whenever they ask which "
+                        "bookings they have. The system writes the answer."),
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "cancel_all_bookings",
+        "description": ("Cancel every upcoming booking of this customer, only when they clearly ask to cancel all of them. "
+                        "The system tells them the result for each one."),
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
         "name": "cancel_booking",
         "description": "Cancel one of this customer's bookings, only when they clearly ask to cancel it.",
         "parameters": {
@@ -143,6 +155,8 @@ class ToolRunner:
         self.phone = record["_id"]
         self.lang = lang
         self.booked = []   # job IDs booked in this turn
+        self.handled = set()  # job IDs cancelled, moved or passed to the worker in this turn
+        self.finished = False  # the whole answer is in replies, so the model is not asked again
         self.changed = False  # a booking was cancelled or moved in this turn
         self.buttons = ""  # of a question asked in this turn, see address_check.py and same_service.py
         self.replies = []  # exact answers for the customer, used instead of the model's own words
@@ -305,11 +319,44 @@ class ToolRunner:
                                               storage.get("calendar", result["job_id"])))
         return result
 
+    def _list_bookings(self):
+        self.finished = True
+        self.replies.append(bookings.list_text(self.phone, self.lang))
+        return {"shown_to_customer": True}
+
+    def _cancel_all_bookings(self):
+        """Every booking is tried, also when another one is too late or fails."""
+        self.finished = True
+        events, results = bookings.upcoming(self.phone), []
+        for event in events:
+            result = "failed"
+            try:
+                res = bookings.cancel(self.phone, event["id"], self.record.get("name") or "")
+                result, event = res["result"], res["event"] or event
+                self._after_change(result, event, "Cancel")
+            except Exception as e:
+                print("Cancelling failed:", event["id"], type(e).__name__)
+                if result == bookings.TOO_LATE:
+                    result = "failed"  # the worker was not asked
+            results.append((result, event))
+        self.replies.append(bookings.all_text(results, self.lang, self.worker["name"]) if events
+                            else bookings.list_text(self.phone, self.lang))
+        return {"results": {e["id"]: r for r, e in results}}
+
+    def _handled_before(self, job_id: str) -> bool:
+        """The model repeats itself, or names no booking after it changed one."""
+        job_id = (job_id or "").strip().upper()
+        return job_id in self.handled or bool(self.handled and not job_id)
+
     def _cancel_booking(self, job_id="", reason=""):
+        if self._handled_before(job_id):
+            return {"changed": False, "reason": "already handled, the customer will be told"}
         return self._booking_changed(
             bookings.cancel(self.phone, job_id, self.record.get("name") or "", reason), "Cancel")
 
     def _reschedule_booking(self, date, start_time, job_id="", reason=""):
+        if self._handled_before(job_id):
+            return {"changed": False, "reason": "already handled, the customer will be told"}
         start_time = language.clock24(start_time)
         return self._booking_changed(
             bookings.move(self.worker, self.phone, date, start_time, job_id, self.record.get("name") or "", reason),
@@ -330,18 +377,23 @@ class ToolRunner:
                     "free_slots": self._am_pm(res["free"])}
         if result == bookings.SAME_TIME:
             return {"changed": False, "reason": "the booking is already at this time. Ask for the new time"}
+        self._after_change(result, event, wish)
+        self.replies.append(bookings.text(result, self.lang, self.worker["name"], event, res.get("old_start", "")))
+        return {"changed": result in (bookings.CANCELLED, bookings.MOVED), "result": result}
+
+    def _after_change(self, result: str, event: dict, wish: str) -> None:
+        """Ask the worker when it was too late, and keep the customer's memory the same as the calendar."""
+        self.handled.add(event["id"])
         if result == bookings.TOO_LATE:
             summary = f"{wish}: {event['id']}, {event['service']}, {bookings.when(event['start'])}"
             if not any(t["summary"] == summary for t in self.record["open_tickets"]):
                 self._escalate_to_worker("Customer asked less than 2 hours before the slot. It is still booked.",
                                          summary, kind="other")
-        self.replies.append(bookings.text(result, self.lang, self.worker["name"], event, res.get("old_start", "")))
         self.changed = True
         self.record.pop("service_check", None)
         for job in self.record["jobs"]:
             if job["job_id"] == event["id"]:
                 bookings.update_job(job, event)
-        return {"changed": result in (bookings.CANCELLED, bookings.MOVED), "result": result}
 
     def _get_quote(self, items):
         card = self.worker["rate_card"]
