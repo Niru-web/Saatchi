@@ -1,0 +1,115 @@
+"""A website customer gives a name and a mobile number before the first booking. Telegram and WhatsApp show who is writing.
+
+Asked and checked by code. The number is never used to find a customer, and it is kept out of the chat history that the
+AI model reads. record["contact"] = {phone, verified: False, at}, record["contact_check"] = {id, name, phone, booking, address, at}
+"""
+import json
+import re
+import unicodedata
+import uuid
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from . import bookings, channels, config, language
+
+_TZ = ZoneInfo(config.TIMEZONE)
+VALID_FOR = timedelta(days=1)  # so long the booking waits
+_TAP = "tel"  # button data: "tel:yes:<id>"
+YES, NO = "yes", "no"
+
+TEXTS = {
+    language.ENGLISH: {
+        "need": "To book {when}, please give your name and mobile number in the form below, so that {worker} can reach you. Nothing is booked yet.",
+        "ask": "{name}, is {phone} your correct mobile number?", YES: "Yes, correct", NO: "No, change it",
+        "again": "Please enter the number again.", "saved": "Thank you, your number is saved.",
+        "bad_phone": "Please enter a 10-digit Indian mobile number.", "bad_name": "Please enter your name.",
+    },
+    language.TANGLISH: {
+        "need": "{when}-ku book panna, keezha irukka form-la unga peyar and mobile number kudunga. Appo dhaan {worker} ungala contact panna mudiyum. Innum book aagala.",
+        "ask": "{name}, {phone} unga sariyana mobile number dhaana?", YES: "Aama, sari", NO: "Illa, maathanum",
+        "again": "Number-a thirumba type pannunga.", "saved": "Nandri, unga number save aagiduchu.",
+        "bad_phone": "10 digit Indian mobile number kudunga.", "bad_name": "Unga peyar kudunga.",
+    },
+    language.TAMIL: {
+        "need": "{when} நேரத்திற்கு புக் செய்ய, கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள். அப்போதுதான் {worker} உங்களைத் தொடர்பு கொள்ள முடியும். இன்னும் புக் ஆகவில்லை.",
+        "ask": "{name}, {phone} உங்கள் சரியான மொபைல் எண்ணா?", YES: "ஆம், சரி", NO: "இல்லை, மாற்று",
+        "again": "எண்ணை மீண்டும் உள்ளிடுங்கள்.", "saved": "நன்றி, உங்கள் எண் சேமிக்கப்பட்டது.",
+        "bad_phone": "10 இலக்க இந்திய மொபைல் எண்ணை உள்ளிடுங்கள்.", "bad_name": "உங்கள் பெயரை உள்ளிடுங்கள்.",
+    },
+    language.HINDI: {
+        "need": "{when} के लिए बुक करने को नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, ताकि {worker} आपसे संपर्क कर सकें। अभी बुकिंग नहीं हुई है।",
+        "ask": "{name}, क्या {phone} आपका सही मोबाइल नंबर है?", YES: "हाँ, सही है", NO: "नहीं, बदलना है",
+        "again": "नंबर फिर से डालिए।", "saved": "धन्यवाद, आपका नंबर सेव हो गया।",
+        "bad_phone": "10 अंकों का भारतीय मोबाइल नंबर डालिए।", "bad_name": "अपना नाम डालिए।",
+    },
+}
+
+
+def mobile(raw: str) -> str | None:
+    """'98765 43210', '098765-43210' or '+91 98765 43210' -> '+919876543210'. None when it is no Indian mobile number."""
+    text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in raw)
+    m = re.fullmatch(r"(?:\+?91|0)?([6-9]\d{9})", re.sub(r"[\s()-]", "", text))
+    return f"+91{m[1]}" if m else None
+
+
+def clean_name(raw: str) -> str:
+    """One line, so a name can never look like another line of the worker's alert. '' when there is no letter in it."""
+    name = " ".join("".join(c if c.isprintable() else " " for c in raw).split())[:60]
+    return name if any(c.isalpha() for c in name) else ""
+
+
+def spaced(phone: str) -> str:
+    return f"+91 {phone[3:8]} {phone[8:]}"
+
+
+def needed(record: dict) -> bool:
+    return channels.of(record["_id"]) == channels.WEB and not record.get("contact")
+
+
+def worker_line(record: dict | None) -> str:
+    """For the worker's messages, '' for customers of Telegram and WhatsApp."""
+    contact = (record or {}).get("contact")
+    return f"Phone: {spaced(contact['phone'])} (website, not verified)" if contact else ""
+
+
+def _start(record: dict, **values) -> dict:
+    record["contact_check"] = {"id": uuid.uuid4().hex, "at": datetime.now(_TZ).isoformat(timespec="seconds"), **values}
+    return record["contact_check"]
+
+
+def current(record: dict) -> dict | None:
+    check = record.get("contact_check")
+    return check if check and datetime.fromisoformat(check["at"]) > datetime.now(_TZ) - VALID_FOR else None
+
+
+def wait(record: dict, booking: dict, address: str, lang: str, worker_name: str) -> str:
+    """Remember the booking until the customer gave a number. Shows the price, so they always see it before booking."""
+    _start(record, booking=booking, address=address)
+    price = bookings.price_text(booking.get("quote"), lang)
+    when = bookings.when(f"{booking['date']}T{booking['start_time']}", lang)
+    return f"{price}\n\n" * bool(price) + TEXTS[lang]["need"].format(when=when, worker=worker_name)
+
+
+def ask(record: dict, name: str, phone: str, lang: str) -> tuple[str, str]:
+    """Show the number back. Returns (question, buttons)."""
+    old = current(record) or {}
+    check = _start(record, name=name, phone=phone, **{k: old[k] for k in ("booking", "address") if k in old})
+    texts = TEXTS[lang]
+    return texts["ask"].format(name=name, phone=spaced(phone)), json.dumps({"inline_keyboard": [[
+        {"text": texts[answer], "callback_data": f"{_TAP}:{answer}:{check['id']}"} for answer in (YES, NO)]]})
+
+
+def parse_tap(query: dict) -> tuple[str, str] | None:
+    kind, _, rest = (query.get("data") or "").partition(":")
+    answer, _, check_id = rest.partition(":")
+    return (answer, check_id) if kind == _TAP and answer in (YES, NO) else None
+
+
+def memory_line(record: dict) -> str:
+    """What the AI model must know. Never the number."""
+    check = current(record)
+    if not needed(record) or not check or "booking" not in check:
+        return ""
+    b = check["booking"]
+    return (f"NOT BOOKED YET: {b['service']}, {b['date']} {language.clock(b['start_time'])}, at {check['address']}. The customer must "
+            "first fill in name and mobile number in the form on this page. Do not ask for the number in the chat.")

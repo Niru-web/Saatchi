@@ -76,6 +76,7 @@ def worker_public_profile():
         <h2>🛠️ {worker.get('name', 'Ravi Kumar')} — {worker.get('trade', 'Electrician')}</h2>
         <p><b>Service Areas:</b> {', '.join(worker.get('areas', ['Chennai']))}</p>
         <p><b>✅ Verified Jobs Completed:</b> {stats['verified_count']} &nbsp;|&nbsp; <b>⭐ Rating:</b> {rating_text}</p>
+        <p><a href="/chat">See prices and book a visit</a></p>
         <hr/>
         <h3>Recent Verified Customer Reviews</h3>
         <ul>{reviews_html}</ul>
@@ -89,8 +90,10 @@ def worker_public_profile():
 import os
 import threading
 from telegram_bot import main as run_telegram_bot, pass_to_worker
+from app import web
 
 agent.pass_to_worker = pass_to_worker
+web.add_to(app, agent)
 
 @app.on_event("startup")
 def start_telegram_in_background():

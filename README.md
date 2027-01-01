@@ -55,6 +55,15 @@ If the AI model gives no answer, for example because the Gemini limit is reached
 ## Channels
 A customer's ID says where they write from: Telegram, the website or WhatsApp (`app/channels.py`). Reminders, the worker's answers and payment messages go back on that channel. A booking first reserves its time on the day's document in one atomic step, so two servers or two channels cannot book the same time.
 
+## Website chat
+`/chat` is for customers without Telegram: prices, free times and booking, in four languages (`app/web.py`, `app/web_chat.py`, page files in `app/pages/`). It uses the same calendar, questions and rules as Telegram.
+
+- **Who is writing:** a long random ID in a secure cookie that page scripts cannot read. The database keeps only its hash. A phone number never opens a chat.
+- **Name and mobile number** are asked before a booking, shown back to confirm, and marked "not verified" in the worker's alert (`app/contact_check.py`). They are not part of the chat history the AI reads.
+- **"Price and booking"** on the page works without the AI, so a customer can finish a booking also when the Gemini limit is reached.
+- **Limits** (`app/limits.py`, `app/web.py`): the website starts a Gemini request only while Telegram and the website together made fewer than 10 in the last minute, and at most 300 a day. One customer can send 10 messages a minute and 100 a day. Above a limit the customer is told so, and the worker gets the message once there is a number to call.
+- The worker's commands do not exist on the website.
+
 ## Cancel and reschedule
 Customers can cancel or move their own booking in the chat, up to 2 hours before it starts (`app/bookings.py`). The old time becomes free, its reminders stop, and the worker gets a message. Later than that the booking stays, and the request is passed to the worker. The confirmation is written by code after the database has changed, never by the AI model.
 

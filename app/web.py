@@ -1,0 +1,440 @@
+"""The website chat: /chat and what the page calls.
+
+A visitor is known only by a long random ID in a cookie. The database keeps its hash, so nobody can open a chat with what is
+stored there. The worker's commands are not reachable from here: this file never calls telegram_bot.handle_command().
+"""
+import hashlib
+import json
+import re
+import secrets
+import threading
+from datetime import datetime, timedelta
+from html import escape
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
+from pymongo.errors import PyMongoError
+
+import telegram_bot
+
+from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
+from . import same_service, storage, web_chat, worker_only
+
+COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
+COOKIE_DAYS = 365
+MAX_BODY = 20_000
+DAYS_SHOWN = 14
+PER_DAY = 100  # messages of one customer
+TURNS_AT_ONCE = 8
+_TZ = ZoneInfo(config.TIMEZONE)
+_FILES = Path(__file__).parent / "pages"
+_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; img-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+TEXTS = {
+    language.ENGLISH: {
+        "limit": "Too many messages at the moment.", "ai": "You can still book with \"Price and booking\" on this page.",
+        "passed": "{worker} has received your message.",
+        "not_passed": "This message did not reach {worker}. Please send it again in a few minutes.",
+        "number": "Give your name and mobile number in the form below, and I will send your message to {worker}.",
+        "approval": "This job is above Rs. {limit}, so {worker} must say OK first. I have asked. The answer will come in this chat. Nothing is booked yet.",
+        "waiting": "{worker} has not answered yet. The answer will come in this chat. Nothing is booked yet.",
+        "wait": "Please wait for the answer to your last message.", "visitors": "Too many new visitors at the moment. Please try again in a few minutes.",
+        "price": "The price has changed. Please open this page again.",
+    },
+    language.TANGLISH: {
+        "limit": "Ippo romba messages vandhirukku.", "ai": "Indha page-la \"Vilai and booking\" moolama ippovum book pannalaam.",
+        "passed": "Unga message {worker}-kitta poiduchu.",
+        "not_passed": "Indha message {worker}-kitta pogala. Konjam neram kazhichu thirumba anuppunga.",
+        "number": "Keezha irukka form-la unga peyar and mobile number kudunga, unga message-a {worker}-kitta anuppuren.",
+        "approval": "Indha velai Rs. {limit}-ku mela, so {worker} OK sollanum. Kettuten. Badhil indha chat-la varum. Innum book aagala.",
+        "waiting": "{worker} innum badhil sollala. Badhil indha chat-la varum. Innum book aagala.",
+        "wait": "Munnadi anuppina message-ku badhil varum varai wait pannunga.", "visitors": "Ippo romba per varaanga. Konjam neram kazhichu try pannunga.",
+        "price": "Vilai maariduchu. Indha page-a thirumba open pannunga.",
+    },
+    language.TAMIL: {
+        "limit": "இப்போது அதிகமான செய்திகள் வந்துள்ளன.", "ai": "இந்தப் பக்கத்தில் \"விலை மற்றும் புக்கிங்\" மூலம் இப்போதும் புக் செய்யலாம்.",
+        "passed": "உங்கள் செய்தி {worker} அவர்களிடம் சென்றுவிட்டது.",
+        "not_passed": "இந்தச் செய்தி {worker} அவர்களிடம் செல்லவில்லை. சில நிமிடங்கள் கழித்து மீண்டும் அனுப்புங்கள்.",
+        "number": "கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள், உங்கள் செய்தியை {worker} அவர்களிடம் அனுப்புகிறேன்.",
+        "approval": "இந்த வேலை Rs. {limit}-க்கு மேல், அதனால் முதலில் {worker} சரி சொல்ல வேண்டும். கேட்டுவிட்டேன். பதில் இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
+        "waiting": "{worker} இன்னும் பதில் சொல்லவில்லை. பதில் இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
+        "wait": "முந்தைய செய்திக்கு பதில் வரும் வரை காத்திருங்கள்.", "visitors": "இப்போது அதிகமானோர் வருகிறார்கள். சில நிமிடங்கள் கழித்து முயற்சி செய்யுங்கள்.",
+        "price": "விலை மாறிவிட்டது. இந்தப் பக்கத்தை மீண்டும் திறக்கவும்.",
+    },
+    language.HINDI: {
+        "limit": "अभी बहुत ज़्यादा संदेश आए हैं।", "ai": "इस पेज पर \"कीमत और बुकिंग\" से आप अभी भी बुक कर सकते हैं।",
+        "passed": "आपका संदेश {worker} को मिल गया है।",
+        "not_passed": "यह संदेश {worker} तक नहीं पहुँचा। कुछ मिनट बाद फिर से भेजिए।",
+        "number": "नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, मैं आपका संदेश {worker} को भेज दूँगा।",
+        "approval": "यह काम Rs. {limit} से ऊपर है, इसलिए पहले {worker} की मंज़ूरी चाहिए। मैंने पूछ लिया है। जवाब इसी चैट में आएगा। अभी बुकिंग नहीं हुई है।",
+        "waiting": "{worker} ने अभी जवाब नहीं दिया है। जवाब इसी चैट में आएगा। अभी बुकिंग नहीं हुई है।",
+        "wait": "पिछले संदेश के जवाब का इंतज़ार कीजिए।", "visitors": "अभी बहुत से लोग आ रहे हैं। कुछ मिनट बाद कोशिश कीजिए।",
+        "price": "कीमत बदल गई है। यह पेज फिर से खोलिए।",
+    },
+}
+
+
+class _Sent(BaseModel):
+    cid: str = Field(min_length=8, max_length=64)  # the same again when the page repeats a sending
+    lang: str = language.ENGLISH  # of the page
+    after: int = 0  # the newest message the page has
+
+
+class _Message(_Sent):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class _Tap(_Sent):
+    data: str = Field(max_length=100)
+
+
+class _Contact(_Sent):
+    name: str = Field(max_length=200)
+    phone: str = Field(max_length=40)
+
+
+class _Booking(_Sent):
+    service: str = Field(max_length=40)
+    quantity: int = Field(ge=1, le=20)
+    date: str = Field(pattern=r"^\d{4}-\d\d-\d\d$")
+    time: str = Field(pattern=r"^\d\d:\d\d$")
+    address: str = Field(min_length=5, max_length=300)
+    total: int  # what the page showed
+
+
+class _Language(_Sent):
+    pass
+
+
+def _id_of(token: str) -> str:
+    return f"{channels.WEB}:{hashlib.sha256(token.encode()).hexdigest()[:40]}"
+
+
+def _hours(service: str, quantity: int) -> float:
+    """The same rule as in context.py: 1 hour per fan."""
+    return float(quantity) if service in ("fan_install", "fan_repair") else 1.0
+
+
+def _ip(request: Request) -> str:
+    """Render is behind Cloudflare, which sets this one itself. X-Forwarded-For can be made up by the visitor."""
+    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "")
+
+
+def _refuse(status: int, lang: str, kind: str) -> HTTPException:
+    return HTTPException(status, TEXTS[lang if lang in language.ALL else language.ENGLISH][kind])
+
+
+def _own_page(request: Request) -> None:
+    """Other websites cannot send in the customer's name."""
+    if urlsplit(request.headers.get("origin", "")).netloc != request.headers.get("host") \
+            or not request.headers.get("content-type", "").startswith("application/json"):
+        raise HTTPException(403, "Not allowed")
+
+
+def add_to(app, agent) -> None:
+    router, worker = APIRouter(), agent.worker
+    per_minute = limits.Window(10, 60)
+    buttons_per_minute = limits.Window(30, 60)
+    per_address = limits.Window(60, 60)  # many phones of one mobile network can share an address
+    new_visitors = limits.Window(100, 3600)
+    slots_per_address = limits.Window(240, 60)
+    to_worker, to_worker_all = limits.Window(3, 3600), limits.Window(30, 3600)
+    turns = threading.BoundedSemaphore(TURNS_AT_ONCE)
+    running, running_lock = set(), threading.Lock()
+
+    def version(name: str) -> str:
+        return hashlib.sha256((_FILES / name).read_bytes()).hexdigest()[:10]
+
+    def page() -> str:
+        card = [{"key": k, **v} for k, v in worker["rate_card"].items()]
+        data = json.dumps({"worker": worker["name"], "card": card}).replace("<", "\\u003c")
+        days = worker["working_hours"]["days"]
+        hours = (f"{days[0]}-{days[-1]}, {language.clock(worker['working_hours']['start'])} "
+                 f"to {language.clock(worker['working_hours']['end'])}")
+        values = {"name": worker["name"], "business": worker["business"], "trade": worker["trade"], "area": worker["area"],
+                  "hours": hours, "js": version("chat.js"), "css": version("chat.css")}
+        text = (_FILES / "chat.html").read_text(encoding="utf-8")
+        for key, value in values.items():
+            text = text.replace("{{" + key + "}}", escape(str(value)))
+        return text.replace("{{data}}", data)
+
+    html = page()
+
+    def known(request: Request) -> str | None:
+        """The visitor's ID, only when this server gave it out."""
+        token = request.cookies.get(COOKIE, "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return None
+        return _id_of(token) if web_chat.get(_id_of(token)) else None
+
+    def visitor(request: Request, response: Response, lang: str) -> str:
+        token, customer = request.cookies.get(COOKIE, ""), known(request)
+        if not customer:
+            if not new_visitors.take(_ip(request)):
+                raise _refuse(429, lang, "visitors")
+            token = secrets.token_urlsafe(32)
+            customer = _id_of(token)
+            web_chat.create(customer)
+        response.set_cookie(COOKIE, token, max_age=COOKIE_DAYS * 86400, secure=True, httponly=True, samesite="strict", path="/")
+        return customer
+
+    def answer(customer: str | None, after: int = 0) -> dict:
+        chat = web_chat.get(customer) if customer else None
+        record = storage.get("customers", customer) if customer else None
+        return {
+            "messages": [{k: m[k] for k in ("n", "role", "text", "at", "buttons")} for m in (chat or {}).get("messages", []) if m["n"] > after],
+            # Buttons that are still open, also of older messages
+            "open": [m["n"] for m in (chat or {}).get("messages", []) if m["buttons"]],
+            "form": (chat or {}).get("form", ""), "language": language.chosen(record), "has_contact": bool((record or {}).get("contact")),
+        }
+
+    def words(customer: str, text: str = "", lang: str = "") -> dict:
+        record = storage.get("customers", customer)
+        if not record and not language.detect(text) and lang in language.ALL:
+            return TEXTS[lang]
+        return TEXTS[language.of_customer(record, text)]
+
+    def tell_worker(customer: str, text: str) -> bool:
+        """A message the assistant could not handle. Waits for a number first: without it the worker could not answer."""
+        record = storage.get("customers", customer) or {}
+        if not record.get("contact"):
+            web_chat.hold(customer, text)
+            return False
+        if not to_worker.take(customer) or not to_worker_all.take():
+            return False
+        return telegram_bot.pass_to_worker(record.get("name") or "", contact_check.worker_line(record), text)
+
+    def turn(customer: str, body: _Sent, shown: str, tasks: BackgroundTasks, act, tapped: str = "") -> dict:
+        """act() -> (reply, buttons, form or None). One at a time for each customer."""
+        with running_lock:
+            free = customer not in running
+            if free:
+                running.add(customer)
+        if not free:
+            if any(m["cid"] == body.cid for m in (web_chat.get(customer) or {}).get("messages", [])):
+                return answer(customer, body.after)  # the page sent it again, and the answer is on its way
+            raise _refuse(409, body.lang, "wait")
+        try:
+            if web_chat.said(customer, shown, body.cid, tapped):
+                jobs = []
+                try:
+                    agent.new_jobs = []
+                    reply, buttons, form = act()
+                    jobs = list(agent.new_jobs)
+                except Exception as e:
+                    print("Website chat error:", type(e).__name__)
+                    jobs = list(agent.new_jobs)
+                    reply, buttons, form = telegram_bot.error_text(telegram_bot.PROBLEM, customer, shown), "", None
+                tasks.add_task(after_turn, shown, jobs)
+                web_chat.reply(customer, reply, buttons, form)
+            return answer(customer, body.after)
+        finally:
+            with running_lock:
+                running.discard(customer)
+
+    def after_turn(shown: str, jobs: list[str]) -> None:
+        """What the worker must know at once. The Telegram loop tries again what did not work here."""
+        if jobs:
+            telegram_bot.notify_worker(shown, jobs)
+        try:
+            approvals.send_pending(telegram_bot.call, telegram_bot.WORKER_CHAT_ID)
+            approvals.send_notices(telegram_bot.call, telegram_bot.WORKER_CHAT_ID)
+        except Exception as e:
+            print("Worker requests check failed:", type(e).__name__)
+
+    def contact_form() -> str | None:
+        """None: leave the form as it is."""
+        return "contact" if agent.needs_contact else None
+
+    def use_page_language(customer: str, lang: str) -> None:
+        """They fill in a form they read in this language, so there is no message to see it from."""
+        if lang in language.ALL and not language.chosen(storage.get("customers", customer)):
+            language_menu.save(customer, lang)
+
+    def check_buttons(customer: str, lang: str) -> None:
+        if not buttons_per_minute.take(customer):
+            raise _refuse(429, lang, "limit")
+
+    @router.get("/chat", response_class=HTMLResponse)
+    def chat_page():
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+    @router.get("/chat/{name}.{kind}")
+    def chat_file(name: str, kind: str):
+        types = {"js": "text/javascript", "css": "text/css"}
+        if name != "chat" or kind not in types:
+            raise HTTPException(404)
+        return Response((_FILES / f"chat.{kind}").read_bytes(), media_type=types[kind],
+                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+    @router.get("/chat/state")
+    def state(request: Request, after: int = 0):
+        return answer(known(request), after)
+
+    @router.get("/chat/slots")
+    def slots(request: Request, service: str, quantity: int = 1, date: str = "", lang: str = language.ENGLISH):
+        if service not in worker["rate_card"] or not 1 <= quantity <= 20:
+            raise HTTPException(422, "Unknown service or quantity")
+        if not slots_per_address.take(_ip(request)):
+            raise _refuse(429, lang, "limit")
+        today = datetime.now(_TZ).date()
+        days = [today + timedelta(days=n) for n in range(DAYS_SHOWN)]
+        days = [d for d in days if d.strftime("%a") in worker["working_hours"]["days"]]
+        free = []
+        for day in [d for d in days if d.isoformat() == date] if date else days:
+            date = day.isoformat()
+            free = calendar_tool.free_slots(worker, date, _hours(service, quantity)).get("slots", [])
+            if free:  # without a date: the first day with a free time
+                break
+        return {"days": [{"date": d.isoformat(), "label": language.day_text(d, lang)} for d in days], "date": date,
+                "slots": [{"time": s, "label": language.clock(s)} for s in free]}
+
+    @router.post("/chat/language", dependencies=[Depends(_own_page)])
+    def choose_language(body: _Language, request: Request, response: Response):
+        if body.lang not in language.ALL:
+            raise HTTPException(422, "Unknown language")
+        customer = visitor(request, response, body.lang)
+        check_buttons(customer, body.lang)
+        language_menu.save(customer, body.lang)
+        return answer(customer, body.after)
+
+    @router.post("/chat/message", dependencies=[Depends(_own_page)])
+    def message(body: _Message, request: Request, response: Response, tasks: BackgroundTasks):
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(422, "Empty message")
+        customer = visitor(request, response, body.lang)
+
+        def not_handled(first: str, ai_hint: bool) -> tuple:
+            texts = words(customer, text, body.lang)
+            passed = tell_worker(customer, text)
+            number = not (storage.get("customers", customer) or {}).get("contact")
+            lines = [first or texts["limit"], texts["passed" if passed else "number" if number else "not_passed"]]
+            return "\n\n".join(lines + [texts["ai"]] * ai_hint).format(worker=worker["name"]), "", "contact" if number else None
+
+        def act():
+            command = worker_only.command_name(text)
+            if command in language_menu.COMMANDS:
+                return language_menu.ASK, language_menu.buttons(), None
+            if command in worker_only.COMMANDS:
+                return worker_only.customer_text("refused", storage.get("customers", customer), worker["name"]), "", None
+            today = datetime.now(_TZ).date().isoformat()
+            sent = sum(m["role"] == "customer" and m["at"][:10] == today for m in web_chat.get(customer)["messages"])
+            allowed = [per_minute.take(customer), per_address.take(_ip(request)), sent <= PER_DAY]
+            if not all(allowed) or not turns.acquire(blocking=False):
+                return not_handled("", True)
+            try:
+                passed = []
+
+                def pass_on(name, sender, message):
+                    passed.append(tell_worker(customer, message))
+                    return passed[-1]
+                reply = agent.handle_message(customer, text, pass_on=pass_on)
+                form = contact_form()
+                if passed:
+                    texts = words(customer, text, body.lang)
+                    if not passed[0] and not (storage.get("customers", customer) or {}).get("contact"):
+                        reply, form = f"{reply}\n\n{texts['number']}".format(worker=worker["name"]), "contact"
+                    reply += f"\n\n{texts['ai']}"
+                return reply, agent.buttons, form
+            finally:
+                turns.release()
+        return turn(customer, body, text, tasks, act)
+
+    @router.post("/chat/book", dependencies=[Depends(_own_page)])
+    def book(body: _Booking, request: Request, response: Response, tasks: BackgroundTasks):
+        """Price, time and address chosen on the page. No AI, so this works when the Gemini limit is reached."""
+        service = worker["rate_card"].get(body.service)
+        if not service or service["price"] * body.quantity != body.total:
+            raise _refuse(409, body.lang, "price")
+        try:
+            day = datetime.strptime(f"{body.date} {body.time}", "%Y-%m-%d %H:%M")
+        except ValueError:
+            raise HTTPException(422, "Not a date")
+        address = " ".join(body.address.split())
+        if len(address) < 5:
+            raise HTTPException(422, "No address")
+        customer = visitor(request, response, body.lang)
+        check_buttons(customer, body.lang)
+        use_page_language(customer, body.lang)
+        lang = language.of_customer(storage.get("customers", customer))
+        shown = f"{service['label']} x{body.quantity}, Rs. {body.total}\n{language.day_text(day, lang)}, {language.clock(body.time)}\n{address}"
+
+        def act():
+            texts = TEXTS[lang]
+            reply = agent.book_items(customer, shown, [{"service_key": body.service, "quantity": body.quantity}], body.date, body.time,
+                                     _hours(body.service, body.quantity), address,
+                                     {k: texts[k].format(worker=worker["name"], limit=worker.get("auto_approve_limit", 2000))
+                                      for k in ("approval", "waiting")})
+            return reply, agent.buttons, contact_form()
+        return turn(customer, body, shown, tasks, act)
+
+    @router.post("/chat/contact", dependencies=[Depends(_own_page)])
+    def contact(body: _Contact, request: Request, response: Response, tasks: BackgroundTasks):
+        lang = body.lang if body.lang in language.ALL else language.ENGLISH
+        name, phone = contact_check.clean_name(body.name), contact_check.mobile(body.phone)
+        if not name or not phone:
+            raise HTTPException(422, contact_check.TEXTS[lang]["bad_phone" if name else "bad_name"])
+        customer = visitor(request, response, lang)
+        check_buttons(customer, lang)
+        use_page_language(customer, lang)
+        return turn(customer, body, f"{name}, {contact_check.spaced(phone)}", tasks, lambda: (*agent.give_contact(customer, name, phone), ""))
+
+    @router.post("/chat/tap", dependencies=[Depends(_own_page)])
+    def tap(body: _Tap, request: Request, response: Response, tasks: BackgroundTasks):
+        customer = known(request)
+        buttons = [b for m in (web_chat.get(customer) if customer else {"messages": []})["messages"] for b in m["buttons"]]
+        label = next((b["text"] for b in buttons if b["data"] == body.data), None)
+        if label is None:  # only a button that this chat showed, and only once
+            return answer(customer, body.after)
+        visitor(request, response, body.lang)  # the cookie lasts longer
+        check_buttons(customer, body.lang)
+        query = {"data": body.data}
+
+        def act():
+            kind, _, value = body.data.partition(":")
+            if language_menu.is_tap(query) and value in language.ALL:
+                language_menu.save(customer, value)
+                return language_menu.saved_text(value), "", None
+            found = contact_check.parse_tap(query)
+            if found:
+                yes, reply = agent.contact_tap(customer, *found)
+                texts = words(customer)
+                if yes:
+                    for held in web_chat.take_held(customer):
+                        reply += "\n\n" + texts["passed" if tell_worker(customer, held) else "not_passed"].format(worker=worker["name"])
+                return reply, agent.buttons, "" if yes else contact_form()
+            for check in (address_check, same_service):
+                found = check.parse_tap(query)
+                if found:
+                    return agent.booking_tap(customer, check, *found)[1], agent.buttons, contact_form()
+            raise ValueError("unknown button")
+        return turn(customer, body, label, tasks, act, tapped=body.data)
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if not request.url.path.startswith("/chat"):
+            return await call_next(request)
+        size = request.headers.get("content-length", "")
+        if request.method == "POST" and (not size.isdecimal() or int(size) > MAX_BODY):
+            return JSONResponse({"detail": "Too long"}, 413)
+        try:
+            response = await call_next(request)
+        except PyMongoError as e:
+            print("Database error:", type(e).__name__)
+            response = JSONResponse({"detail": ""}, 503)
+        response.headers.setdefault("Cache-Control", "no-store")
+        for key, value in _HEADERS.items():
+            response.headers[key] = value
+        return response
+
+    app.include_router(router)

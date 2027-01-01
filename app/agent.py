@@ -5,7 +5,7 @@ import threading
 from google import genai
 from google.genai import types
 
-from . import address_check, booking_requests, bookings, channels, config, language, same_service
+from . import address_check, booking_requests, bookings, channels, config, contact_check, language, limits, same_service
 from .context import ContextAssembler
 from .knowledge import KnowledgeStore
 from .memory import CustomerMemory, customer_lock
@@ -73,23 +73,33 @@ class SaatchiAgent:
     def buttons(self, value: str) -> None:
         self._last.buttons = value
 
-    def _not_finished(self, record: dict, message: str, sender: str, runner: ToolRunner) -> str:
+    @property
+    def needs_contact(self) -> bool:
+        """The customer was just asked for name and number, see contact_check.py."""
+        return getattr(self._last, "needs_contact", False)
+
+    @needs_contact.setter
+    def needs_contact(self, value: bool) -> None:
+        self._last.needs_contact = value
+
+    def _not_finished(self, record: dict, message: str, sender: str, runner: ToolRunner, pass_on) -> str:
         """The answer when the AI model gave none."""
         passed = False
         try:
-            passed = bool(self.pass_to_worker and self.pass_to_worker(record.get("name") or "", sender, message))
+            pass_on = pass_on or self.pass_to_worker
+            passed = bool(pass_on and pass_on(record.get("name") or "", sender, message))
         except Exception as e:
             print("Passing the message to the worker failed:", type(e).__name__)
         return not_finished_text(runner.lang, passed, self.worker["name"])
 
-    def handle_message(self, raw_id: str, message: str, sender: str = "") -> str:
-        """raw_id: see channels.customer_id(). sender: how the worker can recognise or reach the customer, e.g. 'Meena (@meena)' or a phone number."""
+    def handle_message(self, raw_id: str, message: str, sender: str = "", pass_on=None) -> str:
+        """pass_on: used instead of pass_to_worker. raw_id: see channels.customer_id(). sender: how the worker can recognise or reach the customer, e.g. 'Meena (@meena)' or a phone number."""
         phone = channels.customer_id(raw_id)
         with customer_lock(phone):
-            return self._handle_message(phone, message, sender)
+            return self._handle_message(phone, message, sender, pass_on)
 
-    def _handle_message(self, phone: str, message: str, sender: str) -> str:
-        self.new_jobs, self.buttons = [], ""
+    def _handle_message(self, phone: str, message: str, sender: str, pass_on) -> str:
+        self.new_jobs, self.buttons, self.needs_contact = [], "", False
         record = self.memory.load(phone)
         bookings.sync_jobs(record)
         for check in (address_check, same_service):
@@ -117,7 +127,12 @@ class SaatchiAgent:
         runner = ToolRunner(self.worker, record, lang)
         self.new_jobs = runner.booked
         reply, failed = "", False
-        for _ in range(MAX_TOOL_ROUNDS):
+        for n in range(MAX_TOOL_ROUNDS):
+            if channels.of(phone) != channels.WEB:
+                limits.model.telegram()
+            elif not limits.model.web(first=n == 0):
+                print("The website's share of the Gemini limit is used")
+                break
             try:
                 resp = self.client.models.generate_content(model=config.GEMINI_MODEL, contents=contents, config=cfg)
             except Exception as e:  # e.g. the Gemini limit is reached (429), or no connection
@@ -153,17 +168,17 @@ class SaatchiAgent:
         if by_model:
             reply = language.am_pm(bookings.checked_reply(reply, phone, lang))
         elif not reply:
-            reply = self._not_finished(record, message, sender, runner)
+            reply = self._not_finished(record, message, sender, runner, pass_on)
 
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)
         try:
             self.memory.save(record)
         except Exception as e:
-            if by_model or (runner.buttons and len(runner.replies) == 1):
+            if by_model or runner.needs_contact or (runner.buttons and len(runner.replies) == 1):
                 raise  # a question that is not saved could never be answered
             print("Saving the chat failed:", type(e).__name__)  # sync_jobs() corrects the memory next time
-        self.buttons = runner.buttons
+        self.buttons, self.needs_contact = runner.buttons, runner.needs_contact
         return reply
 
     def booking_tap(self, raw_id: str, check, answer: str, check_id: str) -> tuple[bool, str]:
@@ -173,7 +188,7 @@ class SaatchiAgent:
             return self._booking_tap(phone, check, answer, check_id)
 
     def _booking_tap(self, phone: str, check, answer: str, check_id: str) -> tuple[bool, str]:
-        self.new_jobs, self.buttons = [], ""
+        self.new_jobs, self.buttons, self.needs_contact = [], "", False
         record = self.memory.load(phone)
         bookings.sync_jobs(record)
         lang = language.of_customer(record)
@@ -185,6 +200,41 @@ class SaatchiAgent:
         texts = check.TEXTS[lang]
         return True, self._by_code(record, texts.get(answer) or f"{texts[same_service.MOVE]}: {answer}",
                                    lambda runner: self._answer(runner, check, answer))
+
+    def book_items(self, raw_id: str, shown: str, *booking) -> str:
+        """A booking put together on the website, without the AI model. booking: see ToolRunner.book_items()"""
+        phone = channels.customer_id(raw_id)
+        with customer_lock(phone):
+            self.new_jobs, self.buttons, self.needs_contact = [], "", False
+            record = self.memory.load(phone)
+            bookings.sync_jobs(record)
+            return self._by_code(record, shown, lambda runner: runner.book_items(*booking))
+
+    def give_contact(self, raw_id: str, name: str, phone: str) -> tuple[str, str]:
+        """Show the number back to the customer: (question, buttons). Not added to the turns, which the AI model reads."""
+        customer_id = channels.customer_id(raw_id)
+        with customer_lock(customer_id):
+            self.new_jobs, self.buttons, self.needs_contact = [], "", False
+            record = self.memory.load(customer_id)
+            question = contact_check.ask(record, name, phone, language.of_customer(record))
+            self.memory.save(record)
+            return question
+
+    def contact_tap(self, raw_id: str, answer: str, check_id: str) -> tuple[bool, str]:
+        """(True, reply) when the number was confirmed."""
+        customer_id = channels.customer_id(raw_id)
+        with customer_lock(customer_id):
+            self.new_jobs, self.buttons, self.needs_contact = [], "", False
+            record = self.memory.load(customer_id)
+            bookings.sync_jobs(record)
+            lang = language.of_customer(record)
+            check = contact_check.current(record)
+            if not check or check["id"] != check_id or "phone" not in check:
+                return False, address_check.TEXTS[lang]["old"]
+            if answer != contact_check.YES:
+                self.needs_contact = True
+                return False, contact_check.TEXTS[lang]["again"]
+            return True, self._by_code(record, contact_check.TEXTS[lang][answer], lambda runner: runner.answer_contact())
 
     @staticmethod
     def _answer(runner: ToolRunner, check, answer: str) -> str:
@@ -203,5 +253,5 @@ class SaatchiAgent:
             if not runner.booked and not runner.changed:
                 raise
             print("Saving the chat failed:", type(e).__name__)
-        self.buttons = runner.buttons
+        self.buttons, self.needs_contact = runner.buttons, runner.needs_contact
         return reply

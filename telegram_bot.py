@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, approvals, bookings, channels, language, language_menu, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, same_service, storage, worker_day, worker_only
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -55,7 +55,7 @@ def lang_of(chat_id, text: str = "") -> str:
     if str(chat_id) == WORKER_CHAT_ID:
         return language.TANGLISH
     try:
-        return language.of_customer(storage.get("customers", f"+{chat_id}"), text)
+        return language.of_customer(storage.get("customers", channels.from_address(chat_id)), text)
     except Exception:
         return language.detect(text) or language.ENGLISH
 
@@ -109,6 +109,7 @@ def transcribe_voice(client: genai.Client, file_id: str, mime_type: str) -> str:
         "Transcribe this voice note accurately in Tamil, English, Tanglish or Hindi "
         "exactly as spoken. Output only the spoken words."
     )
+    limits.model.telegram()
     res = client.models.generate_content(
         model=GEMINI_MODEL,
         contents=[prompt, types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)],
@@ -121,9 +122,13 @@ def booked_alert(customer_msg: str, job_ids: list[str]) -> str:
     lines = ["🔔 NEW JOB BOOKED (Saatchi Alert)", "", f"Customer sonnadhu: {customer_msg[:1000]}"]
     for job_id in job_ids:
         event = storage.get("calendar", job_id)
-        name = (storage.get("customers", event["phone"]) or {}).get("name") or "Customer"
+        customer = storage.get("customers", event["phone"]) or {}
+        name = customer.get("name") or "Customer"
         lines += ["", f"Customer: {name}", f"Velai: {event['service']}", f"Neram: {bookings.when(event['start'])}",
                   f"Address: {event['address']}", f"Job ID: {job_id}"]
+        contact = contact_check.worker_line(customer)
+        if contact:
+            lines.append(contact)
         price = bookings.price_text(event, language.TANGLISH)
         if price:
             lines.append(price)

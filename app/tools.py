@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import address_check, bookings, calendar_tool, config, language, same_service, storage
+from . import address_check, bookings, calendar_tool, config, contact_check, language, same_service, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -159,6 +159,8 @@ class ToolRunner:
         self.finished = False  # the whole answer is in replies, so the model is not asked again
         self.changed = False  # a booking was cancelled or moved in this turn
         self.buttons = ""  # of a question asked in this turn, see address_check.py and same_service.py
+        self.price_seen = None  # a total the customer saw on the website before sending the booking
+        self.needs_contact = False  # the website must show the form for name and number
         self.replies = []  # exact answers for the customer, used instead of the model's own words
 
     def run(self, name: str, args: dict) -> dict:
@@ -234,6 +236,35 @@ class ToolRunner:
             return bookings.status_text(self.phone, self.lang)
         return "\n\n".join(self.replies) or texts["taken"]
 
+    def answer_contact(self) -> str:
+        """The customer confirmed the number. Goes on with the booking that waited for it."""
+        check = self.record.pop("contact_check")
+        self.record["name"] = check["name"]
+        self.record["contact"] = {"phone": check["phone"], "verified": False, "at": _now()}
+        if "booking" not in check:
+            return contact_check.TEXTS[self.lang]["saved"]
+        self._check_and_book(check["booking"], check["address"])
+        return "\n\n".join(self.replies) or address_check.TEXTS[self.lang]["taken"]
+
+    def book_items(self, items: list[dict], date: str, start_time: str, hours: float, address: str, texts: dict) -> str:
+        """A booking put together on the website, where the customer saw the price. Returns the reply.
+        texts: "approval" and "waiting", for work that the worker must accept first."""
+        quote = self._booking_quote(items)
+        if quote["labour_total"] is None or quote["labour_total"] > self.worker.get("auto_approve_limit", 2000):
+            since = (datetime.now(_TZ) - contact_check.VALID_FOR * 14).isoformat()
+            same = [t for t in self.record["open_tickets"] if (t.get("quote") or {}).get("lines") == quote["items"] and t["at"] > since]
+            if any(t["status"] == "open" for t in same):
+                return texts["waiting"]
+            if not any(t["status"] == "approved" for t in same):
+                names = ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"])
+                self._escalate_to_worker("Price is above the limit", f"{names}. Customer ketta neram: "
+                                         f"{bookings.when(f'{date}T{start_time}')}, {address}", items=items)
+                return texts["approval"]
+        self.price_seen = quote["labour_total"]
+        self._check_and_book({"date": date, "start_time": start_time, "service": ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"]),
+                              "quote": quote, "duration_hours": hours, "details": ""}, address)
+        return "\n\n".join(self.replies) or address_check.TEXTS[self.lang]["taken"]
+
     def _booking_quote(self, items) -> dict | None:
         """{items, labour_total}, or None when the work or the quantity is missing. Never assumes a quantity.
         The total is None when a part of the work is not on the rate card."""
@@ -285,6 +316,10 @@ class ToolRunner:
                 result["reason"] = f"this customer already has {own[0]} at this time"
             return result
         quote = booking["quote"]
+        if contact_check.needed(self.record):
+            self.finished = self.needs_contact = True
+            self.replies.append(contact_check.wait(self.record, booking, address, self.lang, self.worker["name"]))
+            return {"booked": False, "reason": "the customer is being asked for name and mobile number"}
         events = same_service.find(self.phone, booking["service"], quote["items"], self.worker["rate_card"])
         if events and not same_service.may_add(self.record, events):
             check = same_service.ask(self.record, events, {**booking, "address": address}, self.lang)
@@ -294,7 +329,7 @@ class ToolRunner:
         confirmed = self._confirmed_address(address)
         if confirmed is None:
             return self._ask_address(address, booking)
-        if quote["labour_total"] is not None and not self._price_was_shown(quote["labour_total"]):
+        if quote["labour_total"] not in (None, self.price_seen) and not self._price_was_shown(quote["labour_total"]):
             return {"booked": False, "labour_total": quote["labour_total"],
                     "reason": f"the customer has not seen the price yet. Tell them now: {bookings.price_text(quote, language.ENGLISH)}. "
                               "Ask if you should book it, and call book_job only after they agree"}
@@ -439,5 +474,6 @@ class ToolRunner:
         # telegram_bot.py sends it to the worker right after this turn, see approvals.py
         storage.add("worker_inbox", {**ticket, "customer_phone": self.phone,
                                      "customer_name": self.record.get("name"),
-                                     "customer_address": self.record.get("address")})
+                                     "customer_address": self.record.get("address"),
+                                     "customer_contact": contact_check.worker_line(self.record)})
         return {"sent_to_worker": True, "tell_customer": "The worker will check, and the answer will come in this chat."}

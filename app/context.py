@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import address_check, bookings, config, language, same_service
+from . import address_check, bookings, config, contact_check, language, same_service
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -106,7 +106,8 @@ def _memory_block(record: dict) -> str:
     lines.append(f"Address: {record.get('address') or 'unknown'}")
     lines.append(f"First contact: {record.get('first_seen')}, last contact: {record.get('last_contact') or 'this is the first message'}")
     lines += _job_lines(record)
-    lines += [line for line in (same_service.memory_line(record), address_check.memory_line(record)) if line]
+    lines += [line for line in (same_service.memory_line(record), address_check.memory_line(record),
+                             contact_check.memory_line(record)) if line]
     if record["preferences"]:
         lines.append("Preferences: " + "; ".join(record["preferences"]))
     if record["notes"]:

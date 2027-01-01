@@ -9,7 +9,7 @@ import urllib.error
 from datetime import date, datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from . import calendar_tool, config, storage
+from . import calendar_tool, config, contact_check, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -37,6 +37,9 @@ def _job_lines(jobs: list[dict]) -> str:
         start = datetime.fromisoformat(e["start"])
         name = (storage.get("customers", e["phone"]) or {}).get("name") or "Customer"
         line = f"🕘 {start.strftime('%I:%M %p').lstrip('0')} - {e['service']}\n{name}, {e['address']}\n{e['id']}"
+        contact = contact_check.worker_line(storage.get("customers", e["phone"]))
+        if contact:
+            line += f"\n{contact}"
         details = (e.get("details") or "").strip()
         if details and details != e["service"]:
             line += f"\nNote: {details[:200]}"
