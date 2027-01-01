@@ -110,6 +110,39 @@ _PRICE = {  # with and without a known total
 }
 
 
+_TICKET = {  # quantity, price with and without a known total
+    language.TANGLISH: ("Ennikkai: {n}", "Motha vilai: Rs. {total} (labour mattum, parts extra)",
+                       "Labour price neradiya paathu sollapadum."),
+    language.ENGLISH: ("Quantity: {n}", "Total: Rs. {total} (labour only, parts extra)",
+                       "The labour price is confirmed on site."),
+    language.TAMIL: ("எண்ணிக்கை: {n}", "மொத்தம்: Rs. {total} (கூலி மட்டும், பொருட்கள் தனி)",
+                       "கூலி நேரில் பார்த்த பிறகு உறுதி செய்யப்படும்."),
+    language.HINDI: ("संख्या: {n}", "कुल: Rs. {total} (सिर्फ़ मज़दूरी, सामान अलग)",
+                       "मज़दूरी जगह देखकर तय होगी।"),
+}
+
+
+def _without_note(text: str) -> str:
+    return text.replace(" (labour only)", "")  # part of some names on the rate card
+
+
+def _ticket(event: dict, lang: str) -> tuple[str, str]:
+    """(work, lines for quantity and price): everything once. Several kinds of work have their quantities in the first."""
+    quantity, known, unknown = _TICKET[lang]
+    items = event.get("items") or []
+    work = _without_note(event["service"])
+    if not items:  # from before quantities were kept
+        return work, ""
+    price = unknown if event["labour_total"] is None else known.format(total=event["labour_total"])
+    if len(items) == 1:
+        named = items[0].get("service_key") != "other"  # the name on the rate card, or else what the customer called it
+        return (_without_note(items[0]["item"]) if named else re.sub(r"\s*[x×]\s*\d+$", "", work)), f"\n{quantity.format(n=items[0]['qty'])}\n{price}"
+    counts = ", ".join(f"{_without_note(i['item'])} x{i['qty']}" for i in items)
+    if any(i.get("service_key") == "other" for i in items):
+        return work, f"\n{quantity.format(n=counts)}\n{price}"
+    return counts, f"\n{price}"
+
+
 def price_text(quote: dict | None, lang: str) -> str:
     """'Quantity: 2 x Ceiling fan installation / Total labour: Rs. 700'. '' for a booking from before prices were kept."""
     if not (quote or {}).get("items"):
@@ -126,8 +159,8 @@ def when(start: str, lang: str = language.ENGLISH) -> str:
 
 
 def text(kind: str, lang: str, worker_name: str, event: dict, old_start: str = "") -> str:
-    price = price_text(event, lang)
-    return _TEXTS[lang][kind].format(worker=worker_name, price=f"\n{price}" if price else "", job_id=event["id"], service=event["service"], address=event["address"],
+    work, price = _ticket(event, lang) if kind == BOOKED else (_without_note(event["service"]), "")
+    return _TEXTS[lang][kind].format(worker=worker_name, price=price, job_id=event["id"], service=work, address=event["address"],
                                      when=when(event["start"], lang), old_when=when(old_start, lang) if old_start else "")
 
 
@@ -286,7 +319,7 @@ def checked_reply(reply: str, phone: str, lang: str) -> str:
     return status_text(phone, lang)
 
 
-def _line(event: dict, lang: str) -> str:
+def line(event: dict, lang: str) -> str:
     return f"{event['id']}: {event['service']}, {when(event['start'], lang)}"
 
 
@@ -295,14 +328,14 @@ def list_text(phone: str, lang: str) -> str:
     events = upcoming(phone)
     if not events:
         return _TEXTS[lang]["no_bookings"]
-    return _TEXTS[lang]["list"].format(jobs="\n".join(f"• {_line(e, lang)}" for e in events))
+    return _TEXTS[lang]["list"].format(jobs="\n".join(f"• {line(e, lang)}" for e in events))
 
 
 def all_text(results: list[tuple[str, dict]], lang: str, worker_name: str) -> str:
     """After "cancel all": one line with the real result for each booking."""
     kinds = {CANCELLED: "all_cancelled", ALREADY_CANCELLED: "all_cancelled", TOO_LATE: "all_too_late"}
     return "\n\n".join([_TEXTS[lang]["all_header"]] + [
-        _TEXTS[lang][kinds.get(result, "all_failed")].format(job=_line(e, lang), worker=worker_name) for result, e in results])
+        _TEXTS[lang][kinds.get(result, "all_failed")].format(job=line(e, lang), worker=worker_name) for result, e in results])
 
 
 def status_text(phone: str, lang: str) -> str:
@@ -310,5 +343,5 @@ def status_text(phone: str, lang: str) -> str:
     events = upcoming(phone)
     if not events:
         return _TEXTS[lang]["none"]
-    jobs = "\n".join(f"• {_line(e, lang)}" for e in events)
+    jobs = "\n".join(f"• {line(e, lang)}" for e in events)
     return _TEXTS[lang]["status"].format(jobs=jobs)

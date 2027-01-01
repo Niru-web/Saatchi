@@ -11,7 +11,7 @@
    "❌ NO"
   ],
   "approved": "✅ Ravi Kumar said OK to your job!\n\nWork: Ceiling fan installation x6\nLabour quote: ₹2100 (parts extra, final price on site)\n\nTell me which day and time suits you, and I will book it.",
-  "booked": "✅ Your booking is confirmed.\n\nWork: Ceiling fan installation\nTime: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nQuantity: 6 x Ceiling fan installation\nTotal labour: Rs. 2100 (parts extra)\nJob ID: JOB-SAMPLE",
+  "booked": "✅ Your booking is confirmed.\n\nWork: Ceiling fan installation\nTime: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nQuantity: 6\nTotal: Rs. 2100 (labour only, parts extra)\nJob ID: JOB-SAMPLE",
   "alert": "🔔 NEW JOB BOOKED (Saatchi Alert)\n\nCustomer sonnadhu: Ceiling fan installation x6\n\nCustomer: Sample Customer\nVelai: Ceiling fan installation\nNeram: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nJob ID: JOB-SAMPLE\nEnnikkai: 6 x Ceiling fan installation\nMotha labour: Rs. 2100 (parts extra)",
   "evening": "⏰ Reminder: your booking is tomorrow (Tuesday 12 January) at 9:00 AM.\n\nWork: Ceiling fan installation\nAddress: Velachery\nJob ID: JOB-SAMPLE",
   "hour": "⏰ Reminder: your booking is today at 9:00 AM.\n\nWork: Ceiling fan installation\nAddress: Velachery\nJob ID: JOB-SAMPLE",
@@ -40,7 +40,7 @@
    "❌ NO"
   ],
   "approved": "✅ Ravi Kumar உங்கள் வேலைக்கு OK சொல்லிவிட்டார்!\n\nவேலை: Ceiling fan installation x6\nவேலைக் கூலி: ₹2100 (பொருட்கள் தனி, இறுதி விலை நேரில் பார்த்த பிறகு)\n\nஎந்த நாள், எந்த நேரம் வர வேண்டும் என்று சொல்லுங்கள், புக் செய்கிறேன்.",
-  "booked": "✅ உங்கள் புக்கிங் உறுதி செய்யப்பட்டது.\n\nவேலை: Ceiling fan installation\nநேரம்: 12 ஜனவரி (செவ்வாய்), 9:00 AM\nமுகவரி: Velachery\nஎண்ணிக்கை: 6 x Ceiling fan installation\nமொத்த கூலி: Rs. 2100 (பொருட்கள் தனி)\nJob ID: JOB-SAMPLE",
+  "booked": "✅ உங்கள் புக்கிங் உறுதி செய்யப்பட்டது.\n\nவேலை: Ceiling fan installation\nநேரம்: 12 ஜனவரி (செவ்வாய்), 9:00 AM\nமுகவரி: Velachery\nஎண்ணிக்கை: 6\nமொத்தம்: Rs. 2100 (கூலி மட்டும், பொருட்கள் தனி)\nJob ID: JOB-SAMPLE",
   "alert": "🔔 NEW JOB BOOKED (Saatchi Alert)\n\nCustomer sonnadhu: Ceiling fan installation x6\n\nCustomer: Sample Customer\nVelai: Ceiling fan installation\nNeram: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nJob ID: JOB-SAMPLE\nEnnikkai: 6 x Ceiling fan installation\nMotha labour: Rs. 2100 (parts extra)",
   "evening": "⏰ நினைவூட்டல்: உங்கள் புக்கிங் நாளை, 12 ஜனவரி (செவ்வாய்), 9:00 AM மணிக்கு உள்ளது.\n\nவேலை: Ceiling fan installation\nமுகவரி: Velachery\nJob ID: JOB-SAMPLE",
   "hour": "⏰ நினைவூட்டல்: உங்கள் புக்கிங் இன்று 9:00 AM மணிக்கு உள்ளது.\n\nவேலை: Ceiling fan installation\nமுகவரி: Velachery\nJob ID: JOB-SAMPLE",
@@ -69,7 +69,7 @@
    "❌ NO"
   ],
   "approved": "✅ Ravi Kumar unga velaikku OK sollitaaru!\n\nVelai: Ceiling fan installation x6\nLabour quote: ₹2100 (parts extra, final price on site)\n\nEndha naal, enna neram varanum nu sollunga, book pannidaren.",
-  "booked": "✅ Unga booking confirm aagiduchu.\n\nVelai: Ceiling fan installation\nNeram: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nEnnikkai: 6 x Ceiling fan installation\nMotha labour: Rs. 2100 (parts extra)\nJob ID: JOB-SAMPLE",
+  "booked": "✅ Unga booking confirm aagiduchu.\n\nVelai: Ceiling fan installation\nNeram: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nEnnikkai: 6\nMotha vilai: Rs. 2100 (labour mattum, parts extra)\nJob ID: JOB-SAMPLE",
   "alert": "🔔 NEW JOB BOOKED (Saatchi Alert)\n\nCustomer sonnadhu: Ceiling fan installation x6\n\nCustomer: Sample Customer\nVelai: Ceiling fan installation\nNeram: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nJob ID: JOB-SAMPLE\nEnnikkai: 6 x Ceiling fan installation\nMotha labour: Rs. 2100 (parts extra)",
   "evening": "⏰ Reminder: unga booking naalaiku (Tuesday 12 January) 9:00 AM-ku irukku.\n\nVelai: Ceiling fan installation\nAddress: Velachery\nJob ID: JOB-SAMPLE",
   "hour": "⏰ Reminder: unga booking innaiku 9:00 AM-ku irukku.\n\nVelai: Ceiling fan installation\nAddress: Velachery\nJob ID: JOB-SAMPLE",
@@ -98,7 +98,7 @@
    "❌ NO"
   ],
   "approved": "✅ Ravi Kumar ने आपके काम के लिए OK कहा है!\n\nकाम: Ceiling fan installation x6\nमज़दूरी: ₹2100 (सामान अलग, अंतिम कीमत काम की जगह देखने के बाद)\n\nकिस दिन और किस समय आना है, बताइए, मैं बुक कर दूँगा।",
-  "booked": "✅ आपकी बुकिंग पक्की हो गई है।\n\nकाम: Ceiling fan installation\nसमय: 12 जनवरी (मंगलवार), 9:00 AM\nपता: Velachery\nसंख्या: 6 x Ceiling fan installation\nकुल मज़दूरी: Rs. 2100 (सामान अलग)\nJob ID: JOB-SAMPLE",
+  "booked": "✅ आपकी बुकिंग पक्की हो गई है।\n\nकाम: Ceiling fan installation\nसमय: 12 जनवरी (मंगलवार), 9:00 AM\nपता: Velachery\nसंख्या: 6\nकुल: Rs. 2100 (सिर्फ़ मज़दूरी, सामान अलग)\nJob ID: JOB-SAMPLE",
   "alert": "🔔 NEW JOB BOOKED (Saatchi Alert)\n\nCustomer sonnadhu: Ceiling fan installation x6\n\nCustomer: Sample Customer\nVelai: Ceiling fan installation\nNeram: Tuesday 12 January, 9:00 AM\nAddress: Velachery\nJob ID: JOB-SAMPLE\nEnnikkai: 6 x Ceiling fan installation\nMotha labour: Rs. 2100 (parts extra)",
   "evening": "⏰ रिमाइंडर: आपकी बुकिंग कल, 12 जनवरी (मंगलवार), 9:00 AM बजे है।\n\nकाम: Ceiling fan installation\nपता: Velachery\nJob ID: JOB-SAMPLE",
   "hour": "⏰ रिमाइंडर: आपकी बुकिंग आज 9:00 AM बजे है।\n\nकाम: Ceiling fan installation\nपता: Velachery\nJob ID: JOB-SAMPLE",

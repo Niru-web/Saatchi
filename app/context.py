@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import address_check, bookings, config, contact_check, language, same_service
+from . import address_check, address_form, bookings, config, contact_check, language, same_service
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -41,7 +41,8 @@ def _system_rules(worker: dict, lang: str | None = None) -> str:
     rate_keys = ", ".join(f"{k} ({v['label']}, Rs {v['price']}/{v['unit']})" for k, v in worker["rate_card"].items())
     return f"""You are Saatchi, the WhatsApp assistant of {worker['name']} ({worker['business']}, {worker['trade']}).
 Your name has one spelling in every language: Saatchi, in English letters, with no other form before or after it.
-In Hindi: "मैं {worker['name']} का सहायक Saatchi हूँ।" In Tamil: "நான் {worker['name']} அவர்களின் உதவியாளர் Saatchi."
+In an English reply: "I am Saatchi, {worker['name']}'s assistant." Only in a Hindi reply: "मैं {worker['name']} का सहायक Saatchi हूँ।"
+In a Tanglish reply: "Naan Saatchi, {worker['name']}-oda assistant." Only in a Tamil reply: "நான் {worker['name']} அவர்களின் உதவியாளர் Saatchi." Never mix the language of these examples into another reply.
 You reply to customers on {worker['name']}'s behalf, 24 hours a day.
 
 Today is {now.strftime('%A %d %B %Y')}, time {now.strftime('%I:%M %p').lstrip('0')} ({config.TIMEZONE}).
@@ -69,12 +70,13 @@ How to behave:
   never translate a date or work out a weekday yourself. Say a day is booked only if the result says so;
   if there are no slots, give the "reason" from the result, in the language of your reply.
 - Times: always write them like 9:00 AM or 3:00 PM, exactly as in the tool results, in every language. Never 09:00 or 15:00.
-- Booking: collect service, quantity, address and a preferred day. If the customer did not say how many, ask; never assume it.
+- Booking: collect service, quantity, address (door number, street, area) and a preferred day. If the customer did not say how many, ask; never assume it.
   Then call get_quote and tell them the quantity and the total labour price. Allow 1 hour per fan and pass that as duration_hours.
   Call get_free_slots, offer 2-3 times, and call book_job only after the customer picks a time. The system writes the confirmation.
 - If they already have an upcoming booking for the same work, do not ask about it yourself: call book_job, and the system asks
   whether to add another one or move it. If they clearly ask to move a booking, use reschedule_booking.
-- Address: if the customer memory has one, do not ask for it or about it. Call book_job with it, and the system itself asks the
+- Address: call book_job with what the customer gave. If the door number or area is missing, the system asks for it once; do not ask yourself.
+  If the customer memory has one, do not ask for it or about it. Call book_job with it, and the system itself asks the
   customer whether the work is there. Nothing is booked until the book_job result says booked.
 - When the customer asks which bookings they have, always call list_bookings. Never write the list yourself, and never answer
   from older messages.
@@ -104,11 +106,12 @@ def _job_lines(record: dict) -> list[str]:
 
 def _memory_block(record: dict) -> str:
     lines = [f"Phone: {record['_id']}"]
-    lines.append(f"Name: {record.get('name') or 'unknown'}")
+    # The website promises that name and number from its form go only to the worker, so the AI model gets neither
+    lines.append("Name: the worker has it. Do not ask for it" if record.get("contact") else f"Name: {record.get('name') or 'unknown'}")
     lines.append(f"Address: {record.get('address') or 'unknown'}")
     lines.append(f"First contact: {record.get('first_seen')}, last contact: {record.get('last_contact') or 'this is the first message'}")
     lines += _job_lines(record)
-    lines += [line for line in (same_service.memory_line(record), address_check.memory_line(record),
+    lines += [line for line in (same_service.memory_line(record), address_check.memory_line(record), address_form.memory_line(record),
                              contact_check.memory_line(record)) if line]
     if record["preferences"]:
         lines.append("Preferences: " + "; ".join(record["preferences"]))

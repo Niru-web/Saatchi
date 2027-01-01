@@ -68,6 +68,11 @@ def _plain(address: str) -> str:
     return "".join(c for c in (address or "").lower() if not re.match(r"[\s\W_]", c) or "\u0900" <= c <= "\u0bff")
 
 
+def tidy(address: str) -> str:
+    """'12 Gandhi Street , Adyar' -> '12 Gandhi Street, Adyar'"""
+    return re.sub(r"\s+,", ",", " ".join(address.split()))
+
+
 def equal(a: str, b: str) -> bool:
     return _plain(a) == _plain(b)
 

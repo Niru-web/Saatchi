@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from pymongo.errors import PyMongoError
 
 import telegram_bot
+from app import address_form, bookings, ticket
 
 from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
 from . import post_job, same_service, site, storage, web_chat, worker_only
@@ -99,13 +100,29 @@ class _Contact(_Sent):
     phone: str = Field(max_length=40)
 
 
+class _Place(BaseModel):
+    door: str = Field("", max_length=60)
+    building: str = Field("", max_length=60)
+    street: str = Field("", max_length=80)
+    area: str = Field("", max_length=50)
+    landmark: str = Field("", max_length=60)
+    pin: str = Field("", max_length=10)
+
+
 class _Booking(_Sent):
     service: str = Field(max_length=40)
     quantity: int = Field(ge=1, le=20)
     date: str = Field(pattern=r"^\d{4}-\d\d-\d\d$")
     time: str = Field(pattern=r"^\d\d:\d\d$")
-    address: str = Field(min_length=5, max_length=300)
+    place: _Place | None = None  # the address form
+    address: str = Field("", max_length=400)  # or the saved address that the page showed, after "Same address"
     total: int  # what the page showed
+
+
+class _Move(_Sent):
+    job_id: str = Field(max_length=20)
+    date: str = Field(pattern=r"^\d{4}-\d\d-\d\d$")
+    time: str = Field(pattern=r"^\d\d:\d\d$")
 
 
 class _Language(_Sent):
@@ -171,6 +188,11 @@ def add_to(app, agent) -> None:
         response.set_cookie(COOKIE, token, max_age=COOKIE_DAYS * 86400, secure=True, httponly=True, samesite="strict", path="/")
         return customer
 
+    def saved_address(record: dict | None) -> str:
+        """To offer again. '' for a customer without a booking, and when the door number or area is missing in it."""
+        address = ((record or {}).get("jobs") and record.get("address")) or ""
+        return "" if not address or address_form.missing(address, worker) else address
+
     def answer(customer: str | None, after: int = 0) -> dict:
         chat = web_chat.get(customer) if customer else None
         record = storage.get("customers", customer) if customer else None
@@ -178,7 +200,7 @@ def add_to(app, agent) -> None:
             "messages": [{k: m[k] for k in ("n", "role", "text", "at", "buttons", "invoice", "kind") if k in m} for m in (chat or {}).get("messages", []) if m["n"] > after],
             # Buttons that are still open, also of older messages
             "open": [m["n"] for m in (chat or {}).get("messages", []) if m["buttons"]],
-            "form": (chat or {}).get("form", ""), "language": language.chosen(record), "has_contact": bool((record or {}).get("contact")),
+            "form": (chat or {}).get("form", ""), "language": language.chosen(record), "address": saved_address(record), "has_contact": bool((record or {}).get("contact")),
         }
 
     def words(customer: str, text: str = "", lang: str = "") -> dict:
@@ -219,6 +241,8 @@ def add_to(app, agent) -> None:
                     jobs = list(agent.new_jobs)
                     reply, buttons, form = telegram_bot.error_text(telegram_bot.PROBLEM, customer, shown), "", None
                     invoice = []
+                if len(jobs) == 1:
+                    buttons = ticket.buttons(jobs[0], language.of_customer(storage.get("customers", customer), shown))
                 tasks.add_task(after_turn, shown, jobs)
                 web_chat.reply(customer, reply, buttons, form, *invoice, kind="slip" if jobs else "")
             return answer(customer, body.after)
@@ -252,7 +276,8 @@ def add_to(app, agent) -> None:
     @router.get("/chat", response_class=HTMLResponse)
     def chat_page(request: Request):
         lang = site.of_request(request)
-        data = {"texts": all_texts, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params}
+        choices = {lang: {k: address_check.TEXTS[lang][k] for k in (address_check.SAME, address_check.OTHER)} for lang in language.ALL}
+        data = {"texts": {lang: {**all_texts[lang], **choices[lang]} for lang in language.ALL}, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params}
         return HTMLResponse(site.render("chat", worker, lang, "/chat", data=site.json_data(data)),
                             headers={"Cache-Control": "no-cache", "Vary": "Accept-Language"})
 
@@ -275,23 +300,27 @@ def add_to(app, agent) -> None:
         return Response(pdf, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="INV-{record["job_id"]}.pdf"'})
 
-    @router.get("/chat/slots")
-    def slots(request: Request, service: str, quantity: int = 1, date: str = "", lang: str = language.ENGLISH):
-        if service not in worker["rate_card"] or not 1 <= quantity <= 20:
-            raise HTTPException(422, "Unknown service or quantity")
-        if not slots_per_address.take(_ip(request)):
-            raise _refuse(429, lang, "limit")
+    def offer(date: str, lang: str, free_on) -> dict:
+        """The days to choose from, and the free times of one. free_on(date) -> ["09:00", ...]"""
         today = datetime.now(_TZ).date()
         days = [today + timedelta(days=n) for n in range(DAYS_SHOWN)]
         days = [d for d in days if d.strftime("%a") in worker["working_hours"]["days"]]
         free = []
         for day in [d for d in days if d.isoformat() == date] if date else days:
             date = day.isoformat()
-            free = calendar_tool.free_slots(worker, date, _hours(service, quantity)).get("slots", [])
+            free = free_on(date)
             if free:  # without a date: the first day with a free time
                 break
         return {"days": [{"date": d.isoformat(), "label": language.day_text(d, lang)} for d in days], "date": date,
                 "slots": [{"time": s, "label": language.clock(s)} for s in free]}
+
+    @router.get("/chat/slots")
+    def slots(request: Request, service: str, quantity: int = 1, date: str = "", lang: str = language.ENGLISH):
+        if service not in worker["rate_card"] or not 1 <= quantity <= 20:
+            raise HTTPException(422, "Unknown service or quantity")
+        if not slots_per_address.take(_ip(request)):
+            raise _refuse(429, lang, "limit")
+        return offer(date, lang, lambda day: calendar_tool.free_slots(worker, day, _hours(service, quantity)).get("slots", []))
 
     @router.post("/chat/language", dependencies=[Depends(_own_page)])
     def choose_language(body: _Language, request: Request, response: Response):
@@ -363,9 +392,17 @@ def add_to(app, agent) -> None:
             day = datetime.strptime(f"{body.date} {body.time}", "%Y-%m-%d %H:%M")
         except ValueError:
             raise HTTPException(422, "Not a date")
-        address = " ".join(body.address.split())
-        if len(address) < 5:
-            raise HTTPException(422, "No address")
+        page = site.TEXTS[body.lang if body.lang in language.ALL else language.ENGLISH]
+        if body.place:
+            parts = {k: address_form.clean(v) for k, v in body.place.model_dump().items()}
+            wrong = address_form.problem(parts)
+            if wrong:
+                raise HTTPException(422, page[f"e_{wrong}"])
+            address = address_form.join(parts)
+        else:
+            address = saved_address(storage.get("customers", known(request) or ""))
+            if not address or address != body.address:
+                raise HTTPException(422, page["pick_address"])
         customer = visitor(request, response, body.lang)
         check_buttons(customer, body.lang)
         use_page_language(customer, body.lang)
@@ -416,12 +453,49 @@ def add_to(app, agent) -> None:
                     for held in web_chat.take_held(customer):
                         reply += "\n\n" + texts["passed" if tell_worker(customer, held) else "not_passed"].format(worker=worker["name"])
                 return reply, agent.buttons, "" if yes else contact_form()
+            found = ticket.parse_tap(query)
+            if found:
+                return agent.ticket_tap(customer, label, *found), agent.buttons, None
             for check in (address_check, same_service):
                 found = check.parse_tap(query)
                 if found:
                     return agent.booking_tap(customer, check, *found)[1], agent.buttons, contact_form()
             raise ValueError("unknown button")
         return turn(customer, body, label, tasks, act, tapped=body.data)
+
+    def own_booking(customer: str | None, job_id: str) -> dict | None:
+        return next((e for e in bookings.upcoming(customer) if e["id"] == job_id), None) if customer else None
+
+    @router.get("/chat/move-slots")
+    def move_slots(request: Request, job_id: str, date: str = "", lang: str = language.ENGLISH):
+        """Free times for a booking of this visitor, which keeps its length. Its own time now is not offered."""
+        if not slots_per_address.take(_ip(request)):
+            raise _refuse(429, lang, "limit")
+        customer = known(request)
+        event = own_booking(customer, job_id)
+        lang = lang if lang in language.ALL else language.ENGLISH
+        if not event:
+            raise HTTPException(404, bookings.status_text(customer or "", lang))
+        hours = (datetime.fromisoformat(event["end"]) - datetime.fromisoformat(event["start"])).total_seconds() / 3600
+        return offer(date, lang, lambda day: [s for s in calendar_tool.free_slots(worker, day, hours, event["id"]).get("slots", [])
+                                              if f"{day}T{s}" != event["start"][:16]])
+
+    @router.post("/chat/move", dependencies=[Depends(_own_page)])
+    def move(body: _Move, request: Request, response: Response, tasks: BackgroundTasks):
+        """The time chosen after "Change time". The rules are in bookings.move()."""
+        customer = known(request)
+        if not customer:
+            raise HTTPException(404, "No such booking")
+        try:
+            day = datetime.strptime(f"{body.date} {body.time}", "%Y-%m-%d %H:%M")
+        except ValueError:
+            raise HTTPException(422, "Not a date")
+        visitor(request, response, body.lang)
+        check_buttons(customer, body.lang)
+        lang = language.of_customer(storage.get("customers", customer))
+        shown = f"{site.TEXTS[lang]['move']}: {language.day_text(day, lang)}, {language.clock(body.time)}"
+        return turn(customer, body, shown, tasks, lambda: (agent.ticket_tap(customer, shown, ticket.MOVE, body.job_id, body.date, body.time), agent.buttons, None),
+                    tapped=f"ticket:{ticket.MOVE}:{body.job_id}")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):

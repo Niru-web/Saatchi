@@ -5,7 +5,8 @@ const {texts: T, codes, card, lang: pageLang, chosen: fromLink} = JSON.parse($("
 const wide = matchMedia("(min-width: 1000px)");
 
 let lang = pageLang;
-let newest = 0, busy = false, slotsAsked = 0;
+let newest = 0, busy = false;
+const asked = {};
 const t = (key, values = {}) => T[lang][key].replace(/\{(\w)\}/g, (_, k) => values[k]);
 const el = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
@@ -21,12 +22,38 @@ async function call(path, body) {
 function quantity() { return Math.min(20, Math.max(1, parseInt($("quantity").value, 10) || 1)); }
 function chosen() { const on = document.querySelector("[name=service]:checked"); return on && card.find(s => s.key === on.value); }
 
+// The address: the saved one, or the form. Problems are written beside their own field
+let saved = "";
+const REQUIRED = ["door", "street", "area"], place = name => $("a-" + name).value.trim();
+const where = () => (document.querySelector("[name=where]:checked") || {}).value;
+function addressProblems() {
+  if (saved && where() === "same") return [];
+  if (saved && !where()) return ["where"];
+  const wrong = REQUIRED.filter(f => !/[\p{L}\p{N}]/u.test(place(f)));
+  if (place("pin") && !/^[1-9]\d{5}$/.test(place("pin").replace(/\s/g, ""))) wrong.push("pin");
+  return wrong;
+}
+let shownProblems = [];
+function showProblems(wrong) {
+  shownProblems = wrong;
+  for (const f of ["where", ...REQUIRED, "pin"]) {
+    const bad = wrong.includes(f);
+    $("e-" + f).textContent = bad ? t(f === "where" ? "pick_address" : "e_" + f) : "";
+    if (f !== "where") { if (bad) $("a-" + f).setAttribute("aria-invalid", "true"); else $("a-" + f).removeAttribute("aria-invalid"); }
+  }
+}
+function showAddress() {
+  $("saved").hidden = !saved;
+  $("saved-text").textContent = saved;
+  $("place").hidden = !!saved && where() !== "other";
+}
+
 let booked = false;
 function showTotal() {
   const service = chosen(), time = document.querySelector("[name=time]:checked");
   $("price").hidden = !service;
   if (service) $("total").textContent = t("total", {n: service.price * quantity()});
-  const ready = booked || $("when").hidden ? [] : [time, $("address").value.trim().length >= 5];
+  const ready = booked || $("when").hidden ? [] : [time, !addressProblems().length];
   const done = booked ? [true, true, true, true] : [service, ready[0], ready[1], false];
   [...$("wire").children].forEach((li, i) => li.classList.toggle("done", !!done[i]));
 }
@@ -39,6 +66,7 @@ function translate() {
   const home = document.querySelector(".who");
   home.href = home.pathname + "?lang=" + lang;
   $("text").placeholder = t("message");
+  showProblems(shownProblems);
   card.forEach(s => { $("s-" + s.key).textContent = s.names[lang]; });
   document.querySelectorAll("#log b").forEach(e => { e.textContent = t(e.dataset.who); });
   showTotal();
@@ -95,6 +123,7 @@ function slip(text) {
 let opened = false;  // the messages of earlier visits are on the page
 function show(data) {
   let last = null;
+  if (data.messages.some(m => m.n > newest)) $("move").hidden = true;
   for (const m of data.messages) {
     if (m.n <= newest) continue;
     newest = m.n;
@@ -106,14 +135,15 @@ function show(data) {
       for (const b of m.buttons) {
         const button = el("button", b.text);
         button.type = "button";
-        button.addEventListener("click", () => send("/chat/tap", {data: b.data}));
+        button.addEventListener("click", () => b.data.startsWith("ticket:move:") ? openMove(b.data.slice(12), row.parentElement) : send("/chat/tap", {data: b.data}));
         row.append(button);
       }
       last.append(row);
     }
   }
-  document.querySelectorAll("#log .row").forEach(r => { if (!data.open.includes(+r.dataset.n)) r.remove(); });
+  document.querySelectorAll("#log .row[data-n]").forEach(r => { if (!data.open.includes(+r.dataset.n)) r.remove(); });
   $("change").hidden = !data.has_contact;
+  if (data.address !== saved) { saved = data.address; document.querySelectorAll("[name=where]").forEach(r => { r.checked = false; }); showAddress(); showTotal(); }
   if (data.form === "contact") $("contact").hidden = false;
   if (data.language && data.language !== lang && !busy) { lang = data.language; translate(); }
   if (opened && last && last.querySelector(".slip")) { booked = true; showTotal(); }
@@ -124,7 +154,7 @@ function show(data) {
 
 function setBusy(on) {
   busy = on;
-  document.querySelectorAll("#go,#book,#danger,#contact button,#log button").forEach(b => { b.disabled = on; });
+  document.querySelectorAll("#go,#book,#danger,#contact button,#log button,#move button").forEach(b => { b.disabled = on; });
   $("status").className = on ? "note calm" : "note";
   $("status").textContent = on ? t("waiting") : "";
 }
@@ -151,26 +181,51 @@ async function send(path, body, note = $("status")) {
   return true;
 }
 
-async function loadTimes(date) {
-  const mine = ++slotsAsked, note = $("booking-note");
+async function showTimes(path, values, date, prefix, name, note) {
+  const mine = asked[prefix] = (asked[prefix] || 0) + 1, day = $(prefix + "day"), times = $(prefix + "times");
   note.textContent = "";
   try {
-    const q = new URLSearchParams({service: chosen().key, quantity: quantity(), lang, date: date || ""});
-    const data = await call("/chat/slots?" + q);
-    if (mine !== slotsAsked) return;
-    $("day").replaceChildren(...data.days.map(d => { const o = el("option", d.label); o.value = d.date; return o; }));
-    $("day").value = data.date;
-    $("times").replaceChildren(...data.slots.map(s => {
+    const data = await call(path + "?" + new URLSearchParams({...values, lang, date: date || ""}));
+    if (mine !== asked[prefix]) return false;
+    day.replaceChildren(...data.days.map(d => { const o = el("option", d.label); o.value = d.date; return o; }));
+    day.value = data.date;
+    times.replaceChildren(...data.slots.map(s => {
       const label = el("label"), radio = el("input");
-      radio.type = "radio"; radio.name = "time"; radio.value = s.time;
+      radio.type = "radio"; radio.name = name; radio.value = s.time;
       label.append(radio, s.label);
       return label;
     }));
-    if (!data.slots.length) $("times").append(t("none"));
-    $("when").hidden = false;
-    showTotal();
-  } catch (e) { if (mine === slotsAsked) note.textContent = e.said || t("offline"); }
+    if (!data.slots.length) times.append(t("none"));
+    return true;
+  } catch (e) {
+    if (mine === asked[prefix]) note.textContent = e.said || t("offline");
+    return false;
+  }
 }
+async function loadTimes(date) {
+  if (!await showTimes("/chat/slots", {service: chosen().key, quantity: quantity()}, date, "", "time", $("booking-note"))) return;
+  $("when").hidden = false;
+  showTotal();
+}
+// "Change time" on a ticket: the times open under it
+let moving = "";
+async function openMove(jobId, ticket) {
+  moving = jobId;
+  if (!await showTimes("/chat/move-slots", {job_id: jobId}, "", "move-", "move-time", $("status"))) return;
+  $("move-note").textContent = "";
+  ticket.after($("move"));
+  $("move").hidden = false;
+  $("move").scrollIntoView({block: "nearest"});
+  $("move-day").focus({preventScroll: true});
+}
+$("keep").addEventListener("click", () => { $("move").hidden = true; });
+$("move-day").addEventListener("change", () => showTimes("/chat/move-slots", {job_id: moving}, $("move-day").value, "move-", "move-time", $("move-note")));
+$("move").addEventListener("submit", async e => {
+  e.preventDefault();
+  const time = document.querySelector("[name=move-time]:checked");
+  if (!time) { $("move-note").textContent = t("pick"); return; }
+  await send("/chat/move", {job_id: moving, date: $("move-day").value, time: time.value}, $("move-note"));
+});
 const refreshTimes = () => { if (!$("when").hidden) loadTimes($("day").value); };
 
 function setQuantity(n) { booked = false; $("quantity").value = Math.min(20, Math.max(1, n)); showTotal(); refreshTimes(); }
@@ -180,8 +235,14 @@ $("more").addEventListener("click", () => setQuantity(quantity() + 1));
 $("quantity").addEventListener("input", showTotal);
 $("quantity").addEventListener("change", () => setQuantity(quantity()));
 $("services").addEventListener("change", () => { booked = false; showTotal(); refreshTimes(); });
-$("times").addEventListener("change", showTotal);
-$("address").addEventListener("input", showTotal);
+$("times").addEventListener("change", () => { $("booking-note").textContent = ""; showTotal(); });
+$("move-times").addEventListener("change", () => { $("move-note").textContent = ""; });
+$("address").addEventListener("input", () => {
+  showAddress();
+  const still = addressProblems();
+  showProblems(shownProblems.filter(f => still.includes(f)));  // a message goes away when its field is right
+  showTotal();
+});
 $("danger").addEventListener("click", () => send("/chat/message", {text: t("danger_say")}));
 // Beside the chat there is always room for the switchboard
 const fold = () => { if (!wide.matches) $("panel").open = false; };
@@ -192,12 +253,15 @@ $("day").addEventListener("change", () => loadTimes($("day").value));
 
 $("booking").addEventListener("submit", async e => {
   e.preventDefault();
-  const time = document.querySelector("[name=time]:checked"), address = $("address").value.trim(), note = $("booking-note");
+  const time = document.querySelector("[name=time]:checked"), note = $("booking-note"), wrong = addressProblems();
   if (!chosen()) { note.textContent = t("service"); return; }
   if ($("when").hidden) return loadTimes("");
   if (!time) { note.textContent = t("pick"); return; }
-  if (address.length < 5) { note.textContent = t("noaddress"); $("address").focus(); return; }
-  const ok = await send("/chat/book", {service: chosen().key, quantity: quantity(), date: $("day").value, time: time.value, address,
+  showProblems(wrong);
+  if (wrong.length) { (wrong[0] === "where" ? document.querySelector("[name=where]") : $("a-" + wrong[0])).focus(); return; }
+  const address = saved && where() === "same" ? {address: saved}
+    : {place: Object.fromEntries([...document.querySelectorAll("#place input")].map(i => [i.name, i.value]))};
+  const ok = await send("/chat/book", {service: chosen().key, quantity: quantity(), date: $("day").value, time: time.value, ...address,
     total: chosen().price * quantity()}, note);
   if (!ok) return;
   fold();
