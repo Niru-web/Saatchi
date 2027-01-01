@@ -13,7 +13,7 @@ from google import genai
 from google.genai import types
 
 from app import approvals, bookings, language, language_menu, reminders, storage, worker_day, worker_only
-from app.agent import SaatchiAgent  # also loads .env
+from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
     done_text,
@@ -49,15 +49,18 @@ _TEXTS = {
 }
 
 
-def error_text(kind: str, chat_id, text: str = "") -> str:
-    """In the customer's language, also when the database is the thing that does not work."""
+def lang_of(chat_id, text: str = "") -> str:
+    """The language for an error message, also when the database is the thing that does not work."""
     if str(chat_id) == WORKER_CHAT_ID:
-        return _TEXTS[language.TANGLISH][kind]
+        return language.TANGLISH
     try:
-        lang = language.of_customer(storage.get("customers", f"+{chat_id}"), text)
+        return language.of_customer(storage.get("customers", f"+{chat_id}"), text)
     except Exception:
-        lang = language.detect(text) or language.ENGLISH
-    return _TEXTS[lang][kind]
+        return language.detect(text) or language.ENGLISH
+
+
+def error_text(kind: str, chat_id, text: str = "") -> str:
+    return _TEXTS[lang_of(chat_id, text)][kind]
 
 
 def call(method: str, **params) -> dict:
@@ -130,6 +133,44 @@ def notify_worker(customer_msg: str, job_ids: list[str]):
         print("Worker alert sent!")
     except Exception as e:
         print("Worker alert failed:", e)
+
+
+def pass_to_worker(name: str, sender: str, message: str) -> bool:
+    """A customer's message that the AI could not answer. True only when Telegram accepted it."""
+    if not TOKEN or not WORKER_CHAT_ID:
+        return False
+    lines = ["📩 BOT-AALA BADHIL SOLLA MUDIYALA", "", f"Customer: {name or sender or 'Pudhu customer'}"]
+    if name and sender:
+        lines.append(f"Contact: {sender}")
+    lines += ["", f"Message: {message[:3000]}", "", "Neenga customer-kitta neradiya pesunga."]
+    try:
+        return bool(call("sendMessage", chat_id=WORKER_CHAT_ID, text="\n".join(lines)).get("ok"))
+    except Exception as e:
+        print("Passing the message to the worker failed:", type(e).__name__)
+        return False
+
+
+def pass_voice_to_worker(chat_id, message: dict) -> bool:
+    """A voice note that could not be turned into text. True only when the worker got the note and who sent it."""
+    if not WORKER_CHAT_ID or str(chat_id) == WORKER_CHAT_ID:
+        return False
+    try:
+        if not call("forwardMessage", chat_id=WORKER_CHAT_ID, from_chat_id=chat_id, message_id=message["message_id"]).get("ok"):
+            return False
+    except Exception as e:
+        print("Passing the voice note to the worker failed:", type(e).__name__)
+        return False
+    try:
+        name = (storage.get("customers", f"+{chat_id}") or {}).get("name") or ""
+    except Exception:
+        name = ""
+    return pass_to_worker(name, sender_of(message.get("from") or {}), "(voice note, mela irukku)")
+
+
+def sender_of(user: dict) -> str:
+    """'Meena R (@meena)', from the Telegram account."""
+    name = " ".join(n for n in (user.get("first_name"), user.get("last_name")) if n)
+    return " ".join(p for p in (name, f"(@{user['username']})" if user.get("username") else "") if p)
 
 
 def handle_paid(chat_id: str, job_id: str, worker_name: str) -> None:
@@ -257,7 +298,7 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
 def main():
     if not TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing in .env")
-    agent = SaatchiAgent()
+    agent = SaatchiAgent(pass_to_worker)
     gemini_client = genai.Client(api_key=GEMINI_KEY)
     print("Saatchi Telegram bot (Full W1-W10 Loop) is running. Press Ctrl+C to stop.")
     threading.Thread(
@@ -306,7 +347,9 @@ def main():
                     print("Voice:", text)
                 except Exception as e:
                     print("Voice error:", e)
-                    call("sendMessage", chat_id=chat_id, text=error_text(VOICE, chat_id))
+                    passed = pass_voice_to_worker(chat_id, message)
+                    call("sendMessage", chat_id=chat_id, text=not_finished_text(
+                        lang_of(chat_id), True, agent.worker["name"]) if passed else error_text(VOICE, chat_id))
                     continue
             elif text:
                 print("Message:", text)
@@ -346,7 +389,7 @@ def main():
 
             # 3. Normal AI Agent conversation (Inquiry -> Quote -> Booking)
             try:
-                reply = agent.handle_message(f"+{chat_id}", text)
+                reply = agent.handle_message(f"+{chat_id}", text, sender_of(message.get("from") or {}))
             except Exception as e:
                 print("Agent error:", e)
                 reply = error_text(PROBLEM, chat_id, text)

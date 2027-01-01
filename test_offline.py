@@ -1045,7 +1045,7 @@ def test_ai_language():
     for message, lang in (("Please come tomorrow morning", "english"), ("मुझे दो पंखे लगवाने हैं", "hindi"), ("ok", "hindi"),
                           ("Mujhe do fan lagwana hai", "hindi"), ("நாளைக்கு வாங்க", "tamil"), ("naalaiku vaanga", "tanglish")):
         reply, rules = turn(message, "")
-        assert reply == agent_module._NOT_FINISHED[lang].format(worker="Ravi Kumar"), (message, reply)
+        assert reply == agent_module._NOT_FINISHED[lang][agent_module.NOT_PASSED], (message, reply)
         assert "new message is written in" in rules and "chose this language" not in rules
 
     # Chosen: that one, whatever the customer writes
@@ -1075,6 +1075,116 @@ def test_ai_language():
         assert booked["day_for_customer"] == language.day_text(day, lang) and booked["date"] == day.isoformat()
     assert language.day_text(date(2027, 1, 5), "hindi") == "5 जनवरी (मंगलवार)"
     assert language.day_text(date(2027, 1, 5), "tamil") == "5 ஜனவரி (செவ்வாய்)"
+
+
+def test_unanswered_message_goes_to_the_worker():
+    """No answer from the AI, or the Gemini limit: the customer hears "passed" only when the worker has the message."""
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent(telegram_bot.pass_to_worker)
+    limit = agent_module.genai.errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}})
+    sent, answer = [], [{"ok": True}]
+
+    def call(method, **p):
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        sent.append((p["chat_id"], p["text"]))
+        return answer[0]
+
+    def turn(message, *steps, token="x", chat="777"):
+        sent.clear()
+        agent.client.models.generate_content = mock.Mock(side_effect=steps)
+        with mock.patch.multiple(telegram_bot, call=call, TOKEN=token, WORKER_CHAT_ID=chat):
+            return agent.handle_message(PHONE, message, "Meena R (@meena)")
+
+    def tool(name, args):
+        function = mock.Mock(args=args)
+        function.name = name
+        content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+        return mock.Mock(function_calls=[function], text="", candidates=[mock.Mock(content=content)])
+
+    empty = mock.Mock(function_calls=[], text="")
+    quote = tool("get_quote", {"items": [{"service_key": "fan_install", "quantity": 1}]})
+    message = "Please fix my kitchen light today"
+    for steps in ([limit], [TimeoutError()], [empty], [quote, limit], [quote] * agent_module.MAX_TOOL_ROUNDS):
+        for lang in language.ALL:
+            storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang, "name": None, "turns": []})
+            texts = {k: t.format(worker=worker["name"]) for k, t in agent_module._NOT_FINISHED[lang].items()}
+            assert all(language.detect(t) == lang for t in texts.values()), texts
+            answer[0] = {"ok": True}
+            assert turn(message, *steps) == texts["passed"]
+            assert len(sent) == 1 and sent[0][0] == "777" and message in sent[0][1] and "Meena R (@meena)" in sent[0][1]
+            assert [t["text"] for t in CustomerMemory().load(PHONE)["turns"]] == [message, texts["passed"]]
+            # Not sent: never say that it was
+            for answer[0] in (TimeoutError(), urllib.error.HTTPError("", 403, "", None, None), {"ok": False}):
+                assert turn(message, *steps) == texts["not_passed"]
+            answer[0] = {"ok": True}
+            assert turn(message, *steps, chat="") == turn(message, *steps, token="") == texts["not_passed"] and not sent
+
+    # The saved name comes first. A very long message still fits. Saving the chat may fail after the worker was told
+    storage.change_if("customers", PHONE, {}, {"name": "Meena", "language": "english"})
+    assert "passed your message" in turn("x" * 5000, limit) and len(sent[0][1]) < 4096
+    assert "Customer: Meena\nContact: Meena R (@meena)" in sent[0][1]
+    with mock.patch.object(agent.memory, "save", side_effect=TimeoutError()):
+        assert "passed your message" in turn(message, limit)
+
+    # A normal answer sends nothing
+    assert turn(message, mock.Mock(function_calls=[], text="Sure!")) == "Sure!" and not sent
+
+    # Booked, then the limit: the customer hears about the booking
+    day = _future_day(worker)
+    for hour, lang in enumerate(language.ALL, 10):
+        storage.change_if("customers", PHONE, {}, {"language": lang})
+        reply = turn(message, tool("book_job", {"date": day.isoformat(), "start_time": f"{hour}:00", "service": "Light",
+                                                "address": "Adyar"}), limit)
+        event = storage.get("calendar", agent.new_jobs[0])
+        assert event["id"] in reply and bookings.when(event["start"], lang) in reply and not sent, reply
+        assert language.detect(reply) == lang
+
+    assert telegram_bot.sender_of({}) == "" and telegram_bot.sender_of({"first_name": "Meena"}) == "Meena"
+    assert telegram_bot.sender_of({"first_name": "Meena", "last_name": "R", "username": "meena"}) == "Meena R (@meena)"
+
+
+def test_voice_note_goes_to_the_worker_when_it_cannot_be_read():
+    """Through the bot loop: the Gemini limit is reached while the voice note is turned into text."""
+    _reset_data()
+    storage.add("customers", {**CustomerMemory().load("+555"), "name": "Meena", "language": "english"})
+
+    def run(user, broken=""):
+        sent, polls = [], []
+
+        def call(method, **p):
+            if method == "getUpdates":
+                polls.append(1)
+                if len(polls) > 1:
+                    raise KeyboardInterrupt
+                return {"result": [{"update_id": 1, "message": {"message_id": 9, "chat": {"id": user}, "voice": {"file_id": "f"},
+                                                                "from": {"id": user, "first_name": "Meena"}}}]}
+            if (method, p.get("chat_id")) == (broken, "777"):
+                raise TimeoutError()
+            sent.append((method, str(p["chat_id"]), p.get("text") or p))
+            return {"ok": True}
+        fake = mock.MagicMock()
+        fake.return_value.worker = {"name": "Ravi"}
+        with mock.patch.multiple(telegram_bot, call=call, TOKEN="x", WORKER_CHAT_ID="777", SaatchiAgent=fake,
+                                 genai=mock.MagicMock(), transcribe_voice=mock.Mock(side_effect=RuntimeError("429"))), \
+                mock.patch.object(reminders, "run_forever"):
+            try:
+                telegram_bot.main()
+            except KeyboardInterrupt:
+                pass
+        return sent
+
+    sent = run(555)
+    assert [(m, c) for m, c, _ in sent] == [("forwardMessage", "777"), ("sendMessage", "777"), ("sendMessage", "555")], sent
+    assert sent[0][2]["from_chat_id"] == 555 and sent[0][2]["message_id"] == 9
+    assert "Customer: Meena" in sent[1][2] and "passed your message to Ravi" in sent[2][2]
+    for broken in ("forwardMessage", "sendMessage"):
+        text = run(555, broken)[-1][2]
+        assert "send it again" in text and "passed" not in text, text
+    sent = run(777)  # the worker's own voice note is not sent to him again
+    assert len(sent) == 1 and "thirumba anuppureengala" in sent[0][2], sent
 
 
 def test_hindi_ratings():
@@ -1175,5 +1285,6 @@ if __name__ == "__main__":
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()
     test_chosen_language_in_every_message(); test_ai_language(); test_hindi_ratings(); test_invoice_pdf_stays_in_english()
-    test_language_through_the_bot_loop()
+    test_language_through_the_bot_loop(); test_unanswered_message_goes_to_the_worker()
+    test_voice_note_goes_to_the_worker_when_it_cannot_be_read()
     print("All offline tests passed")

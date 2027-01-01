@@ -33,6 +33,9 @@ The Telegram bot reminds the customer between 6 PM and 10 PM the evening before 
 ## One-tap worker approval
 Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker.json`, or an emergency goes to the worker's Telegram chat (`WORKER_CHAT_ID`) with **YES** and **NO** buttons. One tap sends the answer to the customer, and the agent remembers it for 14 days (`app/approvals.py`). Complaints and questions are sent without buttons.
 
+## When the AI cannot answer
+If the AI model gives no answer, for example because the Gemini limit is reached, the customer's name and message (or voice note) are sent to the worker. The customer is told that the message was passed on only if that send worked; otherwise they are asked to send it again in a few minutes.
+
 ## Worker-only commands
 `/done JOB-XXXX 700 notes`, `/notdone JOB-XXXX`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.
 

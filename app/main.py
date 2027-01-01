@@ -33,7 +33,7 @@ async def whatsapp_webhook(request: Request, From: str = Form(...), Body: str = 
             raise HTTPException(status_code=403, detail="Invalid Twilio signature")
 
     text = Body.strip() or "(empty message)"
-    reply = agent.handle_message(From, text)
+    reply = agent.handle_message(From, text, From.replace("whatsapp:", ""))
 
     twiml = MessagingResponse()
     twiml.message(reply)
@@ -88,7 +88,9 @@ def worker_public_profile():
     """
 import os
 import threading
-from telegram_bot import main as run_telegram_bot
+from telegram_bot import main as run_telegram_bot, pass_to_worker
+
+agent.pass_to_worker = pass_to_worker
 
 @app.on_event("startup")
 def start_telegram_in_background():

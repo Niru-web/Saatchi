@@ -15,12 +15,13 @@ _TZ = ZoneInfo(config.TIMEZONE)
 # data/knowledge/policies.md: free of charge up to 2 hours before the slot. Later than that the worker decides
 NOTICE = timedelta(hours=2)
 
-CANCELLED, MOVED = "cancelled", "moved"
+BOOKED, CANCELLED, MOVED = "booked", "cancelled", "moved"
 ALREADY_CANCELLED, TOO_LATE, NOT_FOUND = "already_cancelled", "too_late", "not_found"
 SLOT_NOT_FREE, SAME_TIME = "slot_not_free", "same_time"
 
 _TEXTS = {
     language.TANGLISH: {
+        BOOKED: "✅ Unga booking confirm aagiduchu.\n\nVelai: {service}\nNeram: {when}\nJob ID: {job_id}",
         CANCELLED: "✅ Unga booking cancel aagiduchu.\n\nVelai: {service}\nNeram: {when}\nJob ID: {job_id}\n\n"
                    "Thirumba book pannanumna sollunga.",
         MOVED: "✅ Unga booking maathiyachu.\n\nVelai: {service}\nPazhaya neram: {old_when}\nPudhu neram: {when}\n"
@@ -33,6 +34,7 @@ _TEXTS = {
         "none": "Ippo booking-la endha maatramum pannala. Ungalukku varapora booking edhuvum illa.",
     },
     language.ENGLISH: {
+        BOOKED: "✅ Your booking is confirmed.\n\nWork: {service}\nTime: {when}\nJob ID: {job_id}",
         CANCELLED: "✅ Your booking is cancelled.\n\nWork: {service}\nTime: {when}\nJob ID: {job_id}\n\n"
                    "Tell me if you want to book again.",
         MOVED: "✅ Your booking is moved.\n\nWork: {service}\nOld time: {old_when}\nNew time: {when}\nJob ID: {job_id}",
@@ -44,6 +46,7 @@ _TEXTS = {
         "none": "I have not changed any booking just now. You have no upcoming bookings.",
     },
     language.TAMIL: {
+        BOOKED: "✅ உங்கள் புக்கிங் உறுதி செய்யப்பட்டது.\n\nவேலை: {service}\nநேரம்: {when}\nJob ID: {job_id}",
         CANCELLED: "✅ உங்கள் புக்கிங் ரத்து செய்யப்பட்டது.\n\nவேலை: {service}\nநேரம்: {when}\nJob ID: {job_id}\n\n"
                    "மீண்டும் புக் செய்ய வேண்டுமென்றால் சொல்லுங்கள்.",
         MOVED: "✅ உங்கள் புக்கிங் மாற்றப்பட்டது.\n\nவேலை: {service}\nபழைய நேரம்: {old_when}\nபுதிய நேரம்: {when}\n"
@@ -56,6 +59,7 @@ _TEXTS = {
         "none": "இப்போது எந்த புக்கிங்கையும் மாற்றவில்லை. உங்களுக்கு வரவிருக்கும் புக்கிங் எதுவும் இல்லை.",
     },
     language.HINDI: {
+        BOOKED: "✅ आपकी बुकिंग पक्की हो गई है।\n\nकाम: {service}\nसमय: {when}\nJob ID: {job_id}",
         CANCELLED: "✅ आपकी बुकिंग रद्द हो गई है।\n\nकाम: {service}\nसमय: {when}\nJob ID: {job_id}\n\n"
                    "फिर से बुक करना हो तो बताइए।",
         MOVED: "✅ आपकी बुकिंग का समय बदल गया है।\n\nकाम: {service}\nपुराना समय: {old_when}\nनया समय: {when}\n"
