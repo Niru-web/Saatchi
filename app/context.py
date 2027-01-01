@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import bookings, config, language
+from . import address_check, bookings, config, language
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -67,7 +67,9 @@ How to behave:
   never translate a date or work out a weekday yourself. Say a day is booked only if the result says so;
   if there are no slots, give the "reason" from the result, in the language of your reply.
 - Booking: allow 1 hour per fan and pass that as duration_hours. collect service, address and a preferred day. Call get_free_slots, offer 2-3 times, and call book_job only
-  after the customer picks a time. Confirm the job ID, date and time.
+  after the customer picks a time. Confirm the job ID, date, time and address.
+- Address: if the customer memory has one, do not ask for it or about it. Call book_job with it, and the system itself asks the
+  customer whether the work is there. Nothing is booked until the book_job result says booked.
 - When the customer asks about their bookings, list only "Upcoming bookings" from the customer memory, even if an older message
   in this chat listed others. If it says none, they have no booking.
 - Cancel or move a booking: use the job ID from "Upcoming bookings"; if they have more than one upcoming booking, ask which one.
@@ -100,6 +102,9 @@ def _memory_block(record: dict) -> str:
     lines.append(f"Address: {record.get('address') or 'unknown'}")
     lines.append(f"First contact: {record.get('first_seen')}, last contact: {record.get('last_contact') or 'this is the first message'}")
     lines += _job_lines(record)
+    waiting = address_check.memory_line(record)
+    if waiting:
+        lines.append(waiting)
     if record["preferences"]:
         lines.append("Preferences: " + "; ".join(record["preferences"]))
     if record["notes"]:
