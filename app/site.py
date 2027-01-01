@@ -1,0 +1,215 @@
+"""What the website pages share: the texts in four languages, header, footer and the files in pages/."""
+import hashlib
+import json
+from html import escape
+from pathlib import Path
+
+from fastapi import HTTPException, Request
+from fastapi.responses import Response
+
+from . import language
+
+PAGES = Path(__file__).parent / "pages"
+HOME = "/"
+_TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
+FILES = {p.relative_to(PAGES).as_posix(): p for p in PAGES.rglob("*") if p.suffix in _TYPES}  # nothing else can be asked for
+
+CODES = {language.ENGLISH: "en", language.TAMIL: "ta", language.TANGLISH: "ta-Latn", language.HINDI: "hi"}
+NAMES = {language.ENGLISH: "English", language.TAMIL: "தமிழ்", language.TANGLISH: "Tanglish", language.HINDI: "हिन्दी"}
+_DAYS = {
+    language.ENGLISH: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    language.TAMIL: ["திங்கள்", "செவ்வாய்", "புதன்", "வியாழன்", "வெள்ளி", "சனி", "ஞாயிறு"],
+    language.HINDI: ["सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि", "रवि"],
+}
+WEEK = _DAYS[language.ENGLISH]
+_SHORT = {language.TAMIL: ["தி", "செ", "பு", "வி", "வெ", "ச", "ஞா"]}  # seven side by side on a phone
+
+# Translations of what stands in data/worker.json. Something new there is shown as it is written
+_WORDS = {
+    language.TAMIL: {
+        "Electrician": "எலக்ட்ரீஷியன்",
+        "Velachery": "வேளச்சேரி", "Adyar": "அடையாறு", "Guindy": "கிண்டி", "Tambaram": "தாம்பரம்", "Chennai": "சென்னை",
+        "Inspection / visit charge": "நேரில் வந்து பார்த்தல்", "Ceiling fan installation": "சீலிங் ஃபேன் பொருத்துதல்",
+        "Fan repair (labour only)": "ஃபேன் ரிப்பேர்", "Switch or socket replacement": "ஸ்விட்ச், சாக்கெட் மாற்றுதல்",
+        "Light or tube light fitting": "லைட், டியூப் லைட் பொருத்துதல்", "MCB replacement (labour only)": "MCB மாற்றுதல்",
+        "Inverter installation": "இன்வெர்ட்டர் பொருத்துதல்", "New wiring point": "புதிய வயரிங் பாயிண்ட்",
+    },
+    language.HINDI: {
+        "Electrician": "इलेक्ट्रीशियन",
+        "Velachery": "वेलाचेरी", "Adyar": "अड्यार", "Guindy": "गिंडी", "Tambaram": "तांबरम", "Chennai": "चेन्नई",
+        "Inspection / visit charge": "घर आकर जाँच", "Ceiling fan installation": "सीलिंग फैन लगाना",
+        "Fan repair (labour only)": "पंखे की मरम्मत", "Switch or socket replacement": "स्विच, सॉकेट बदलना",
+        "Light or tube light fitting": "लाइट, ट्यूब लाइट लगाना", "MCB replacement (labour only)": "MCB बदलना",
+        "Inverter installation": "इन्वर्टर लगाना", "New wiring point": "नया वायरिंग पॉइंट",
+    },
+    language.ENGLISH: {"Inspection / visit charge": "Inspection visit", "Fan repair (labour only)": "Fan repair",
+                       "MCB replacement (labour only)": "MCB replacement"},
+}
+_WORDS[language.TANGLISH] = _WORDS[language.ENGLISH]
+
+
+def word(text: str, lang: str) -> str:
+    return _WORDS[lang].get(text, text)
+
+
+def day(name: str, lang: str, short: bool = False) -> str:
+    return (short and _SHORT.get(lang) or _DAYS.get(lang, WEEK))[WEEK.index(name)]
+
+
+# {name}, {first} (name), {areas}, {hours} and {limit} come from data/worker.json
+TEXTS = {
+    language.ENGLISH: {
+        "languages": "Language", "cta": "Chat and book", "footer_safe": "Sparks or a burning smell? Switch off the main switch first and stay away from the board.",
+        "footer_ai": "Replies in the chat are written by {first}'s AI assistant, Saatchi.", "hours": "{days}, {open} to {close}",
+        "title": "{name}, electrician: price and booking",
+        "panel": "Price and booking", "service": "Switch on the work you need", "quantity": "How many?", "total": "Rs. {n}", "total_h": "Total labour",
+        "parts": "Parts are extra. Final price confirmed on site.", "choose": "Choose a time", "day": "Day", "time": "Time",
+        "none": "No free time on this day. Please choose another day.", "address": "Address where the work is", "book": "Book this visit",
+        "pick": "Please choose a time.", "noaddress": "Please enter the address.", "name": "Your name", "phone": "Mobile number, 10 digits",
+        "save": "Continue", "message": "Type your message", "send": "Send", "closed": "This website cannot notify you when it is closed. Open it again to see new messages.",
+        "private": "Your chat is only in this browser.", "change": "Change my number", "you": "You", "bot": "Assistant", "waiting": "Writing an answer...",
+        "offline": "No connection. Please try again.", "hello": "Hello! I am {name}'s assistant. Ask me anything about the work, or book with the switches.",
+        "s_price": "Price", "s_time": "Time", "s_address": "Address", "s_booked": "Booked",
+        "danger": "Sparks or a burning smell?", "danger_do": "Switch off the main switch first and stay away from the board.", "danger_tell": "Tell {first} now",
+        "danger_say": "Emergency: there are sparks or a burning smell.", "chat": "Chat", "contact": "So that {first} can reach you",
+    },
+    language.TANGLISH: {
+        "languages": "Mozhi", "cta": "Chat and book", "footer_safe": "Spark illa burning smell varudha? Mudhalla main switch off pannunga, board pakkam pogaadheenga.",
+        "footer_ai": "Chat-la badhil ezhudhuradhu {first}-oda AI assistant, Saatchi.", "hours": "{days}, {open} - {close}",
+        "title": "{name}, electrician: vilai and booking",
+        "panel": "Vilai and booking", "service": "Venum-gra velaiya ON pannunga", "quantity": "Ethana?", "total": "Rs. {n}", "total_h": "Motha labour",
+        "parts": "Parts extra. Final price nerla confirm aagum.", "choose": "Neram select pannunga", "day": "Naal", "time": "Neram",
+        "none": "Indha naal free neram illa. Vera naal select pannunga.", "address": "Velai nadakkura address", "book": "Book pannunga",
+        "pick": "Neram select pannunga.", "noaddress": "Address kudunga.", "name": "Unga peyar", "phone": "Mobile number, 10 digits",
+        "save": "Continue", "message": "Unga message", "send": "Anuppu", "closed": "Indha page mooditta notification varaadhu. Pudhu messages-ku thirumba open pannunga.",
+        "private": "Unga chat indha browser-la mattum dhaan irukkum.", "change": "En number-a maathanum", "you": "Neenga", "bot": "Assistant", "waiting": "Badhil varudhu...",
+        "offline": "Connection illa. Thirumba try pannunga.", "hello": "Vanakkam! Naan {name}-oda assistant. Velai pathi edhuvum kelunga, illa switches moolama book pannunga.",
+        "s_price": "Vilai", "s_time": "Neram", "s_address": "Address", "s_booked": "Booked",
+        "danger": "Spark illa burning smell varudha?", "danger_do": "Mudhalla main switch off pannunga, board pakkam pogaadheenga.", "danger_tell": "{first}-kitta ippove sollunga",
+        "danger_say": "Emergency: spark illa burning smell varudhu.", "chat": "Chat", "contact": "{first} ungala contact panna",
+    },
+    language.TAMIL: {
+        "languages": "மொழி", "cta": "சாட் செய்து புக் செய்ய", "footer_safe": "தீப்பொறி அல்லது எரியும் வாசனையா? முதலில் மெயின் ஸ்விட்சை அணைத்துவிட்டு, போர்டிலிருந்து விலகி இருங்கள்.",
+        "footer_ai": "சாட்டில் பதில் எழுதுவது {first} அவர்களின் AI உதவியாளர் Saatchi.", "hours": "{days}, {open} - {close}",
+        "title": "{name}, எலக்ட்ரீஷியன்: விலை மற்றும் புக்கிங்",
+        "panel": "விலை மற்றும் புக்கிங்", "service": "வேலையை ஆன் செய்யுங்கள்", "quantity": "எத்தனை?", "total": "Rs. {n}", "total_h": "மொத்த கூலி",
+        "parts": "பொருட்களுக்கு தனி விலை. இறுதி விலை நேரில் உறுதி செய்யப்படும்.", "choose": "நேரத்தைத் தேர்ந்தெடு", "day": "நாள்", "time": "நேரம்",
+        "none": "இந்த நாளில் காலி நேரம் இல்லை. வேறு நாளைத் தேர்ந்தெடுங்கள்.", "address": "வேலை நடக்கும் முகவரி", "book": "புக் செய்",
+        "pick": "நேரத்தைத் தேர்ந்தெடுங்கள்.", "noaddress": "முகவரியை உள்ளிடுங்கள்.", "name": "உங்கள் பெயர்", "phone": "மொபைல் எண், 10 இலக்கம்",
+        "save": "தொடர்க", "message": "உங்கள் செய்தி", "send": "அனுப்பு", "closed": "இந்தப் பக்கம் மூடியிருந்தால் அறிவிப்பு வராது. புதிய செய்திகளுக்கு மீண்டும் திறக்கவும்.",
+        "private": "உங்கள் சாட் இந்த பிரவுசரில் மட்டுமே இருக்கும்.", "change": "என் எண்ணை மாற்று", "you": "நீங்கள்", "bot": "உதவியாளர்", "waiting": "பதில் எழுதப்படுகிறது...",
+        "offline": "இணைப்பு இல்லை. மீண்டும் முயற்சி செய்யுங்கள்.", "hello": "வணக்கம்! நான் {name} அவர்களின் உதவியாளர். வேலை பற்றி எதையும் கேளுங்கள், அல்லது ஸ்விட்ச் மூலம் புக் செய்யுங்கள்.",
+        "s_price": "விலை", "s_time": "நேரம்", "s_address": "முகவரி", "s_booked": "புக் ஆனது",
+        "danger": "தீப்பொறி, எரியும் வாசனையா?", "danger_do": "முதலில் மெயின் ஸ்விட்சை அணைத்துவிட்டு, போர்டிலிருந்து விலகி இருங்கள்.", "danger_tell": "{first} அவர்களிடம் இப்போதே சொல்",
+        "danger_say": "அவசரம்: தீப்பொறி அல்லது எரியும் வாசனை வருகிறது.", "chat": "சாட்", "contact": "{first} உங்களைத் தொடர்பு கொள்ள",
+    },
+    language.HINDI: {
+        "languages": "भाषा", "cta": "चैट करके बुक कीजिए", "footer_safe": "चिंगारी या जलने की बदबू? पहले मेन स्विच बंद कीजिए और बोर्ड से दूर रहिए।",
+        "footer_ai": "चैट में जवाब {first} का AI सहायक Saatchi लिखता है।", "hours": "{days}, {open} से {close}",
+        "title": "{name}, इलेक्ट्रीशियन: कीमत और बुकिंग",
+        "panel": "कीमत और बुकिंग", "service": "जो काम चाहिए उसे ऑन कीजिए", "quantity": "कितने?", "total": "Rs. {n}", "total_h": "कुल मज़दूरी",
+        "parts": "सामान अलग से। अंतिम कीमत मौके पर तय होगी।", "choose": "समय चुनिए", "day": "दिन", "time": "समय",
+        "none": "इस दिन कोई समय खाली नहीं है। दूसरा दिन चुनिए।", "address": "काम की जगह का पता", "book": "बुक कीजिए",
+        "pick": "समय चुनिए।", "noaddress": "पता डालिए।", "name": "आपका नाम", "phone": "मोबाइल नंबर, 10 अंक",
+        "save": "आगे बढ़िए", "message": "आपका संदेश", "send": "भेजिए", "closed": "यह पेज बंद होने पर सूचना नहीं आएगी। नए संदेशों के लिए इसे फिर से खोलिए।",
+        "private": "आपकी चैट सिर्फ़ इसी ब्राउज़र में है।", "change": "मेरा नंबर बदलें", "you": "आप", "bot": "सहायक", "waiting": "जवाब लिखा जा रहा है...",
+        "offline": "कनेक्शन नहीं है। फिर से कोशिश कीजिए।", "hello": "नमस्ते! मैं {name} का सहायक हूँ। काम के बारे में कुछ भी पूछिए, या स्विच से बुक कीजिए।",
+        "s_price": "कीमत", "s_time": "समय", "s_address": "पता", "s_booked": "बुक हुआ",
+        "danger": "चिंगारी या जलने की बदबू?", "danger_do": "पहले मेन स्विच बंद कीजिए और बोर्ड से दूर रहिए।", "danger_tell": "{first} को अभी बताइए",
+        "danger_say": "इमरजेंसी: चिंगारी या जलने की बदबू आ रही है।", "chat": "चैट", "contact": "ताकि {first} आपसे संपर्क कर सकें",
+    },
+}
+
+
+def areas(worker: dict) -> list[str]:
+    """'Velachery, Adyar, Guindy and Tambaram (Chennai)' -> the four names"""
+    return [a.strip() for a in worker["area"].partition("(")[0].replace(" and ", ",").split(",") if a.strip()]
+
+
+def city(worker: dict) -> str:
+    return worker["area"].partition("(")[2].rstrip(") ")
+
+
+def fill(worker: dict, lang: str, table: dict) -> dict:
+    """Put the worker's facts into the texts of one language."""
+    wh = worker["working_hours"]
+    facts = {
+        "name": worker["name"], "first": worker["name"].split()[0], "limit": worker.get("auto_approve_limit", 2000),
+        "visit": worker["rate_card"]["visit_charge"]["price"], "city": word(city(worker), lang),
+        "areas": ", ".join(word(a, lang) for a in areas(worker)),
+        "days": f"{day(wh['days'][0], lang)} - {day(wh['days'][-1], lang)}", "open": language.clock(wh["start"]), "close": language.clock(wh["end"]),
+    }
+    facts["hours"] = TEXTS[lang]["hours"].format(**facts)
+    out = {}
+    for key, text in table.items():
+        for fact, value in facts.items():
+            text = text.replace("{" + fact + "}", str(value))
+        out[key] = text.replace("Rs. ", "Rs.\u00a0")  # never a line break before the number
+    return {**out, "areas": facts["areas"], "trade": word(worker["trade"], lang)}
+
+
+def texts(worker: dict, lang: str) -> dict:
+    """The texts of the chat, header and footer."""
+    return fill(worker, lang, TEXTS[lang])
+
+
+def of_request(request: Request) -> str:
+    """?lang=tamil, or else the language of the browser."""
+    lang = request.query_params.get("lang")
+    if lang in language.ALL:
+        return lang
+    first = request.headers.get("accept-language", "").split(",")[0].split("-")[0].strip().lower()
+    return {"ta": language.TAMIL, "hi": language.HINDI}.get(first, language.ENGLISH)
+
+
+def file_url(name: str) -> str:
+    return f"/static/{name}?v={hashlib.sha256(FILES[name].read_bytes()).hexdigest()[:10]}"
+
+
+def _header(worker: dict, t: dict, lang: str, here: str) -> str:
+    links = "".join(f'<a href="{here}?lang={code}" data-lang="{code}" lang="{CODES[code]}"{" aria-current=true" * (code == lang)}>{NAMES[code]}</a>'
+                    for code in language.ALL)
+    # On the home page the name itself is the headline, so there the sign carries the name of the business
+    who = (f"<strong>{escape(worker['business'])}</strong>" if here == HOME else
+           f"<strong>{escape(worker['name'])}</strong>\n    "
+           f"<span><span data-t=\"trade\">{escape(t['trade'])}</span>, {escape(worker['business'])}</span>")
+    button = f'<a class="go cta" href="/chat?lang={lang}">{escape(t["cta"])}</a>' if here == HOME else ""
+    return f"""<header class="sign">
+  <a class="who" href="{HOME}?lang={lang}">{who}</a>{button}
+  <nav class="langs" aria-label="{escape(t["languages"])}">{links}</nav>
+</header>"""
+
+
+def _footer(worker: dict, t: dict) -> str:
+    return f"""<footer class="foot">
+  <p class="foot-name">{escape(worker["business"])}</p>
+  <p><span data-t="areas">{escape(t["areas"])}</span><br><span data-t="hours">{escape(t["hours"])}</span></p>
+  <p data-t="footer_safe">{escape(t["footer_safe"])}</p>
+  <p data-t="footer_ai">{escape(t["footer_ai"])}</p>
+</footer>"""
+
+
+def render(name: str, worker: dict, lang: str, here: str, more: dict | None = None, **html: str) -> str:
+    """pages/<name>.html with {{text}} for a text and {{{html}}} for ready HTML."""
+    t = {**texts(worker, lang), **(more or {})}
+    page = (PAGES / f"{name}.html").read_text(encoding="utf-8")
+    ready = {**html, "header": _header(worker, t, lang, here), "footer": _footer(worker, t), "site.css": file_url("site.css"),
+             "page.css": file_url(f"{name}.css"), "font": "/static/fonts/anek-latin-text.woff2", "code": CODES[lang], "lang": lang}
+    if f"{name}.js" in FILES:
+        ready["page.js"] = file_url(f"{name}.js")
+    for key, value in ready.items():
+        page = page.replace("{{{" + key + "}}}", value)
+    for key, value in t.items():
+        page = page.replace("{{" + key + "}}", escape(value))
+    return page
+
+
+def json_data(value) -> str:
+    """For a <script type="application/json">"""
+    return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+
+
+def send_file(name: str) -> Response:
+    if name not in FILES:
+        raise HTTPException(404)
+    return Response(FILES[name].read_bytes(), media_type=_TYPES[FILES[name].suffix], headers={"Cache-Control": "public, max-age=31536000, immutable"})

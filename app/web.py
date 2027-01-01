@@ -9,8 +9,6 @@ import re
 import secrets
 import threading
 from datetime import datetime, timedelta
-from html import escape
-from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -22,7 +20,7 @@ from pymongo.errors import PyMongoError
 import telegram_bot
 
 from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
-from . import post_job, same_service, storage, web_chat, worker_only
+from . import post_job, same_service, site, storage, web_chat, worker_only
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
 COOKIE_DAYS = 365
@@ -31,9 +29,8 @@ DAYS_SHOWN = 14
 PER_DAY = 100  # messages of one customer
 TURNS_AT_ONCE = 8
 _TZ = ZoneInfo(config.TIMEZONE)
-_FILES = Path(__file__).parent / "pages"
 _HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; img-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -152,23 +149,9 @@ def add_to(app, agent) -> None:
     running, running_lock = set(), threading.Lock()
     pdf_lock = threading.Lock()
 
-    def version(name: str) -> str:
-        return hashlib.sha256((_FILES / name).read_bytes()).hexdigest()[:10]
-
-    def page() -> str:
-        card = [{"key": k, **v} for k, v in worker["rate_card"].items()]
-        data = json.dumps({"worker": worker["name"], "card": card}).replace("<", "\\u003c")
-        days = worker["working_hours"]["days"]
-        hours = (f"{days[0]}-{days[-1]}, {language.clock(worker['working_hours']['start'])} "
-                 f"to {language.clock(worker['working_hours']['end'])}")
-        values = {"name": worker["name"], "business": worker["business"], "trade": worker["trade"], "area": worker["area"],
-                  "hours": hours, "js": version("chat.js"), "css": version("chat.css")}
-        text = (_FILES / "chat.html").read_text(encoding="utf-8")
-        for key, value in values.items():
-            text = text.replace("{{" + key + "}}", escape(str(value)))
-        return text.replace("{{data}}", data)
-
-    html = page()
+    card = [{"key": k, "price": v["price"], "names": {lang: site.word(v["label"], lang) for lang in language.ALL}}
+            for k, v in worker["rate_card"].items()]
+    all_texts = {lang: site.texts(worker, lang) for lang in language.ALL}
 
     def known(request: Request) -> str | None:
         """The visitor's ID, only when this server gave it out."""
@@ -192,7 +175,7 @@ def add_to(app, agent) -> None:
         chat = web_chat.get(customer) if customer else None
         record = storage.get("customers", customer) if customer else None
         return {
-            "messages": [{k: m[k] for k in ("n", "role", "text", "at", "buttons", "invoice") if k in m} for m in (chat or {}).get("messages", []) if m["n"] > after],
+            "messages": [{k: m[k] for k in ("n", "role", "text", "at", "buttons", "invoice", "kind") if k in m} for m in (chat or {}).get("messages", []) if m["n"] > after],
             # Buttons that are still open, also of older messages
             "open": [m["n"] for m in (chat or {}).get("messages", []) if m["buttons"]],
             "form": (chat or {}).get("form", ""), "language": language.chosen(record), "has_contact": bool((record or {}).get("contact")),
@@ -237,7 +220,7 @@ def add_to(app, agent) -> None:
                     reply, buttons, form = telegram_bot.error_text(telegram_bot.PROBLEM, customer, shown), "", None
                     invoice = []
                 tasks.add_task(after_turn, shown, jobs)
-                web_chat.reply(customer, reply, buttons, form, *invoice)
+                web_chat.reply(customer, reply, buttons, form, *invoice, kind="slip" if jobs else "")
             return answer(customer, body.after)
         finally:
             with running_lock:
@@ -267,16 +250,15 @@ def add_to(app, agent) -> None:
             raise _refuse(429, lang, "limit")
 
     @router.get("/chat", response_class=HTMLResponse)
-    def chat_page():
-        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+    def chat_page(request: Request):
+        lang = site.of_request(request)
+        data = {"texts": all_texts, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params}
+        return HTMLResponse(site.render("chat", worker, lang, "/chat", data=site.json_data(data)),
+                            headers={"Cache-Control": "no-cache", "Vary": "Accept-Language"})
 
-    @router.get("/chat/{name}.{kind}")
-    def chat_file(name: str, kind: str):
-        types = {"js": "text/javascript", "css": "text/css"}
-        if name != "chat" or kind not in types:
-            raise HTTPException(404)
-        return Response((_FILES / f"chat.{kind}").read_bytes(), media_type=types[kind],
-                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    @router.get("/static/{name:path}")
+    def static_file(name: str):
+        return site.send_file(name)
 
     @router.get("/chat/state")
     def state(request: Request, after: int = 0):
@@ -443,7 +425,7 @@ def add_to(app, agent) -> None:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        if not request.url.path.startswith("/chat"):
+        if request.url.path != "/" and not request.url.path.startswith(("/chat", "/static")):
             return await call_next(request)
         size = request.headers.get("content-length", "")
         if request.method == "POST" and (not size.isdecimal() or int(size) > MAX_BODY):
