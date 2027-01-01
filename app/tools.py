@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import bookings, calendar_tool, config, language, storage
+from . import address_check, bookings, calendar_tool, config, language, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -137,6 +137,7 @@ class ToolRunner:
         self.phone = record["_id"]
         self.lang = lang
         self.booked = []   # job IDs booked in this turn
+        self.question = None  # the address question asked in this turn, see address_check.py
         self.replies = []  # exact answers for the customer, used instead of the model's own words
 
     def run(self, name: str, args: dict) -> dict:
@@ -162,7 +163,49 @@ class ToolRunner:
             free["day_for_customer"] = language.day_text(datetime.strptime(date, "%Y-%m-%d"), self.lang)
         return free
 
-    def _book_job(self, date, start_time, service, address, duration_hours=1.0, details=""):
+    def _confirmed_address(self, address: str) -> str | None:
+        """The address to book, or None when the customer has to be asked first."""
+        check = address_check.current(self.record)
+        if not check:
+            return None if self.record["jobs"] else address  # the first booking: they have just given it
+        if check["status"] == address_check.CONFIRMED:
+            return check["address"] if address_check.similar(address, check["address"]) else None
+        # They answered the question with another address
+        same = address_check.equal if check["status"] == address_check.DIFFERENT else address_check.similar
+        return None if not address or same(address, check["address"]) else address
+
+    def _ask_address(self, address: str, booking: dict) -> dict:
+        saved = self.record.get("address") or ""
+        if saved and (not address or address_check.similar(address, saved) and len(address) < len(saved)):
+            address = saved  # the model often shortens it
+        self.question = address_check.ask(self.record, address, booking)
+        self.replies.append(address_check.question(self.question, self.lang))
+        return {"booked": False, "reason": "the customer is being asked to confirm the address"}
+
+    def answer_address(self, answer: str) -> str:
+        """The customer tapped or typed 'same' or 'different'. Returns the reply."""
+        check, texts = self.record["address_check"], address_check.TEXTS[self.lang]
+        if answer == address_check.OTHER:
+            check["status"] = address_check.DIFFERENT
+            return texts["new"]
+        check["status"] = address_check.CONFIRMED
+        result = self._book_job(**check["booking"], address=check["address"])
+        if not result.get("booked"):
+            return texts["taken"]
+        return bookings.text(bookings.BOOKED, self.lang, self.worker["name"], storage.get("calendar", result["job_id"]))
+
+    def _book_job(self, date, start_time, service, address="", duration_hours=1.0, details=""):
+        if self.question:
+            return {"booked": False, "reason": "the customer must first confirm the address of the other booking"}
+        confirmed = self._confirmed_address(address)
+        if confirmed is None:
+            # Ask only about a time that can be booked
+            free = calendar_tool.free_slots(self.worker, date, float(duration_hours or 1.0))
+            if start_time in free.get("slots", []):
+                return self._ask_address(address, {"date": date, "start_time": start_time, "service": service,
+                                                   "duration_hours": float(duration_hours or 1.0), "details": details})
+        else:
+            address = confirmed
         result = calendar_tool.book(self.worker, self.phone, date, start_time,
                                     float(duration_hours or 1.0), service, address, details)
         if result.get("booked"):
@@ -172,8 +215,9 @@ class ToolRunner:
                 "job_id": result["job_id"], "date": date, "time": start_time,
                 "service": service, "address": address, "status": "booked",
             })
-            if address and not self.record.get("address"):
-                self.record["address"] = address
+            self.record.pop("address_check", None)  # the next booking is asked again
+            if address:
+                self.record["address"] = address  # shown in the next question. Every job keeps its own address
         return result
 
     def _cancel_booking(self, job_id="", reason=""):

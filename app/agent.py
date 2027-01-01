@@ -4,7 +4,7 @@ import json
 from google import genai
 from google.genai import types
 
-from . import bookings, config, language, storage
+from . import address_check, bookings, config, language, storage
 from .context import ContextAssembler
 from .knowledge import KnowledgeStore
 from .memory import CustomerMemory
@@ -50,6 +50,7 @@ class SaatchiAgent:
         self.memory = CustomerMemory()
         self.assembler = ContextAssembler(self.worker, KnowledgeStore())
         self.new_jobs = []  # job IDs booked in the last turn
+        self.buttons = ""  # Telegram buttons for the last reply
         self.tools = [types.Tool(function_declarations=DECLARATIONS)]
 
     def _not_finished(self, record: dict, message: str, sender: str, runner: ToolRunner) -> str:
@@ -67,10 +68,13 @@ class SaatchiAgent:
 
     def handle_message(self, raw_phone: str, message: str, sender: str = "") -> str:
         """sender: how the worker can recognise or reach the customer, e.g. 'Meena (@meena)' or a phone number."""
-        self.new_jobs = []
+        self.new_jobs, self.buttons = [], ""
         phone = normalize_phone(raw_phone)
         record = self.memory.load(phone)
         bookings.sync_jobs(record)
+        answer = address_check.typed_answer(record, message)
+        if answer:
+            return self._address_answered(record, answer, message)
         lang = language.of_customer(record, message)
         system, recent = self.assembler.build(record, message)
 
@@ -129,7 +133,34 @@ class SaatchiAgent:
         try:
             self.memory.save(record)
         except Exception as e:
-            if by_model:
-                raise
+            if by_model or (runner.question and len(runner.replies) == 1):
+                raise  # an address question that is not saved could never be answered
             print("Saving the chat failed:", type(e).__name__)  # sync_jobs() corrects the memory next time
+        if runner.question:
+            self.buttons = address_check.buttons(runner.question, lang)
+        return reply
+
+    def address_tap(self, raw_phone: str, answer: str, check_id: str) -> tuple[bool, str]:
+        """A tap on 'Same address' or 'Different address'. (False, short note) when that question is closed."""
+        self.new_jobs, self.buttons = [], ""
+        record = self.memory.load(normalize_phone(raw_phone))
+        bookings.sync_jobs(record)
+        texts = address_check.TEXTS[language.of_customer(record)]
+        check = address_check.current(record)
+        if not check or check["id"] != check_id or check["status"] == address_check.CONFIRMED:
+            return False, texts["old"]
+        return True, self._address_answered(record, answer, texts[answer])
+
+    def _address_answered(self, record: dict, answer: str, message: str) -> str:
+        runner = ToolRunner(self.worker, record, language.of_customer(record, message))
+        reply = runner.answer_address(answer)
+        self.new_jobs = runner.booked
+        CustomerMemory.add_turn(record, "user", message)
+        CustomerMemory.add_turn(record, "assistant", reply)
+        try:
+            self.memory.save(record)
+        except Exception as e:
+            if not runner.booked:
+                raise
+            print("Saving the chat failed:", type(e).__name__)
         return reply

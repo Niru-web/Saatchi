@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from app import agent as agent_module, approvals, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, storage, worker_day, worker_only
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -1135,7 +1135,8 @@ def test_unanswered_message_goes_to_the_worker():
     # Booked, then the limit: the customer hears about the booking
     day = _future_day(worker)
     for hour, lang in enumerate(language.ALL, 10):
-        storage.change_if("customers", PHONE, {}, {"language": lang})
+        _reset_data()  # a first booking: a returning customer is asked about the address instead
+        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang})
         reply = turn(message, tool("book_job", {"date": day.isoformat(), "start_time": f"{hour}:00", "service": "Light",
                                                 "address": "Adyar"}), limit)
         event = storage.get("calendar", agent.new_jobs[0])
@@ -1185,6 +1186,140 @@ def test_voice_note_goes_to_the_worker_when_it_cannot_be_read():
         assert "send it again" in text and "passed" not in text, text
     sent = run(777)  # the worker's own voice note is not sent to him again
     assert len(sent) == 1 and "thirumba anuppureengala" in sent[0][2], sent
+
+
+def test_returning_customer_confirms_the_address():
+    """A second booking waits for the address, whatever the AI model does, and older bookings keep their own."""
+    worker = json.loads((_real_data / "worker.json").read_text(encoding="utf-8"))
+    day = _future_day(worker).isoformat()
+    old, new = "A-11, Premier Mills", "5 Gandhi Street, Adyar"
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+
+    def turn(message, *steps):
+        """A step is the model's text, or the arguments of its book_job call."""
+        answers = []
+        for step in steps:
+            function = mock.Mock(args=step)
+            function.name = "book_job"
+            content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+            answers.append(mock.Mock(function_calls=[] if isinstance(step, str) else [function], candidates=[mock.Mock(content=content)],
+                                     text=step if isinstance(step, str) else ""))
+        agent.client.models.generate_content = mock.Mock(side_effect=answers)
+        reply = agent.handle_message(PHONE, message)
+        assert agent.client.models.generate_content.call_count == len(steps), message
+        return reply
+
+    def job(at, address=old):
+        return {"date": day, "start_time": at, "service": "Fan", "address": address}
+
+    def booked():
+        return [(e["start"][11:16], e["address"]) for e in storage.all_docs("calendar")]
+
+    def start(lang="english"):
+        """A customer with one booking at the old address."""
+        _reset_data()
+        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang})
+        assert turn("Book a fan at A-11, Premier Mills", job("09:00"), "Booked!") == "Booked!"  # the first one: not asked
+        assert booked() == [("09:00", old)] and not agent.buttons
+
+    def tap(n, buttons=None):
+        data = json.loads(buttons or agent.buttons)["inline_keyboard"][0][n]["callback_data"]
+        assert len(data) <= 64
+        return agent.address_tap(PHONE, *address_check.parse_tap({"data": data}))
+
+    # Every language: asked with two buttons, nothing booked. Same address: booked at once, and only once
+    for lang in language.ALL:
+        start(lang)
+        reply = turn("10 AM please", job("10:00", "Premier Mills"))  # shortened by the model
+        assert old in reply and language.detect(reply) == lang and len(booked()) == 1 and agent.new_jobs == [], reply
+        buttons = agent.buttons
+        assert len(json.loads(buttons)["inline_keyboard"][0]) == 2
+        answered, reply = tap(0)
+        assert answered and booked()[1:] == [("10:00", old)] and agent.new_jobs[0] in reply and old in reply
+        assert language.detect(reply) == lang
+        assert tap(0, buttons)[0] is False and len(booked()) == 2
+
+        # Different address: asked for it, a question in between books nothing, then booked there
+        turn("And 11 AM", job("11:00"))
+        answered, reply = tap(1)
+        assert answered and language.detect(reply) == lang and len(booked()) == 2
+        assert turn("How long will it take?", "One hour.") == "One hour." and len(booked()) == 2
+        assert "NOT BOOKED YET: Fan" in context._memory_block(CustomerMemory().load(PHONE))
+        assert turn("5 Gandhi Street, Adyar", job("11:00", new), "Booked!") == "Booked!"
+        assert booked() == [("09:00", old), ("10:00", old), ("11:00", new)]
+        # Each one keeps its own address, also in the memory and on the invoice
+        record = CustomerMemory().load(PHONE)
+        bookings.sync_jobs(record)
+        assert [j["address"] for j in record["jobs"]] == [old, old, new] and "NOT BOOKED" not in context._memory_block(record)
+        assert [post_job.create_work_record(j["job_id"], 1)[0]["address"] for j in record["jobs"]] == [old, old, new]
+        # The next booking is asked again, now with the newest address
+        assert new in turn("And 12", job("12:00", new)) and len(booked()) == 3
+
+    # The model tries again without an answer: asked again. Also after "different" with the same old address
+    start()
+    turn("10 AM", job("10:00"))
+    assert old in turn("Hurry up", job("10:00", "A11 Premier Mills")) and len(booked()) == 1
+    tap(1)
+    assert old in turn("hmm", job("10:00")) and len(booked()) == 1
+    # A new address typed instead of a tap
+    assert turn("No, at 5 Gandhi Street, Adyar", job("10:00", new), "Booked!") == "Booked!" and booked()[-1] == ("10:00", new)
+
+    # Typed answers, without the AI model. "yes" counts only right after the question
+    for same, other in (("Same address.", "different"), ("yes", "No"), ("aama", "vera address"), ("அதே முகவரி", "வேறு முகவரி"),
+                        ("वही पता", "दूसरा पता")):
+        start()
+        turn("10 AM", job("10:00"))
+        turn(other)
+        assert len(booked()) == 1
+        turn("same as before I think", job("10:00"))
+        turn(same)
+        assert booked()[1:] == [("10:00", old)], same
+    turn("11 AM", job("11:00"))
+    turn("Is Ravi good?", "Yes!")
+    assert turn("yes", "OK") == "OK" and len(booked()) == 2
+
+    # The time was taken while the customer was thinking: not booked. The address stays confirmed for another time
+    start()
+    turn("10 AM", job("10:00"))
+    calendar_tool.book(worker, "+1234567890", day, "10:00", 1, "x", "y", "")
+    answered, reply = tap(0)
+    assert answered and "nothing is booked" in reply and agent.new_jobs == [] and len(booked()) == 2
+    assert turn("12 then", job("12:00"), "Booked!") == "Booked!" and booked()[-1] == ("12:00", old)
+    # A time that is not free is not asked about, and an answer is not valid for ever
+    assert turn("10 AM", job("10:00"), "Not free") == "Not free" and not agent.buttons
+    turn("1 PM", job("13:00"))
+    record = CustomerMemory().load(PHONE)
+    record["address_check"]["at"] = "2020-01-01T10:00:00+05:30"
+    storage.update("customers", record)
+    assert tap(0, address_check.buttons(record["address_check"], "english"))[0] is False
+
+    # A question that could not be saved is not sent
+    with mock.patch.object(agent.memory, "save", side_effect=TimeoutError()):
+        try:
+            turn("1 PM", job("13:00"))
+            raise AssertionError("the error must reach telegram_bot.py")
+        except TimeoutError:
+            pass
+
+    # Telegram: the worker hears about the booking after the tap, not before. A database problem books nothing
+    turn("2 PM", job("14:00"))
+    sent = []
+    data = json.loads(agent.buttons)["inline_keyboard"][0][0]["callback_data"]
+    query = {"id": "q", "data": data, "message": {"chat": {"id": int(PHONE[1:])}}}
+    with mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"), mock.patch.object(
+            telegram_bot, "call", lambda method, **p: sent.append((method, str(p.get("chat_id")), p["text"]))):
+        count = len(booked())
+        with mock.patch.object(storage, "get", side_effect=TimeoutError()):
+            telegram_bot.handle_address_tap(agent, query)
+        assert [m for m, _, _ in sent] == ["answerCallbackQuery"] and len(booked()) == count
+        sent.clear()
+        telegram_bot.handle_address_tap(agent, query)
+        assert [(m, c) for m, c, _ in sent[1:]] == [("sendMessage", PHONE[1:]), ("sendMessage", "777")], sent
+        assert old in sent[2][2] and "2:00 PM" in sent[2][2] and len(booked()) == count + 1
+        sent.clear()
+        telegram_bot.handle_address_tap(agent, query)
+        assert [m for m, _, _ in sent] == ["answerCallbackQuery"] and len(booked()) == count + 1
 
 
 def test_hindi_ratings():
@@ -1286,5 +1421,5 @@ if __name__ == "__main__":
     test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()
     test_chosen_language_in_every_message(); test_ai_language(); test_hindi_ratings(); test_invoice_pdf_stays_in_english()
     test_language_through_the_bot_loop(); test_unanswered_message_goes_to_the_worker()
-    test_voice_note_goes_to_the_worker_when_it_cannot_be_read()
+    test_voice_note_goes_to_the_worker_when_it_cannot_be_read(); test_returning_customer_confirms_the_address()
     print("All offline tests passed")

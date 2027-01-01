@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import approvals, bookings, language, language_menu, reminders, storage, worker_day, worker_only
+from app import address_check, approvals, bookings, language, language_menu, reminders, storage, worker_day, worker_only
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -165,6 +165,27 @@ def pass_voice_to_worker(chat_id, message: dict) -> bool:
     except Exception:
         name = ""
     return pass_to_worker(name, sender_of(message.get("from") or {}), "(voice note, mela irukku)")
+
+
+def handle_address_tap(agent: SaatchiAgent, query: dict) -> None:
+    """The customer is the chat the buttons were sent to, never something in the button."""
+    answer, check_id = address_check.parse_tap(query)
+    chat_id = query["message"]["chat"]["id"]
+    try:
+        open_question, reply = agent.address_tap(f"+{chat_id}", answer, check_id)
+    except Exception as e:  # e.g. database not reachable: the buttons stay, so they can tap again
+        print("Address answer failed:", type(e).__name__)
+        open_question, reply = False, error_text(PROBLEM, chat_id)
+    try:
+        call("answerCallbackQuery", callback_query_id=query["id"], text="" if open_question else reply)
+    except Exception as e:  # Telegram refuses this for an old tap
+        print("answerCallbackQuery failed:", type(e).__name__)
+    if open_question:
+        try:
+            call("sendMessage", chat_id=chat_id, text=reply)
+        finally:
+            if agent.new_jobs:  # the worker must know, also when the customer's message failed
+                notify_worker(address_check.TEXTS[language.TANGLISH][answer], agent.new_jobs)
 
 
 def sender_of(user: dict) -> str:
@@ -325,6 +346,8 @@ def main():
                     from_worker = worker_only.is_worker(user_id, tap_chat, WORKER_CHAT_ID)
                     if language_menu.is_tap(query):
                         language_menu.handle_tap(call, query, from_worker)
+                    elif address_check.parse_tap(query):
+                        handle_address_tap(agent, query)
                     elif worker_day.is_leave_tap(query):
                         worker_day.handle_tap(call, query, from_worker)
                     else:
@@ -390,12 +413,13 @@ def main():
             # 3. Normal AI Agent conversation (Inquiry -> Quote -> Booking)
             try:
                 reply = agent.handle_message(f"+{chat_id}", text, sender_of(message.get("from") or {}))
+                buttons = {"reply_markup": agent.buttons} if agent.buttons else {}
             except Exception as e:
                 print("Agent error:", e)
-                reply = error_text(PROBLEM, chat_id, text)
+                reply, buttons = error_text(PROBLEM, chat_id, text), {}
 
             try:
-                call("sendMessage", chat_id=chat_id, text=reply)
+                call("sendMessage", chat_id=chat_id, text=reply, **buttons)
                 print("Saatchi:", reply)
                 if agent.new_jobs:  # not for every reply with a job ID: that may be a cancelled one
                     notify_worker(text, agent.new_jobs)
