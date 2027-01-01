@@ -231,11 +231,12 @@ def handle_paid(chat_id: str, job_id: str, worker_name: str) -> None:
     call("sendMessage", chat_id=chat_id, text=note)
 
 
-def handle_customer_paid(chat_id: str, job_id: str, worker_name: str) -> bool:
-    """A customer says they paid. Nothing is marked as paid: the worker is asked to check it."""
+def customer_paid(chat_id: str, job_id: str, worker_name: str) -> str:
+    """A customer says they paid. Nothing is marked as paid: the worker is asked to check it.
+    Returns the answer for the customer, '' when they have nothing to pay. Also used by the website."""
     mine = [r for r in unpaid_records(chat_id) if not job_id or r["job_id"] == job_id]
     if not mine or not WORKER_CHAT_ID:
-        return False
+        return ""
     rec = mine[-1]
     if storage.claim("work_records", rec["job_id"], "customer_says_paid"):  # tell the worker only once
         try:
@@ -245,10 +246,8 @@ def handle_customer_paid(chat_id: str, job_id: str, worker_name: str) -> bool:
         except Exception:
             storage.release("work_records", rec["job_id"], "customer_says_paid")
             raise
-    call("sendMessage", chat_id=chat_id, text=worker_only.customer_text(
-        "told_worker", storage.get("customers", f"+{chat_id}"), worker_name,
-        job_id=rec["job_id"], amount=rec["amount"]))
-    return True
+    return worker_only.customer_text("told_worker", storage.get("customers", channels.from_address(chat_id)), worker_name,
+                                     job_id=rec["job_id"], amount=rec["amount"])
 
 
 def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent_at: datetime | None = None) -> bool:
@@ -267,7 +266,9 @@ def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent
             return True
         return handle_worker_command(chat_id, text)
     if is_paid:
-        if handle_customer_paid(chat_id, job_id, worker_name):
+        answer = customer_paid(chat_id, job_id, worker_name)
+        if answer:
+            call("sendMessage", chat_id=chat_id, text=answer)
             return True
         if not is_command and not job_id:
             return False  # just the word "paid", with no payment pending: normal conversation

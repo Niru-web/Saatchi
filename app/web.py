@@ -22,7 +22,7 @@ from pymongo.errors import PyMongoError
 import telegram_bot
 
 from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
-from . import same_service, storage, web_chat, worker_only
+from . import post_job, same_service, storage, web_chat, worker_only
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
 COOKIE_DAYS = 365
@@ -150,6 +150,7 @@ def add_to(app, agent) -> None:
     to_worker, to_worker_all = limits.Window(3, 3600), limits.Window(30, 3600)
     turns = threading.BoundedSemaphore(TURNS_AT_ONCE)
     running, running_lock = set(), threading.Lock()
+    pdf_lock = threading.Lock()
 
     def version(name: str) -> str:
         return hashlib.sha256((_FILES / name).read_bytes()).hexdigest()[:10]
@@ -191,7 +192,7 @@ def add_to(app, agent) -> None:
         chat = web_chat.get(customer) if customer else None
         record = storage.get("customers", customer) if customer else None
         return {
-            "messages": [{k: m[k] for k in ("n", "role", "text", "at", "buttons")} for m in (chat or {}).get("messages", []) if m["n"] > after],
+            "messages": [{k: m[k] for k in ("n", "role", "text", "at", "buttons", "invoice") if k in m} for m in (chat or {}).get("messages", []) if m["n"] > after],
             # Buttons that are still open, also of older messages
             "open": [m["n"] for m in (chat or {}).get("messages", []) if m["buttons"]],
             "form": (chat or {}).get("form", ""), "language": language.chosen(record), "has_contact": bool((record or {}).get("contact")),
@@ -214,7 +215,7 @@ def add_to(app, agent) -> None:
         return telegram_bot.pass_to_worker(record.get("name") or "", contact_check.worker_line(record), text)
 
     def turn(customer: str, body: _Sent, shown: str, tasks: BackgroundTasks, act, tapped: str = "") -> dict:
-        """act() -> (reply, buttons, form or None). One at a time for each customer."""
+        """act() -> (reply, buttons, form or None[, job ID of an invoice]). One at a time for each customer."""
         with running_lock:
             free = customer not in running
             if free:
@@ -228,14 +229,15 @@ def add_to(app, agent) -> None:
                 jobs = []
                 try:
                     agent.new_jobs = []
-                    reply, buttons, form = act()
+                    reply, buttons, form, *invoice = act()
                     jobs = list(agent.new_jobs)
                 except Exception as e:
                     print("Website chat error:", type(e).__name__)
                     jobs = list(agent.new_jobs)
                     reply, buttons, form = telegram_bot.error_text(telegram_bot.PROBLEM, customer, shown), "", None
+                    invoice = []
                 tasks.add_task(after_turn, shown, jobs)
-                web_chat.reply(customer, reply, buttons, form)
+                web_chat.reply(customer, reply, buttons, form, *invoice)
             return answer(customer, body.after)
         finally:
             with running_lock:
@@ -279,6 +281,17 @@ def add_to(app, agent) -> None:
     @router.get("/chat/state")
     def state(request: Request, after: int = 0):
         return answer(known(request), after)
+
+    @router.get("/chat/invoice/{job_id}.pdf")
+    def invoice(job_id: str, request: Request):
+        """Only for the customer of this job, and only after CONFIRM. Made again each time: Render does not keep files."""
+        customer, record = known(request), storage.get("work_records", job_id)
+        if not customer or not record or record["customer_chat_id"] != customer or not record.get("verified_at"):
+            raise HTTPException(404, "No such invoice")
+        with pdf_lock:
+            pdf = post_job.generate_pdf_invoice(record).read_bytes()
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="INV-{record["job_id"]}.pdf"'})
 
     @router.get("/chat/slots")
     def slots(request: Request, service: str, quantity: int = 1, date: str = "", lang: str = language.ENGLISH):
@@ -325,8 +338,16 @@ def add_to(app, agent) -> None:
             command = worker_only.command_name(text)
             if command in language_menu.COMMANDS:
                 return language_menu.ASK, language_menu.buttons(), None
-            if command in worker_only.COMMANDS:
+            # A finished job, in the same order as on Telegram: PAID, commands, CONFIRM and rating
+            is_paid, job_id = worker_only.parse_paid(text)
+            paid = telegram_bot.customer_paid(customer, job_id, worker["name"]) if is_paid else ""
+            if paid:
+                return paid, "", None
+            if command in worker_only.COMMANDS or job_id:
                 return worker_only.customer_text("refused", storage.get("customers", customer), worker["name"]), "", None
+            handled, reply, pdf = post_job.handle_customer_post_job_reply(customer, text)
+            if handled:
+                return reply, "", None, pdf.stem.removeprefix("INV-") if pdf else ""
             today = datetime.now(_TZ).date().isoformat()
             sent = sum(m["role"] == "customer" and m["at"][:10] == today for m in web_chat.get(customer)["messages"])
             allowed = [per_minute.take(customer), per_address.take(_ip(request)), sent <= PER_DAY]
