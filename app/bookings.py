@@ -205,15 +205,17 @@ def move(worker: dict, phone: str, date_str: str, start_hm: str, job_id: str = "
             length = datetime.fromisoformat(event["end"]) - old
             if (old.strftime("%Y-%m-%d"), old.strftime("%H:%M")) == (date_str, start_hm):
                 return {"result": SAME_TIME, "event": event}
-            free = calendar_tool.free_slots(worker, date_str, length.total_seconds() / 3600, ignore_job=event["id"])
-            if start_hm not in free.get("slots", []):
+            taken, free = calendar_tool.take(worker, date_str, start_hm, length.total_seconds() / 3600, event["id"], moving=True)
+            if not taken:
                 return {"result": SLOT_NOT_FREE, "event": event, "free": free}
             start = datetime.strptime(f"{date_str} {start_hm}", "%Y-%m-%d %H:%M").replace(tzinfo=_TZ)
             changes = {"date": date_str, "start": start.isoformat(), "end": (start + length).isoformat(),
                        "moved_at": now.isoformat(timespec="seconds")}
             notice = _notice("🔁 BOOKING MOVED", event, name, f"Pazhaya neram: {when(event['start'])} (ippo free)\n"
                              f"Pudhu neram: {when(changes['start'])}", reason)
-            if _change(event, changes, notice):
+            changed = _change(event, changes, notice)
+            calendar_tool.give_back(event["id"], event["start"] if changed else changes["start"])
+            if changed:
                 return {"result": MOVED, "event": {**event, **changes}, "old_start": event["start"]}
     raise RuntimeError("booking keeps changing")
 

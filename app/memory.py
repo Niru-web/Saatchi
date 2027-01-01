@@ -1,13 +1,29 @@
-"""Customer memory: one record per customer, keyed by E.164 phone number.
+"""Customer memory: one record per customer. channels.py explains the key.
 
 See storage.py for where the records are kept.
 """
+import threading
+import weakref
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
+
+
+_locks = weakref.WeakValueDictionary()  # a lock is gone when nobody holds it
+_locks_guard = threading.Lock()
+
+
+def customer_lock(customer_id: str):
+    """Hold this from loading a customer's record until saving it. Telegram and the website run side by side, and
+    without it the later save would undo the earlier one."""
+    with _locks_guard:
+        lock = _locks.get(customer_id)
+        if lock is None:
+            lock = _locks[customer_id] = threading.RLock()
+        return lock
 
 
 def _now() -> str:

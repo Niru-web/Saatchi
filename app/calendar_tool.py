@@ -12,6 +12,7 @@ from . import config, storage
 _TZ = ZoneInfo(config.TIMEZONE)
 _DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 lock = threading.Lock()  # held while a slot is checked and then taken
+TAKING = timedelta(minutes=2)  # much longer than the moment between taking a time and saving the booking
 
 
 def _parse_hm(text: str) -> time:
@@ -67,18 +68,65 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0, ignore_
     return result
 
 
+def _still_taken(entry: list, now: datetime) -> bool:
+    """Is this entry of "taken" a real booking, or one that is being saved right now?"""
+    job_id, start, _, at = entry
+    event = storage.get("calendar", job_id)
+    if event and event["status"] == "cancelled":
+        return False
+    return bool(event and event["start"] == start) or datetime.fromisoformat(at) > now - TAKING
+
+
+def take(worker: dict, date_str: str, start_hm: str, duration_hours: float, job_id: str, moving: bool = False) -> tuple[bool, dict]:
+    """Reserve a free time for a job: (True, free slots) or (False, the answer of free_slots).
+
+    lock only helps inside one server, and during a redeploy two of them run together. So the time is also written to
+    the day's document in one atomic step, which fails when anything on that day was taken or blocked in the meantime."""
+    for _ in range(10):
+        day = storage.get("worker_days", date_str) or {}  # before the calendar is read
+        free = free_slots(worker, date_str, duration_hours, job_id if moving else "")
+        if start_hm not in free.get("slots", []):
+            return False, free
+        now = datetime.now(_TZ)
+        start = datetime.combine(date.fromisoformat(date_str), _parse_hm(start_hm), _TZ)
+        end = start + timedelta(hours=duration_hours)
+        taken = [e for e in day.get("taken") or [] if _still_taken(e, now)]
+        if any(e[0] != job_id and start < datetime.fromisoformat(e[2]) and end > datetime.fromisoformat(e[1]) for e in taken):
+            return False, {**free, "slots": [s for s in free["slots"] if s != start_hm], "reason": "this time was just taken"}
+        storage.create("worker_days", {"date": date_str})
+        entry = [job_id, start.isoformat(), end.isoformat(), now.isoformat()]
+        if storage.change_if("worker_days", date_str, {"taken": day.get("taken"), "leave": day.get("leave")},
+                             {"taken": [*taken, entry]}):
+            return True, free
+    raise RuntimeError("the day keeps changing")
+
+
+def give_back(job_id: str, start: str) -> None:
+    """The job is not at this time any more. If this fails, take() ignores the entry after a short while."""
+    date_str = start[:10]
+    try:
+        for _ in range(10):
+            taken = (storage.get("worker_days", date_str) or {}).get("taken")
+            if not taken or storage.change_if("worker_days", date_str, {"taken": taken},
+                                              {"taken": [e for e in taken if e[:2] != [job_id, start]]}):
+                return
+    except Exception as e:
+        print("Giving the time back failed:", job_id, type(e).__name__)
+
+
 def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours: float,
          service: str, address: str, details: str, quote: dict | None = None) -> dict:
     """Book a slot after checking it is still free. quote: {items, labour_total or None}, kept with the booking."""
     with lock:
-        available = free_slots(worker, date_str, duration_hours)
+        job_id = "JOB-" + uuid.uuid4().hex[:6].upper()
+        booked, available = take(worker, date_str, start_hm, duration_hours, job_id)
         if "error" in available:
             return available
-        if start_hm not in available["slots"]:
+        if not booked:
             return {"booked": False, "reason": available.get("reason", "slot not free"), "free_slots": available["slots"]}
         start = datetime.combine(datetime.strptime(date_str, "%Y-%m-%d").date(), _parse_hm(start_hm), _TZ)
         event = {
-            "id": "JOB-" + uuid.uuid4().hex[:6].upper(),
+            "id": job_id,
             "date": date_str,
             "start": start.isoformat(),
             "end": (start + timedelta(hours=duration_hours)).isoformat(),

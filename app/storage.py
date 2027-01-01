@@ -15,7 +15,7 @@ COLLECTIONS = {
     "calendar": ("calendar.json", "id"),
     "work_records": ("work_records.json", "job_id"),
     "worker_inbox": ("worker_inbox.json", "id"),
-    "worker_days": ("worker_days.json", "date"),  # leave days, and the morning summary that was sent
+    "worker_days": ("worker_days.json", "date"),  # leave days, the morning summary that was sent, taken times
 }
 
 DB_NAME = "saatchi"
@@ -32,9 +32,10 @@ class _JsonBackend:
 
     def all(self, name) -> list[dict]:
         path = self._path(name)
-        if not path.exists():
-            return []
-        data = json.loads(path.read_text(encoding="utf-8") or "[]")
+        with _lock:  # not while another thread is writing the file
+            if not path.exists():
+                return []
+            data = json.loads(path.read_text(encoding="utf-8") or "[]")
         return list(data.values()) if isinstance(data, dict) else data
 
     def _write(self, name, docs):

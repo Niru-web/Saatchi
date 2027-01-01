@@ -3,7 +3,7 @@ import re
 
 from . import language
 
-COMMANDS = {"/done", "/notdone", "/summary", "/paid"}
+COMMANDS = {"/done", "/notdone", "/summary", "/paid", "/testjob"}
 _PAID = re.compile(r"^(?:/?paid|payment done|done paid)[.!]*(?:\s+(JOB-\w+))?[.!]*$", re.IGNORECASE)
 
 _TEXTS = {

@@ -9,7 +9,7 @@ import qrcode
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from app import config, language, ratings, storage
+from app import channels, config, language, ratings, storage
 
 _TZ = ZoneInfo("Asia/Kolkata")
 INVOICES_DIR = config.DATA_DIR / "invoices"
@@ -56,7 +56,7 @@ _TEXTS = {
 
 
 def _customer_texts(chat_id: str) -> dict:
-    return _TEXTS[language.of_customer(storage.get("customers", f"+{chat_id}"))]
+    return _TEXTS[language.of_customer(storage.get("customers", channels.from_address(chat_id)))]
 
 
 def done_text(record: dict) -> str:
@@ -94,7 +94,7 @@ def find_job_owner(job_id: str) -> tuple[str | None, dict | None]:
     if not customer:
         return None, None
     job = next(j for j in customer["jobs"] if j["job_id"] == job_id)
-    return customer["_id"].lstrip("+"), {**job, "customer_name": customer.get("name") or "Customer"}
+    return channels.address(customer["_id"]), {**job, "customer_name": customer.get("name") or "Customer"}
 
 
 def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_id: str = "") -> tuple[dict | None, str]:
@@ -205,7 +205,7 @@ def mark_paid(job_id: str) -> dict | None:
 def _bot_asked_since(record: dict) -> bool:
     """Did the bot ask the customer something in the chat after asking for this rating?"""
     asked_at = (record.get("rating_asked_at") or record.get("verified_at") or "").replace(" ", "T")
-    customer = storage.get("customers", f"+{record['customer_chat_id']}") or {}
+    customer = storage.get("customers", channels.from_address(record["customer_chat_id"])) or {}
     last = next((t for t in reversed(customer.get("turns", [])) if t["role"] == "assistant"), None)
     return bool(last and "?" in last["text"] and last.get("at", "") > asked_at)
 
@@ -250,8 +250,14 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
     return False, "", None
 
 
+def set_test(job_id: str, test: bool) -> bool:
+    """Mark a job as a test, or as real again. Nothing is deleted. False when there is no such finished job."""
+    return storage.change_if("work_records", job_id, {}, {"test": True} if test else {}, [] if test else ["test"])
+
+
 def get_profile_stats() -> dict:
-    records = load_records()
+    """For the public profile, so without test jobs."""
+    records = [r for r in load_records() if not r.get("test")]
     verified = [r for r in records if r.get("verified_at")]
     rated = [r for r in records if r.get("rating")]
     avg_rating = round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else None
