@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from . import language
 
 PAGES = Path(__file__).parent / "pages"
-HOME = "/profile"
+HOME = "/"
 _TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 FILES = {p.relative_to(PAGES).as_posix(): p for p in PAGES.rglob("*") if p.suffix in _TYPES}  # nothing else can be asked for
 
@@ -22,6 +22,7 @@ _DAYS = {
     language.HINDI: ["सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि", "रवि"],
 }
 WEEK = _DAYS[language.ENGLISH]
+_SHORT = {language.TAMIL: ["தி", "செ", "பு", "வி", "வெ", "ச", "ஞா"]}  # seven side by side on a phone
 
 # Translations of what stands in data/worker.json. Something new there is shown as it is written
 _WORDS = {
@@ -51,8 +52,8 @@ def word(text: str, lang: str) -> str:
     return _WORDS[lang].get(text, text)
 
 
-def day(name: str, lang: str) -> str:
-    return _DAYS.get(lang, WEEK)[WEEK.index(name)]
+def day(name: str, lang: str, short: bool = False) -> str:
+    return (short and _SHORT.get(lang) or _DAYS.get(lang, WEEK))[WEEK.index(name)]
 
 
 # {name}, {first} (name), {areas}, {hours} and {limit} come from data/worker.json
@@ -129,21 +130,27 @@ def city(worker: dict) -> str:
     return worker["area"].partition("(")[2].rstrip(") ")
 
 
-def texts(worker: dict, lang: str) -> dict:
-    """All texts of one language, with the worker's facts in them."""
+def fill(worker: dict, lang: str, table: dict) -> dict:
+    """Put the worker's facts into the texts of one language."""
     wh = worker["working_hours"]
     facts = {
         "name": worker["name"], "first": worker["name"].split()[0], "limit": worker.get("auto_approve_limit", 2000),
+        "visit": worker["rate_card"]["visit_charge"]["price"], "city": word(city(worker), lang),
         "areas": ", ".join(word(a, lang) for a in areas(worker)),
         "days": f"{day(wh['days'][0], lang)} - {day(wh['days'][-1], lang)}", "open": language.clock(wh["start"]), "close": language.clock(wh["end"]),
     }
     facts["hours"] = TEXTS[lang]["hours"].format(**facts)
     out = {}
-    for key, text in TEXTS[lang].items():
+    for key, text in table.items():
         for fact, value in facts.items():
             text = text.replace("{" + fact + "}", str(value))
-        out[key] = text
+        out[key] = text.replace("Rs. ", "Rs.\u00a0")  # never a line break before the number
     return {**out, "areas": facts["areas"], "trade": word(worker["trade"], lang)}
+
+
+def texts(worker: dict, lang: str) -> dict:
+    """The texts of the chat, header and footer."""
+    return fill(worker, lang, TEXTS[lang])
 
 
 def of_request(request: Request) -> str:
@@ -162,9 +169,13 @@ def file_url(name: str) -> str:
 def _header(worker: dict, t: dict, lang: str, here: str) -> str:
     links = "".join(f'<a href="{here}?lang={code}" data-lang="{code}" lang="{CODES[code]}"{" aria-current=true" * (code == lang)}>{NAMES[code]}</a>'
                     for code in language.ALL)
+    # On the home page the name itself is the headline, so there the sign carries the name of the business
+    who = (f"<strong>{escape(worker['business'])}</strong>" if here == HOME else
+           f"<strong>{escape(worker['name'])}</strong>\n    "
+           f"<span><span data-t=\"trade\">{escape(t['trade'])}</span>, {escape(worker['business'])}</span>")
+    button = f'<a class="go cta" href="/chat?lang={lang}">{escape(t["cta"])}</a>' if here == HOME else ""
     return f"""<header class="sign">
-  <a class="who" href="{HOME}?lang={lang}"><strong>{escape(worker["name"])}</strong>
-    <span><span data-t="trade">{escape(t["trade"])}</span>, {escape(worker["business"])}</span></a>
+  <a class="who" href="{HOME}?lang={lang}">{who}</a>{button}
   <nav class="langs" aria-label="{escape(t["languages"])}">{links}</nav>
 </header>"""
 
@@ -178,12 +189,12 @@ def _footer(worker: dict, t: dict) -> str:
 </footer>"""
 
 
-def render(name: str, worker: dict, lang: str, here: str, **html: str) -> str:
+def render(name: str, worker: dict, lang: str, here: str, more: dict | None = None, **html: str) -> str:
     """pages/<name>.html with {{text}} for a text and {{{html}}} for ready HTML."""
-    t = texts(worker, lang)
+    t = {**texts(worker, lang), **(more or {})}
     page = (PAGES / f"{name}.html").read_text(encoding="utf-8")
     ready = {**html, "header": _header(worker, t, lang, here), "footer": _footer(worker, t), "site.css": file_url("site.css"),
-             "page.css": file_url(f"{name}.css"), "font": "/static/fonts/anek-latin-text.woff2", "code": CODES[lang]}
+             "page.css": file_url(f"{name}.css"), "font": "/static/fonts/anek-latin-text.woff2", "code": CODES[lang], "lang": lang}
     if f"{name}.js" in FILES:
         ready["page.js"] = file_url(f"{name}.js")
     for key, value in ready.items():

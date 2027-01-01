@@ -30,7 +30,7 @@ PER_DAY = 100  # messages of one customer
 TURNS_AT_ONCE = 8
 _TZ = ZoneInfo(config.TIMEZONE)
 _HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; img-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; "
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -425,7 +425,7 @@ def add_to(app, agent) -> None:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        if not request.url.path.startswith(("/chat", "/static")):
+        if request.url.path != "/" and not request.url.path.startswith(("/chat", "/static")):
             return await call_next(request)
         size = request.headers.get("content-length", "")
         if request.method == "POST" and (not size.isdecimal() or int(size) > MAX_BODY):

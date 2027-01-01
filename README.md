@@ -7,7 +7,7 @@ Saatchi is an end-to-end AI administrator for independent contract workers (elec
 - **Rate-Card Quoting & Grounded Catalog:** Calculates accurate labour estimates from `data/worker.json` and escalates complex/on-site jobs to the worker.
 - **Smart Scheduling & Customer Memory:** Remembers repeat customers (name, address, job history), checks holidays/free slots, books jobs (`JOB-XXXX`), and sends instant worker alerts.
 - **Verified Work Record & PDF/UPI Invoicing:** Workers log completion (`/done`), customers verify (`CONFIRM`), and Saatchi generates a **ReportLab PDF invoice** with an embedded **UPI payment QR code**.
-- **Ratings & Public Worker QR Profile:** Collects post-payment 1–5 star ratings and displays verified job stats on a live web profile (`/profile`) with a scannable QR code.
+- **Ratings & Public Worker QR Profile:** Collects post-payment 1–5 star ratings and displays verified job stats on the website's home page, with a scannable QR code.
 
 ## Architecture Flow
 `Telegram / WhatsApp -> Context Assembler (Customer Memory + Rate Card + History) -> Gemini Function-Calling Agent -> Tools (Quotes, Slots, Booking, Alerts) -> Post-Job Pipeline (Work Verification -> PDF + UPI QR -> Ratings -> Public Profile)`
@@ -50,7 +50,7 @@ If the AI model gives no answer, for example because the Gemini limit is reached
 ## Worker-only commands
 `/done JOB-XXXX 700 notes`, `/notdone JOB-XXXX`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.
 
-`/testjob JOB-XXXX` marks a finished job as a test, and `/testjob JOB-XXXX undo` makes it real again. Nothing is deleted; `/profile` does not count test jobs or their ratings.
+`/testjob JOB-XXXX` marks a finished job as a test, and `/testjob JOB-XXXX undo` makes it real again. Nothing is deleted; the home page does not count test jobs or their ratings.
 
 ## Channels
 A customer's ID says where they write from: Telegram, the website or WhatsApp (`app/channels.py`). Reminders, the worker's answers and payment messages go back on that channel. A booking first reserves its time on the day's document in one atomic step, so two servers or two channels cannot book the same time.
@@ -58,6 +58,7 @@ A customer's ID says where they write from: Telegram, the website or WhatsApp (`
 ## Website chat
 `/chat` is for customers without Telegram: prices, free times and booking, in four languages (`app/web.py`, `app/web_chat.py`, page files in `app/pages/`). It uses the same calendar, questions and rules as Telegram.
 
+- **Home page:** `/` (`app/home.py`) shows the rate card, the rules, the areas and the verified jobs. Old links to `/profile` lead there. `/health` answers with a short status for monitoring.
 - **Design:** "the switchboard". Texts in four languages, header and footer are in `app/site.py`, the look in `app/pages/site.css`. The Anek fonts (`app/pages/fonts/`, SIL Open Font License) are cut to the letters the pages need, and a page loads only those of its language.
 - **Who is writing:** a long random ID in a secure cookie that page scripts cannot read. The database keeps only its hash. A phone number never opens a chat.
 - **Name and mobile number** are asked before a booking, shown back to confirm, and marked "not verified" in the worker's alert (`app/contact_check.py`). They are not part of the chat history the AI reads.

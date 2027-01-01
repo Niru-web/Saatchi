@@ -28,6 +28,7 @@ a{color:inherit}
 .who{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;padding:10px var(--side) 6px;text-decoration:none}
 .who strong{font:800 34px/1.05 Sign,Anek,sans-serif}
 .who>span{font-size:16px}
+.cta{display:none}
 .langs{display:flex;background:var(--deep);padding:0 calc(var(--side) - 12px)}
 /* System letters here, so a page does not load the fonts of a script it does not use */
 .langs a{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;padding:0 8px;font:500 15px/1.2 system-ui,sans-serif;text-decoration:none;white-space:nowrap}
@@ -37,8 +38,10 @@ a{color:inherit}
 @media(min-width:700px){
   .sign{display:flex;justify-content:space-between;align-items:stretch}
   .who{padding-block:14px}.who strong{font-size:38px}
+  .home .sign{position:sticky;top:0;z-index:3}
   .langs{flex:none;padding:0}.langs a{padding:0 16px}
   .foot{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(min-width:1100px){.foot{grid-template-columns:1.1fr 1.2fr 1.5fr 1.2fr}}
 @media(prefers-reduced-motion:no-preference){.rocker,.rocker::after,.wire i,.wire li::before{transition:background-color .15s,transform .15s}}
+@media(min-width:1000px){.cta{display:inline-flex;align-self:center;margin:0 20px 0 auto;background:#fff;color:var(--blue)}.cta:hover{background:var(--wall)}}
