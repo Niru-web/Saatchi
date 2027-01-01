@@ -97,10 +97,16 @@ def _change(event: dict, changes: dict, notice: str) -> bool:
         {**changes, "customer_notice": f"{pending}\n\n{notice}" if pending else notice}, remove=reminders.FLAGS)
 
 
-def reject(worker: dict, event: dict, now: datetime | None = None) -> bool:
+def _agreed_text(kind: str, worker: dict, event: dict, old_start: str = "") -> str:
+    """The customer asked for this change, and the worker said yes."""
+    return bookings.text(kind, language.of_customer(storage.get("customers", event["phone"])), worker["name"], event, old_start)
+
+
+def reject(worker: dict, event: dict, now: datetime | None = None, asked: bool = False) -> bool:
+    """asked: the customer wanted to cancel."""
     now = now or datetime.now(_TZ)
-    changes = {"status": "cancelled", "cancelled_by": "worker", "cancelled_at": now.isoformat(timespec="seconds")}
-    return _change(event, changes, _customer_text(REJECTED, worker, event))
+    changes = {"status": "cancelled", "cancelled_at": now.isoformat(timespec="seconds"), **({} if asked else {"cancelled_by": "worker"})}
+    return _change(event, changes, _agreed_text(bookings.CANCELLED, worker, event) if asked else _customer_text(REJECTED, worker, event))
 
 
 def _length(event: dict) -> timedelta:
@@ -119,8 +125,9 @@ def next_free(worker: dict, event: dict) -> tuple[str, str] | None:
     return None
 
 
-def move(worker: dict, event: dict, date_str: str, start_hm: str, now: datetime | None = None) -> dict | None:
-    """The booking as it is now, or None when the time is taken or the booking changed since it was read."""
+def move(worker: dict, event: dict, date_str: str, start_hm: str, now: datetime | None = None, asked: bool = False) -> dict | None:
+    """The booking as it is now, or None when the time is taken or the booking changed since it was read.
+    asked: the customer wanted this time."""
     now = now or datetime.now(_TZ)
     with calendar_tool.lock:  # as in bookings.move()
         length = _length(event)
@@ -128,11 +135,12 @@ def move(worker: dict, event: dict, date_str: str, start_hm: str, now: datetime 
             return None
         start = datetime.strptime(f"{date_str} {start_hm}", "%Y-%m-%d %H:%M").replace(tzinfo=_TZ)
         changes = {"date": date_str, "start": start.isoformat(), "end": (start + length).isoformat(),
-                   "moved_at": now.isoformat(timespec="seconds"), "moved_by": "worker"}
+                   "moved_at": now.isoformat(timespec="seconds"), **({} if asked else {"moved_by": "worker"})}
         moved = {**event, **changes}
         changed = False
         try:
-            changed = _change(event, changes, _customer_text(MOVED, worker, moved, event["start"]))
+            changed = _change(event, changes, _agreed_text(bookings.MOVED, worker, moved, event["start"]) if asked
+                              else _customer_text(MOVED, worker, moved, event["start"]))
         finally:
             calendar_tool.give_back(event["id"], event["start"] if changed else changes["start"])
         return moved if changed else None

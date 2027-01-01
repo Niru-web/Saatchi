@@ -18,6 +18,7 @@ NOTICE = timedelta(hours=2)
 BOOKED, CANCELLED, MOVED = "booked", "cancelled", "moved"
 ALREADY_CANCELLED, TOO_LATE, NOT_FOUND = "already_cancelled", "too_late", "not_found"
 SLOT_NOT_FREE, SAME_TIME = "slot_not_free", "same_time"
+WAITING, REFUSED = "waiting", "refused"  # the worker was asked, see asked_text()
 
 _TEXTS = {
     language.TANGLISH: {
@@ -34,7 +35,7 @@ _TEXTS = {
                "Job ID: {job_id}",
         ALREADY_CANCELLED: "{job_id} munnadiye cancel aagiduchu.",
         TOO_LATE: "Booking-ku 2 hours-kum kammiya irukku, so ennaala maatha mudiyaadhu. {job_id} ({when}) innum "
-                  "booked-aa dhaan irukku. {worker}-kitta solren, avar mudivu pannuvaar.",
+                  "booked-aa dhaan irukku. {worker}-kitta solren, avar mudivu pannuvaar. Badhil indha chat-la varum.",
         "status": "Ippo booking-la endha maatramum pannala. Unga bookings:\n{jobs}\n\n"
                   "Edha cancel pannanum illa maathanum nu sollunga.",
         "none": "Ippo booking-la endha maatramum pannala. Ungalukku varapora booking edhuvum illa.",
@@ -52,7 +53,7 @@ _TEXTS = {
         MOVED: "✅ Your booking is moved.\n\nWork: {service}\nOld time: {old_when}\nNew time: {when}\nJob ID: {job_id}",
         ALREADY_CANCELLED: "{job_id} was already cancelled.",
         TOO_LATE: "Your booking is less than 2 hours away, so I cannot change it myself. {job_id} ({when}) is still "
-                  "booked. I am passing your request to {worker}, who will decide.",
+                  "booked. I am passing your request to {worker}, who will decide. The answer will come in this chat.",
         "status": "I have not changed any booking just now. Your bookings:\n{jobs}\n\n"
                   "Tell me which one to cancel or move.",
         "none": "I have not changed any booking just now. You have no upcoming bookings.",
@@ -71,7 +72,7 @@ _TEXTS = {
                "Job ID: {job_id}",
         ALREADY_CANCELLED: "{job_id} ஏற்கனவே ரத்து செய்யப்பட்டுவிட்டது.",
         TOO_LATE: "புக்கிங்கிற்கு 2 மணி நேரத்திற்கும் குறைவாக உள்ளதால் என்னால் மாற்ற முடியாது. {job_id} ({when}) இன்னும் "
-                  "புக்கிங்கில்தான் உள்ளது. {worker} அவர்களிடம் சொல்கிறேன், அவர் முடிவு செய்வார்.",
+                  "புக்கிங்கில்தான் உள்ளது. {worker} அவர்களிடம் சொல்கிறேன், அவர் முடிவு செய்வார். பதில் இந்த சாட்டில் வரும்.",
         "status": "இப்போது எந்த புக்கிங்கையும் மாற்றவில்லை. உங்கள் புக்கிங்குகள்:\n{jobs}\n\n"
                   "எதை ரத்து செய்ய அல்லது மாற்ற வேண்டும் என்று சொல்லுங்கள்.",
         "none": "இப்போது எந்த புக்கிங்கையும் மாற்றவில்லை. உங்களுக்கு வரவிருக்கும் புக்கிங் எதுவும் இல்லை.",
@@ -90,10 +91,35 @@ _TEXTS = {
                "Job ID: {job_id}",
         ALREADY_CANCELLED: "{job_id} पहले ही रद्द हो चुकी है।",
         TOO_LATE: "आपकी बुकिंग में 2 घंटे से कम समय बचा है, इसलिए मैं इसे नहीं बदल सकता। {job_id} ({when}) अभी भी "
-                  "बुक है। मैं आपकी बात {worker} तक पहुँचा रहा हूँ, फ़ैसला वही करेंगे।",
+                  "बुक है। मैं आपकी बात {worker} तक पहुँचा रहा हूँ, फ़ैसला वही करेंगे। जवाब इसी चैट में आएगा।",
         "status": "मैंने अभी कोई बुकिंग नहीं बदली है। आपकी बुकिंग:\n{jobs}\n\n"
                   "किसे रद्द करना या बदलना है, बताइए।",
         "none": "मैंने अभी कोई बुकिंग नहीं बदली है। आपकी कोई आने वाली बुकिंग नहीं है।",
+    },
+}
+
+
+# A change less than 2 hours before the booking: the worker answers with one tap, see approvals.py
+_ASKED = {
+    language.TANGLISH: {
+        WAITING: "{job} pathi {worker}-kitta munnadiye ketturukken, innum badhil varala. Badhil indha chat-la varum. Adhu varaikkum booking appadiye irukku.",
+        REFUSED: "❌ Sorry, {worker}-aala idha maatha mudiyala. Unga booking appadiye irukku:\n\n{job}",
+        SLOT_NOT_FREE: "{worker} OK sollitaaru, aana {wish} ippo free-a illa. Unga booking appadiye irukku:\n\n{job}\n\nVera endha naal illa neram venum?",
+    },
+    language.ENGLISH: {
+        WAITING: "I have already asked {worker} about {job}, and there is no answer yet. It will come in this chat. Until then it is still booked.",
+        REFUSED: "❌ Sorry, {worker} cannot change this. Your booking stays as it is:\n\n{job}",
+        SLOT_NOT_FREE: "{worker} said OK, but {wish} is not free any more. Your booking stays as it is:\n\n{job}\n\nWhich other day or time suits you?",
+    },
+    language.TAMIL: {
+        WAITING: "{job} பற்றி {worker} அவர்களிடம் ஏற்கனவே கேட்டுவிட்டேன், இன்னும் பதில் வரவில்லை. பதில் இந்த சாட்டில் வரும். அதுவரை புக்கிங் அப்படியே இருக்கும்.",
+        REFUSED: "❌ மன்னிக்கவும், {worker} இதை மாற்ற முடியாது. உங்கள் புக்கிங் அப்படியே உள்ளது:\n\n{job}",
+        SLOT_NOT_FREE: "{worker} சரி சொல்லிவிட்டார், ஆனால் {wish} இப்போது காலியாக இல்லை. உங்கள் புக்கிங் அப்படியே உள்ளது:\n\n{job}\n\nவேறு எந்த நாள் அல்லது நேரம் வேண்டும்?",
+    },
+    language.HINDI: {
+        WAITING: "{job} के बारे में मैंने {worker} से पहले ही पूछ लिया है, अभी जवाब नहीं आया है। जवाब इसी चैट में आएगा। तब तक बुकिंग वैसी ही रहेगी।",
+        REFUSED: "❌ माफ़ कीजिए, {worker} इसे नहीं बदल सकते। आपकी बुकिंग वैसी ही है:\n\n{job}",
+        SLOT_NOT_FREE: "{worker} ने OK कहा है, लेकिन {wish} अब खाली नहीं है। आपकी बुकिंग वैसी ही है:\n\n{job}\n\nकौन सा दूसरा दिन या समय ठीक रहेगा?",
     },
 }
 
@@ -162,6 +188,11 @@ def text(kind: str, lang: str, worker_name: str, event: dict, old_start: str = "
     work, price = _ticket(event, lang) if kind == BOOKED else (_without_note(event["service"]), "")
     return _TEXTS[lang][kind].format(worker=worker_name, price=price, job_id=event["id"], service=work, address=event["address"],
                                      when=when(event["start"], lang), old_when=when(old_start, lang) if old_start else "")
+
+
+def asked_text(kind: str, lang: str, worker_name: str, event: dict, wish: str = "") -> str:
+    """WAITING, REFUSED or SLOT_NOT_FREE, for a change that the worker was asked about. wish: the new start, if there is one."""
+    return _ASKED[lang][kind].format(worker=worker_name, job=line(event, lang), wish=when(wish, lang) if wish else "")
 
 
 def upcoming(phone: str, now: datetime | None = None) -> list[dict]:
@@ -233,12 +264,15 @@ def move(worker: dict, phone: str, date_str: str, start_hm: str, job_id: str = "
     with calendar_tool.lock:  # nobody can book the new time between the check and the change
         for _ in range(3):
             problem, event = _find(phone, job_id, now)
-            if problem:
+            if problem and problem != TOO_LATE:
                 return {"result": problem, "event": event}
             old = datetime.fromisoformat(event["start"])
             length = datetime.fromisoformat(event["end"]) - old
             if (old.strftime("%Y-%m-%d"), old.strftime("%H:%M")) == (date_str, start_hm):
                 return {"result": SAME_TIME, "event": event}
+            if problem:  # the worker is asked only about a time that is free
+                free = calendar_tool.free_slots(worker, date_str, length.total_seconds() / 3600, event["id"])
+                return {"result": TOO_LATE if start_hm in free.get("slots", []) else SLOT_NOT_FREE, "event": event, "free": free}
             taken, free = calendar_tool.take(worker, date_str, start_hm, length.total_seconds() / 3600, event["id"], moving=True)
             if not taken:
                 return {"result": SLOT_NOT_FREE, "event": event, "free": free}

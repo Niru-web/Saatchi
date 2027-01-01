@@ -7,7 +7,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import channels, config, language, storage, worker_reply, workers
+from . import bookings, channels, config, language, storage, worker_jobs, worker_reply, workers
 from .channels import cannot_deliver as _cannot_deliver
 from .memory import CustomerMemory, customer_lock
 
@@ -15,7 +15,8 @@ _TZ = ZoneInfo(config.TIMEZONE)
 
 YES, NO = "yes", "no"
 STATUS = {YES: "approved", NO: "declined"}
-TITLES = {"job": "🙋 UNGA OK VENUM", "emergency": "🚨 EMERGENCY", "other": "📩 CUSTOMER MESSAGE"}
+TITLES = {"job": "🙋 UNGA OK VENUM", "emergency": "🚨 EMERGENCY", "other": "📩 CUSTOMER MESSAGE",
+          "change": "🔁 BOOKING MAATHA KEKKURAANGA"}
 
 
 def worker_text(ticket: dict) -> str:
@@ -30,7 +31,10 @@ def worker_text(ticket: dict) -> str:
         lines.append("")
         lines += [f"• {q['item']} x{q['qty']}: ₹{q['amount']}" for q in quote["lines"]]
         lines.append(f"Labour quote: ₹{quote['labour_total']}")
-    if ticket["kind"] != "other":
+    if ticket["kind"] == "change":
+        lines += ["", "YES tap pannina naan booking-a " + ("maathi" if ticket["change"]["new_start"] else "cancel panni")
+                  + ", customer-kitta solliduven. NO-na booking appadiye irukkum."]
+    elif ticket["kind"] != "other":
         lines += ["", "Indha velai eduthukalaama?"]
     return "\n".join(lines)[:3500]  # Telegram allows 4096 characters
 
@@ -109,6 +113,8 @@ _EMERGENCY = {
 
 
 def customer_text(ticket: dict, answer: str, worker_name: str, lang: str = language.TANGLISH) -> str:
+    if ticket["kind"] == "change":  # only for NO, see _change_booking()
+        return bookings.asked_text(bookings.REFUSED, lang, worker_name, storage.get("calendar", ticket["change"]["job_id"]))
     texts = _CUSTOMER_TEXT[lang]
     kind = "emergency" if ticket["kind"] == "emergency" else "job"
     if kind == "emergency" and workers.current()["trade"] != "Electrician":
@@ -180,10 +186,78 @@ def _save_on_customer(ticket: dict, message: str = "") -> None:
             return
         for t in record["open_tickets"]:
             if t.get("id") == ticket["id"]:
-                t.update(status=ticket["status"], answered_at=ticket["answered_at"])
+                t.update(status=ticket["status"], answered_at=ticket.get("answered_at"))
         if message:
             CustomerMemory.add_turn(record, "assistant", message)
         storage.update("customers", record)
+
+
+CHANGED, GONE = "changed", "gone"
+
+
+def _still_there(ticket: dict) -> dict | None:
+    """The booking that the customer wanted to change, if it is as it was then. Its time may have begun before the worker answered."""
+    change = ticket["change"]
+    event = storage.get("calendar", change["job_id"])
+    same = event and event["status"] == "booked" and event["start"] == change["start"] and not storage.get("work_records", event["id"])
+    return event if same else None
+
+
+def _change_booking(ticket: dict) -> str:
+    """The worker said YES: CHANGED, SLOT_NOT_FREE or GONE. The customer hears about the change with send_customer_notices()."""
+    event, new = _still_there(ticket), ticket["change"]["new_start"]
+    if not event:
+        return GONE
+    worker = workers.current()
+    if worker_jobs.move(worker, event, new[:10], new[11:16], asked=True) if new else worker_jobs.reject(worker, event, asked=True):
+        return CHANGED
+    return bookings.SLOT_NOT_FREE if new and _still_there(ticket) else GONE
+
+
+def _decide_change(call, ticket: dict, answer: str, worker_name: str) -> tuple[str, str]:
+    """Like _decide(), for a request to move or cancel a booking. The ticket is claimed."""
+    result = ""
+    try:
+        if answer == YES:
+            result = _change_booking(ticket)
+        elif not _still_there(ticket):
+            result = GONE
+        if result != CHANGED:
+            message = ""
+            if result != GONE:
+                lang, event = language.of_customer(storage.get("customers", ticket["customer_phone"])), _still_there(ticket)
+                message = (bookings.asked_text(result, lang, worker_name, event, ticket["change"]["new_start"]) if result
+                           else customer_text(ticket, answer, worker_name, lang))
+            delivered = True
+            try:
+                if message:
+                    channels.deliver(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text), ticket["customer_phone"], message)
+            except Exception as e:
+                if not _cannot_deliver(e):
+                    raise
+                delivered = False
+    except Exception as e:
+        print("Worker answer failed:", ticket["id"], type(e).__name__)
+        storage.release("worker_inbox", ticket["id"], "answered")
+        return "Oru chinna problem. Konjam neram kazhichu thirumba tap pannunga.", ""
+    if result == CHANGED:
+        message, note = "", "Booking " + ("maathitten" if ticket["change"]["new_start"] else "cancel pannitten") + ", customer-ku solren."
+    elif result == GONE:
+        note = "Indha booking idhukkulla maariduchu, so naan edhuvum maathala."
+    else:
+        note = "Andha neram ippo free illa, so edhuvum maathala. " if result else "Booking appadiye irukku. "
+        note += "Customer-ku sollitten." if delivered else "Aana customer-ku message poga mudiyala."
+    # "closed": the AI must not read a YES or NO where nothing came of it
+    ticket.update(answered=True, status="closed" if result in (GONE, bookings.SLOT_NOT_FREE) else STATUS[answer])
+    if ticket["status"] != "closed":
+        ticket["answered_at"] = datetime.now(_TZ).isoformat(timespec="seconds")
+    try:
+        storage.update("worker_inbox", ticket)
+        _save_on_customer(ticket, message if result == CHANGED or delivered else "")
+    except Exception as e:  # the booking is changed or the customer knows the answer, so never do it twice
+        print("Saving the answer failed:", type(e).__name__)
+    label = "✅ YES" if answer == YES else "❌ NO"
+    return f"{label}. {note}", f"{worker_text(ticket)}\n\n{label} nu sonneenga. {note}"
 
 
 def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, str]:
@@ -191,8 +265,12 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
     ticket = storage.get("worker_inbox", ticket_id)
     if not ticket or answer not in STATUS:
         return "Indha request kedaikala.", ""
+    if ticket.get("replaced"):
+        return "Customer idhukku apram vera maadhiri kettaanga. Pudhu message-la answer pannunga.", ""
     if not storage.claim("worker_inbox", ticket_id, "answered"):
         return "Idhukku already answer pannitteenga.", ""
+    if ticket["kind"] == "change":
+        return _decide_change(call, ticket, answer, worker_name)
     try:
         # "answered" is repeated here because this ticket was read before the claim
         ticket.update(answered=True, status=STATUS[answer],
