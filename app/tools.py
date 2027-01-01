@@ -161,6 +161,7 @@ class ToolRunner:
         self.buttons = ""  # of a question asked in this turn, see address_check.py and same_service.py
         self.price_seen = None  # a total the customer saw on the website before sending the booking
         self.needs_contact = False  # the website must show the form for name and number
+        self.waiting = ""  # said only when there is no better answer: the worker was already asked for the same change
         self.replies = []  # exact answers for the customer, used instead of the model's own words
 
     def run(self, name: str, args: dict) -> dict:
@@ -168,7 +169,7 @@ class ToolRunner:
         if fn is None:
             return {"error": f"Unknown tool {name}"}
         try:
-            return fn(**(args or {}))
+            return fn(**{k: v for k, v in (args or {}).items() if k != "change"})  # "change" is not for the model
         except TypeError as e:
             return {"error": f"Bad arguments for {name}: {e}"}
 
@@ -232,6 +233,8 @@ class ToolRunner:
             self._check_and_book(booking, address)
             return "\n\n".join(self.replies) or texts["taken"]
         result = self._reschedule_booking(booking["date"], booking["start_time"], answer)
+        if result.get("result") == bookings.WAITING:
+            return self.waiting
         if not self.replies and "upcoming_bookings" in result:  # cancelled or started in the meantime
             return bookings.status_text(self.phone, self.lang)
         return "\n\n".join(self.replies) or texts["taken"]
@@ -246,8 +249,10 @@ class ToolRunner:
             return reply
         if action == ticket.YES:
             self._cancel_booking(job_id)
-            return "\n\n".join(self.replies) or bookings.status_text(self.phone, self.lang)
+            return self.waiting or "\n\n".join(self.replies) or bookings.status_text(self.phone, self.lang)
         result = self._reschedule_booking(date, start_time, job_id)
+        if result.get("result") == bookings.WAITING:
+            return self.waiting
         if event and result.get("result") != bookings.TOO_LATE:
             self.buttons = ticket.buttons(job_id, self.lang)
         if not self.replies and not event:
@@ -394,7 +399,7 @@ class ToolRunner:
             try:
                 res = bookings.cancel(self.phone, event["id"], self.record.get("name") or "")
                 result, event = res["result"], res["event"] or event
-                self._after_change(result, event, "Cancel")
+                self._after_change(result, event)
             except Exception as e:
                 print("Cancelling failed:", event["id"], type(e).__name__)
                 if result == bookings.TOO_LATE:
@@ -413,7 +418,7 @@ class ToolRunner:
         if self._handled_before(job_id):
             return {"changed": False, "reason": "already handled, the customer will be told"}
         return self._booking_changed(
-            bookings.cancel(self.phone, job_id, self.record.get("name") or "", reason), "Cancel")
+            bookings.cancel(self.phone, job_id, self.record.get("name") or "", reason))
 
     def _reschedule_booking(self, date, start_time, job_id="", reason=""):
         if self._handled_before(job_id):
@@ -421,15 +426,15 @@ class ToolRunner:
         start_time = language.clock24(start_time)
         return self._booking_changed(
             bookings.move(self.worker, self.phone, date, start_time, job_id, self.record.get("name") or "", reason),
-            f"Move to {date} {language.clock(start_time)}")
+            f"{date}T{start_time}:00")
 
     def _no_such_booking(self) -> dict:
         return {"reason": "this customer has no such upcoming booking. Ask which one they mean",
                 "upcoming_bookings": [{"job_id": e["id"], "service": e["service"], "time": bookings.when(e["start"])}
                                       for e in bookings.upcoming(self.phone)]}
 
-    def _booking_changed(self, res: dict, wish: str) -> dict:
-        """Write the customer's answer from what really happened in the calendar."""
+    def _booking_changed(self, res: dict, new_start: str = "") -> dict:
+        """Write the customer's answer from what really happened in the calendar. new_start: '' for a cancellation."""
         result, event = res["result"], res["event"]
         if result == bookings.NOT_FOUND:
             return {"changed": False, **self._no_such_booking()}
@@ -438,23 +443,36 @@ class ToolRunner:
                     "free_slots": self._am_pm(res["free"])}
         if result == bookings.SAME_TIME:
             return {"changed": False, "reason": "the booking is already at this time. Ask for the new time"}
-        self._after_change(result, event, wish)
+        if not self._after_change(result, event, new_start):
+            # Not in replies: the model often repeats the old request when the customer writes about something else
+            self.waiting = bookings.asked_text(bookings.WAITING, self.lang, self.worker["name"], event)
+            return {"changed": False, "result": bookings.WAITING,
+                    "reason": "the worker was already asked for exactly this and has not answered yet, so nothing new was sent. "
+                              "Now answer what the customer wrote in the new message"}
         self.replies.append(bookings.text(result, self.lang, self.worker["name"], event, res.get("old_start", "")))
         return {"changed": result in (bookings.CANCELLED, bookings.MOVED), "result": result}
 
-    def _after_change(self, result: str, event: dict, wish: str) -> None:
-        """Ask the worker when it was too late, and keep the customer's memory the same as the calendar."""
+    def _after_change(self, result: str, event: dict, new_start: str = "") -> bool:
+        """Ask the worker when it was too late, and keep the customer's memory the same as the calendar.
+        False when the worker was already asked for the same and has not answered."""
         self.handled.add(event["id"])
         if result == bookings.TOO_LATE:
-            summary = f"{wish}: {event['id']}, {event['service']}, {bookings.when(event['start'])}"
-            if not any(t["summary"] == summary for t in self.record["open_tickets"]):
-                self._escalate_to_worker("Customer asked less than 2 hours before the slot. It is still booked.",
-                                         summary, kind="other")
+            change = {"job_id": event["id"], "start": event["start"], "new_start": new_start}
+            waiting = [t for t in self.record["open_tickets"] if t["status"] == "open" and (t.get("change") or {}).get("job_id") == event["id"]]
+            if any(t["change"] == change for t in waiting):
+                return False
+            for old in waiting:  # they want something else now, so a YES to the old request must do nothing
+                old["status"] = "replaced"
+                storage.change_if("worker_inbox", old["id"], {}, {"replaced": True})
+            wish = f"Move to {bookings.when(new_start)}" if new_start else "Cancel"
+            self._escalate_to_worker("Customer asked less than 2 hours before the slot. It is still booked.",
+                                     f"{wish}: {event['id']}, {event['service']}, {bookings.when(event['start'])}", kind="change", change=change)
         self.changed = True
         self.record.pop("service_check", None)
         for job in self.record["jobs"]:
             if job["job_id"] == event["id"]:
                 bookings.update_job(job, event)
+        return True
 
     def _get_quote(self, items):
         card = self.worker["rate_card"]
@@ -487,9 +505,12 @@ class ToolRunner:
             self.record["notes"].append({"text": note, "at": _now()})
         return {"saved": True}
 
-    def _escalate_to_worker(self, reason, summary, kind="job", items=None):
-        ticket = {"id": uuid.uuid4().hex, "kind": kind if kind in ("job", "emergency", "other") else "job",
+    def _escalate_to_worker(self, reason, summary, kind="job", items=None, change=None):
+        """change: only from _after_change(), what YES does: {job_id, start, new_start}"""
+        ticket = {"id": uuid.uuid4().hex, "kind": "change" if change else kind if kind in ("job", "emergency", "other") else "job",
                   "reason": reason, "summary": summary, "status": "open", "at": _now()}
+        if change:
+            ticket["change"] = change
         if items:
             quote = self._get_quote(items)
             if quote["needs_worker_approval"] and ticket["kind"] == "other":

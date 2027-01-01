@@ -132,7 +132,7 @@ def inquiries_text(now: datetime, worker_chat_id: str = "") -> str:
         parts.append(f"💬 Pudhu inquiries, innum book pannala ({len(lines)}):\n" + "\n".join(lines[-MAX_LINES:]) + more)
     # As long as the customer's answer counts, see README
     recent = (now - timedelta(days=14)).isoformat()
-    open_ = [t for t in storage.all_docs("worker_inbox") if t.get("kind") in ("job", "emergency") and not t.get("answered") and t.get("at", "") > recent]
+    open_ = [t for t in storage.all_docs("worker_inbox") if t.get("kind") in ("job", "emergency", "change") and not t.get("answered") and not t.get("replaced") and t.get("at", "") > recent]
     if open_:
         parts.append(f"🙋 Unga YES / NO-ku wait panraanga ({len(open_)}):\n" + "\n".join(
             f"• {(t.get('customer_name') or 'Pudhu customer')[:30]}: {t['summary'][:80]}" for t in open_[-MAX_LINES:]))

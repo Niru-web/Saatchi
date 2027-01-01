@@ -64,6 +64,14 @@ def _customer_lines(doc: dict) -> str:
     return "\n".join(lines + [f"Avanga message: {message[:300]}{'...' if len(message) > 300 else ''}"])
 
 
+_OWN_WORDS = ("Avanga message:", "Unga adutha text illa voice note", "Badhil anuppa Reply tap pannunga", "CUSTOMER MESSAGE", "BOOKING MAATHA KEKKURAANGA")
+
+
+def _is_copy(text: str) -> bool:
+    """The bot's own message to the worker, copied or forwarded as the answer. The customer must not get it."""
+    return any(words in text for words in _OWN_WORDS)
+
+
 def is_tap(query: dict) -> bool:
     return (query.get("data") or "").partition(":")[0] in (REPLY, SEND, CANCEL)
 
@@ -114,6 +122,10 @@ def handle_message(call, chat_id, text: str, sent_at: datetime | None = None) ->
     expired = (sent_at or _now()) - datetime.fromisoformat(waiting["since"]) > WAIT_TIME
     if not expired and len(text) > MAX_LENGTH:
         call("sendMessage", chat_id=chat_id, text=f"Badhil romba neelam ({len(text)} letters). {MAX_LENGTH} letters-kulla thirumba anuppunga.")
+        return True
+    if not expired and _is_copy(text):
+        call("sendMessage", chat_id=chat_id, text="Idhu naan ungalukku anuppina message-oda copy, so customer-ku anuppala. "
+                                                  f"{_who(doc)}-ku enna sollanumo, adha mattum ezhudhi anuppunga.")
         return True
     answer = {"id": uuid.uuid4().hex, "customer_phone": doc["customer_phone"], "customer_name": doc.get("customer_name"),
               "customer_contact": doc.get("customer_contact"), "summary": doc["summary"], "text": text, "at": _now().isoformat()}

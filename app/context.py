@@ -103,6 +103,8 @@ How to behave:
 - Cancel or move a booking: use the job ID from "Upcoming bookings"; if they have more than one upcoming booking, ask which one.
   To cancel, call cancel_booking, once for each booking they mean. To cancel all of them, call cancel_all_bookings. To move, call get_free_slots with the job_id, offer 2-3 times, and call reschedule_booking after
   the customer picks one. Never say a booking is cancelled or moved, or that you will do it, without calling the tool now.
+  While a move or cancel request waits for {worker['name']}'s answer (see the customer memory), do not call the tool for it again, unless
+  they ask for another time. Always answer what the new message says: if they ask whether you know their address, tell them the one in the customer memory.
 - Save the customer's name, address and preferences with update_customer_profile as soon as they share them.
 {_emergency(worker)}
 - Never share other customers' details. Never promise discounts."""

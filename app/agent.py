@@ -173,7 +173,7 @@ class SaatchiAgent:
         if by_model:
             reply = language.am_pm(bookings.checked_reply(reply, phone, lang))
         elif not reply:
-            reply = self._not_finished(record, message, sender, runner, pass_on)
+            reply = runner.waiting or self._not_finished(record, message, sender, runner, pass_on)
 
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)

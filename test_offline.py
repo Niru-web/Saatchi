@@ -506,7 +506,7 @@ def test_agent_never_claims_a_change_that_did_not_happen():
         assert "still booked" in turn("Please cancel my fan booking", [("cancel_booking", {"job_id": "JOB-SOON"})])
     assert storage.get("calendar", "JOB-SOON")["status"] == "booked"
     tickets = [t for t in storage.all_docs("worker_inbox") if "JOB-SOON" in t["summary"]]
-    assert len(tickets) == 1 and tickets[0]["kind"] == "other"
+    assert len(tickets) == 1 and tickets[0]["kind"] == "change"
 
 
 def _check_leave(worker):
@@ -2939,6 +2939,139 @@ class _Bot:
         return [p["text"] for method, _, p in self.calls if method == "answerCallbackQuery"][-1]
 
 
+def test_late_change_is_decided_by_the_worker():
+    """The live bug of 1 January: a move less than 2 hours before was only passed on, every later message got the same
+    answer again, and the worker's alert was sent to the customer as the reply."""
+    def model(*steps):
+        """Each step: the model's text, or (tool, arguments)."""
+        limits.model = limits.ModelBudget(sleep=lambda s: None)  # _Site puts the old one back
+        answers = []
+        for step in steps:
+            functions = [] if isinstance(step, str) else [mock.Mock(args=step[1])]
+            for function in functions:
+                function.name = step[0]
+            content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+            answers.append(mock.Mock(function_calls=functions, candidates=[mock.Mock(content=content)], text=step if isinstance(step, str) else ""))
+        return answers
+
+    with _Site() as site:
+        a = site.browser()
+        a.book(site.day, "10:00", service="fan_repair", quantity=1, total=300)
+        a.contact(name="Bhavesh")
+        job = storage.all_docs("calendar")[0]
+        soon = datetime.now(calendar_tool._TZ) + timedelta(minutes=70)
+        late = {**job, "start": soon.isoformat(), "end": (soon + timedelta(hours=1)).isoformat(), "date": soon.date().isoformat()}
+        bot = _Bot()
+
+        def now():
+            return storage.get("calendar", job["id"])
+
+        def reset():
+            storage.add("calendar", late)
+
+        def ask(time="09:00", message="Move it"):
+            """Returns (reply, the worker's new requests with their buttons)."""
+            sent = []
+            site.model.side_effect = model(("reschedule_booking", {"job_id": job["id"], "date": site.day, "start_time": time}), "Which other time?")
+            with mock.patch.object(telegram_bot, "call", lambda method, **p: sent.append(p) or {"ok": True}):
+                reply = a.say(message)
+            return reply, [({b["text"]: b["callback_data"] for row in json.loads(p["reply_markup"])["inline_keyboard"] for b in row}, p["text"])
+                           for p in sent if "KEKKURAANGA" in p["text"]]
+
+        def new_texts(before):
+            return [m["text"] for m in a.state()["messages"] if m["n"] > before]
+
+        def last():
+            return a.state()["messages"][-1]["n"]
+
+        # Asked once, with buttons
+        reset()
+        reply, requests = ask()
+        assert "less than 2 hours" in reply and "answer will come in this chat" in reply and len(requests) == 1
+        first, text = requests[0]
+        assert {"✅ YES", "❌ NO", "💬 Reply"} == set(first) and "Move to" in text and "9:00 AM" in text and "98765 43210" in text
+        assert "YES / NO-ku wait panraanga (1)" in worker_day.inquiries_text(datetime.now(calendar_tool._TZ))
+
+        # The next message gets its own answer, also when the model repeats the old request
+        site.model.side_effect = model(("reschedule_booking", {"job_id": job["id"], "date": site.day, "start_time": "09:00"}),
+                                       "Yes, I have your address.")
+        assert a.say("Ok! U know my address") == "Yes, I have your address."
+        # Without the model's answer: the truth, and the worker is not asked again
+        before = len(storage.all_docs("worker_inbox"))
+        site.model.side_effect = model(("reschedule_booking", {"job_id": job["id"], "date": site.day, "start_time": "09:00"})) + [TimeoutError()]
+        assert "already asked Ravi Kumar" in a.say("Ok?") and len(storage.all_docs("worker_inbox")) == before
+
+        # The bot's own text, copied as the answer, never reaches the customer
+        alert, n = bot.tap(first["💬 Reply"])[0][1], last()
+        assert "copy" in bot.say(777, alert)[0][1] and not bot.buttons() and last() == n
+        assert "Idha anuppalaama" in bot.say(777, "Yes, I know it")[0][1]
+        bot.tap(bot.buttons()["✅ Anuppu"])
+        assert new_texts(n) == ["Yes, I know it"]
+
+        # Only the worker may say YES. Then it is moved, the customer hears it once, and a second tap does nothing
+        bot.tap(first["✅ YES"], user=555)
+        assert now()["start"] == late["start"]
+        n = last()
+        bot.tap(first["✅ YES"])
+        assert now()["start"][:16] == f"{site.day}T09:00" and "maathitten" in bot.note()
+        bot.tap(first["❌ NO"])
+        telegram_bot.send_waiting()
+        heard = new_texts(n)
+        assert len(heard) == 1 and "booking is moved" in heard[0] and "9:00 AM" in heard[0], heard
+        assert "moved_by" not in now() and "said YES" in context._memory_block(storage.get("customers", a.id))
+
+        # NO: it stays, and the customer hears that. The same wish afterwards asks the worker again
+        reset()
+        no, n = ask()[1][0][0], last()
+        bot.tap(no["❌ NO"])
+        assert now()["start"] == late["start"] and ["cannot change this" in t and job["id"] in t for t in new_texts(n)] == [True]
+        again = ask()[1]
+        assert len(again) == 1
+
+        # Another time: the old request is closed
+        newer = ask("11:00", "No, 11 please")[1]
+        bot.tap(again[0][0]["✅ YES"])
+        assert now()["start"] == late["start"] and "Pudhu message" in bot.note()
+
+        # The time was taken before YES: nothing changes, and both are told
+        other = calendar_tool.book(site.agent.worker, PHONE, site.day, "11:00", 1, "Fan", "Adyar", "")["job_id"]
+        n = last()
+        bot.tap(newer[0][0]["✅ YES"])
+        assert now()["start"] == late["start"] and "free illa" in bot.note()
+        assert ["not free any more" in t for t in new_texts(n)] == [True]
+        assert "Waiting for" not in context._memory_block(storage.get("customers", a.id))
+        # A time that is not free is never asked about
+        reply, requests = ask("11:00")
+        assert reply == "Which other time?" and not requests and bookings.cancel(PHONE, other)
+
+        # Changed meanwhile by somebody else: YES does nothing
+        stale = ask("12:00")[1][0][0]
+        storage.update("calendar", {**now(), "start": job["start"], "end": job["end"], "date": job["date"]})
+        bot.tap(stale["✅ YES"])
+        assert now()["start"] == job["start"] and "idhukkulla maariduchu" in bot.note()
+
+        # Cancel, asked twice and answered after the job's time has begun
+        reset()
+        for expected in ("less than 2 hours", "already asked"):
+            site.model.side_effect = model(("cancel_booking", {"job_id": job["id"]})) + [TimeoutError()]
+            assert expected in a.say("Cancel it please")
+        doc = storage.all_docs("worker_inbox")[-1]
+        assert doc["change"]["new_start"] == ""
+        begun = (datetime.now(calendar_tool._TZ) - timedelta(minutes=5)).isoformat()
+        storage.update("calendar", {**now(), "start": begun})
+        storage.update("worker_inbox", {**doc, "change": {**doc["change"], "start": begun}})
+        n = last()
+        bot.tap(f"yes:{doc['id']}")
+        telegram_bot.send_waiting()
+        assert now()["status"] == "cancelled" and "cancelled_by" not in now()
+        assert ["booking is cancelled" in t for t in new_texts(n)] == [True]
+
+    for lang in language.ALL:
+        for kind in (bookings.WAITING, bookings.REFUSED, bookings.SLOT_NOT_FREE):
+            text = bookings.asked_text(kind, lang, "Ravi", {"id": "JOB-1", "service": "Fan", "start": "2027-01-05T11:00:00+05:30"}, "2027-01-06T09:00:00")
+            assert "JOB-1" in text and "Ravi" in text and "{" not in text and language.detect(text) == lang, text
+
+
 def test_worker_replies_on_telegram():
     _reset_data()
     (config.DATA_DIR / "work_records.json").unlink()
@@ -3686,6 +3819,6 @@ if __name__ == "__main__":
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
     test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
-    test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
+    test_late_change_is_decided_by_the_worker(); test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()
     print("All offline tests passed")
