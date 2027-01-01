@@ -17,7 +17,7 @@ import contextlib
 import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, join_page, limits, site as site_pages, web, web_chat, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, whatsapp, worker_day, worker_only, worker_reply, workers
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, join_page, limits, site as site_pages, web, web_chat, worker_page, context, find_page, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, whatsapp, worker_day, worker_only, worker_reply, workers
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
@@ -2143,6 +2143,8 @@ class _Site:
         web.add_to(self.app, self.agent)
         home.add_to(self.app, self.agent.worker)
         worker_page.add_to(self.app)
+        find_page.add_to(self.app, self.agent.worker)
+        find_page._kept = None
         join_page.add_to(self.app, self.agent.worker, web._own_page)
         self.day = _future_day(self.agent.worker, 7).isoformat()
 
@@ -2343,6 +2345,47 @@ def test_saatchi_home_page():
         assert http.get("/static/story.json").status_code == 404
 
 
+def test_find_a_worker():
+    """/find: active workers who agreed, by trade, with their own ratings only. The sample is marked, and nobody's number is shown."""
+    assert {tuple(t) for t in find_page.TEXTS.values()} == {tuple(find_page.TEXTS[language.ENGLISH])}
+    site = _Site()
+    storage.outside = None
+    try:
+        with site:
+            http = site.browser().http
+
+            def page(lang="english"):
+                find_page._kept = None
+                res = http.get("/find", params={"lang": lang})
+                assert res.status_code == 200 and "{" not in res.text and "unsafe" not in res.headers["content-security-policy"]
+                return res.text
+            for lang in language.ALL:
+                text = page(lang)
+                assert find_page.TEXTS[lang]["empty"] in text and text.count('class="card"') == 1 and find_page.TEXTS[lang]["sample_p"] in text
+                assert f'href="/find?lang={lang}"' in http.get("/", params={"lang": lang}).text
+            storage.add("workers", {**KUMAR, "listed": True})
+            storage.add("workers", {**KUMAR, "id": "raja", "listed": True, "business": "Raja <b>Paints", "trade": "Painter", "area": "Anywhere in Madurai"})
+            storage.add("workers", {**KUMAR, "id": "off", "listed": True, "active": False, "business": "Stopped"})
+            storage.add("workers", {**KUMAR, "id": "older", "business": "Never Asked"})  # joined before the page existed
+            with workers.acting_for("kumar"):
+                for n, (stars, test) in enumerate(((4, False), (5, False), (1, True))):
+                    storage.add("work_records", {"job_id": f"JOB-{n}", "customer_chat_id": "1", "customer_name": "Secret Person", "verified_at": "2026-12-30 10:00",
+                                                 "rating": stars, "review": "Nice", "test": test})
+            text = page()
+            plumbers, painters = text.partition("<h2>Plumber</h2>")[2].partition("<h2>Painter</h2>")[::2]
+            assert "Kumar Plumbing" in plumbers and '4.5</strong> out of 5, 2 ratings' in plumbers and "2 verified jobs" in plumbers and "Rs.\u00a0250" in plumbers
+            assert "Raja &lt;b&gt;Paints" in painters and "New, no ratings yet" in painters.partition("Sample: ")[0] and "Anywhere in Madurai" in painters
+            assert "<h2>Carpenter" not in text and not re.search("Stopped|Never Asked|Secret|888|kumar@bank", text)
+            assert 'href="/w/kumar?lang=english"' in text and text.index("Raja") < text.index("Ravi")
+            storage.change_if("workers", "raja", {}, {"active": False})
+            assert "Raja" in http.get("/find").text and "Raja" not in page()  # the list is kept for a minute
+            find_page._kept = None
+            with mock.patch.object(storage, "all_docs", side_effect=PyMongoError("down")):
+                assert find_page.TEXTS["english"]["down"] in http.get("/find").text
+    finally:
+        storage.outside = workers.RAVI
+
+
 def test_joining_on_the_website():
     """The form on /join: nobody hears of it before its link is opened in Telegram and the summary is confirmed there."""
     assert {tuple(t) for t in join_page.TEXTS.values()} == {tuple(join_page.TEXTS[language.ENGLISH])}
@@ -2375,7 +2418,7 @@ def test_joining_on_the_website():
             with mock.patch.object(limits.Window, "take", return_value=False):
                 send(429)
 
-        bot = _Everybody()
+        bot, find_page._kept = _Everybody(), None
         assert "sample worker" in bot.say(777, f"/start {code}")[0][1]
         shown = bot.say(KUMAR_ID, f"/start {code}")
         assert len(shown) == 1 and all(w in shown[0][1] for w in ("Kumar Plumbing", "Sun", "8:00 AM - 8:00 PM", "Tap repair: Rs. 250", "சரிபாருங்கள்")), shown
@@ -2388,7 +2431,7 @@ def test_joining_on_the_website():
         assert bot.say(KUMAR_ID, f"/start {second}")[0][1] == signup._T["tamil"]["waiting"]  # what the admin is looking at does not change
         assert "w_kumar" in bot.tap(yes)[0][1]
         bot.say(KUMAR_ID, f"/start {second}")  # a worker changes the details with the form: nothing is live before "save"
-        assert storage.get("workers", "kumar")["name"] == "Kumar Plumbing"
+        assert storage.get("workers", "kumar")["name"] == "Kumar Plumbing" and [w["id"] for w, _ in find_page.listed()] == ["kumar"]
         bot.press(KUMAR_ID, signup._T["tamil"]["save"])
         assert storage.get("workers", "kumar")["name"] == "Lekha Works"
         old = storage.all_docs("join_forms")
@@ -3867,7 +3910,7 @@ if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
-    test_joining_on_the_website(); test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
+    test_find_a_worker(); test_joining_on_the_website(); test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
     test_address_form(); test_missing_part_of_a_typed_address_is_asked_once()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_worker_rejects_a_booking(); test_worker_reminders(); test_summary_inquiries_and_payments()

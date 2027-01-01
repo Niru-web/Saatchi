@@ -1,0 +1,27 @@
+/* The customer's side, so the customer's pink copy. Each worker is a slip */
+.top{background:var(--pink);padding:30px var(--side) 24px}
+h1{font-size:clamp(38px,9vw,72px)}:lang(ta) h1{font-size:clamp(30px,7vw,54px)}html:lang(ta-Latn) h1{font-size:clamp(36px,9vw,66px)}
+.top>p{padding:12px 0 18px;font-size:18px;max-width:34em}
+#search{max-width:560px}label{font-weight:600}
+#q{display:block;width:100%;min-height:52px;margin-top:6px;padding:10px 12px;border:2px solid var(--ink);border-radius:0;background:#fff;color:inherit;font:400 18px/1.35 Anek,system-ui,sans-serif;appearance:none}
+#q::placeholder{color:var(--soft);opacity:1}
+.jump{display:flex;flex-wrap:wrap;gap:8px;padding-top:14px}
+.jump a{display:flex;align-items:center;gap:8px;min-height:46px;padding:4px 14px;background:var(--ink);color:#fff;font-weight:600;text-decoration:none}
+.jump span{font-weight:400}
+.trade{padding:36px var(--side) 8px;scroll-margin-top:8px}
+h2{font-size:clamp(29px,5vw,48px)}
+.cards{display:grid;gap:16px;padding-top:16px;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.card{position:relative;display:flex;flex-direction:column;gap:6px;padding:18px 16px 0;border:1px solid var(--ink);background:#fff}
+.card h3{font-size:25px;overflow-wrap:anywhere}.card h3 a{text-decoration:none}
+.card h3 a::after{content:"";position:absolute;inset:0}
+.card:hover .more{background:#463d36}
+.card:has(a:focus-visible){outline:3px solid var(--ink);outline-offset:3px}.card a:focus-visible{outline:0}
+.area{color:var(--soft)}
+.stars .big{font-size:30px}
+.prices{padding:6px 0 14px}
+.prices li{display:flex;justify-content:space-between;gap:14px;padding:7px 0;border-top:1px solid var(--line)}.prices li:first-child{border-top:1px solid var(--ink)}
+.prices b{white-space:nowrap}
+.more{margin:auto -16px 0;padding:13px 16px;background:var(--ink);color:#fff;font-weight:600;text-align:center}
+.sample{padding:8px 10px;background:var(--wall)}
+.none{padding:36px var(--side) 0;font-size:20px;font-weight:600}
+.you{padding:44px var(--side) 48px;margin-top:44px;background:var(--yellow)}.you p{padding-top:16px}

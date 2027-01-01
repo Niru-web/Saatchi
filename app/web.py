@@ -515,7 +515,7 @@ def add_to(app, agent) -> None:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        if request.url.path not in (site.HOME, site.WORKER, "/qr.png", "/join") and not request.url.path.startswith(("/chat", "/static")):
+        if request.url.path not in (site.HOME, site.WORKER, "/qr.png", "/join", "/find") and not request.url.path.startswith(("/chat", "/static")):
             return await call_next(request)
         size = request.headers.get("content-length", "")
         if request.method == "POST" and (not size.isdecimal() or int(size) > MAX_BODY):

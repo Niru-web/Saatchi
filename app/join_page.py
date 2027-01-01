@@ -18,7 +18,7 @@ TEXTS = {
     language.ENGLISH: {
         "title": "Join Saatchi as a worker", "h1": "Join Saatchi",
         "lead": "Fill in this form, then connect your Telegram. Saatchi checks your details, and after that you get your own page for your customers.",
-        "public": "Customers will see your name, work, area, days, hours and prices.",
+        "public": "Customers will see your name, work, area, days, hours and prices. Saatchi's website lists you under your work, with your ratings.",
         "name": "Your name or your shop's name", "name_h": "In English letters, for example: Kumar Plumbing",
         "trade": "Your work", "area": "Areas where you work", "area_h": "In English letters, for example: Tambaram, Chromepet",
         "days": "Working days", "hours": "Working hours", "from": "From", "to": "To",
@@ -38,7 +38,7 @@ TEXTS = {
     language.TANGLISH: {
         "title": "Saatchi-la worker-aa serunga", "h1": "Saatchi-la serunga",
         "lead": "Indha form-a fill pannunga, apram unga Telegram-a connect pannunga. Saatchi check panna apram, unga customers-ku sondha page kidaikkum.",
-        "public": "Unga peyar, velai, area, naatkal, neram, vilai customers-ku theriyum.",
+        "public": "Unga peyar, velai, area, naatkal, neram, vilai customers-ku theriyum. Saatchi website-la unga velai section-la, unga rating-oda ungala kaattum.",
         "name": "Unga peyar illa kadai peyar", "name_h": "English ezhuthula, example: Kumar Plumbing",
         "trade": "Unga velai", "area": "Endha area-la velai seiveenga", "area_h": "English ezhuthula, example: Tambaram, Chromepet",
         "days": "Velai naatkal", "hours": "Velai neram", "from": "Irundhu", "to": "Varai",
@@ -58,7 +58,7 @@ TEXTS = {
     language.TAMIL: {
         "title": "Saatchi-யில் வேலையாளாகச் சேருங்கள்", "h1": "Saatchi-யில் சேருங்கள்",
         "lead": "இந்தப் படிவத்தை நிரப்புங்கள், பிறகு உங்கள் Telegram-ஐ இணையுங்கள். Saatchi சரிபார்த்த பிறகு, உங்கள் வாடிக்கையாளர்களுக்கான சொந்தப் பக்கம் கிடைக்கும்.",
-        "public": "உங்கள் பெயர், வேலை, பகுதி, நாட்கள், நேரம், விலை வாடிக்கையாளர்களுக்குத் தெரியும்.",
+        "public": "உங்கள் பெயர், வேலை, பகுதி, நாட்கள், நேரம், விலை வாடிக்கையாளர்களுக்குத் தெரியும். Saatchi இணையதளம் உங்கள் வேலையின் பிரிவில், உங்கள் ரேட்டிங்குடன் உங்களைக் காட்டும்.",
         "name": "உங்கள் பெயர் அல்லது கடையின் பெயர்", "name_h": "ஆங்கில எழுத்தில், உதாரணம்: Kumar Plumbing",
         "trade": "உங்கள் வேலை", "area": "வேலை செய்யும் பகுதிகள்", "area_h": "ஆங்கில எழுத்தில், உதாரணம்: Tambaram, Chromepet",
         "days": "வேலை நாட்கள்", "hours": "வேலை நேரம்", "from": "முதல்", "to": "வரை",
@@ -78,7 +78,7 @@ TEXTS = {
     language.HINDI: {
         "title": "Saatchi से कारीगर के रूप में जुड़िए", "h1": "Saatchi से जुड़िए",
         "lead": "यह फ़ॉर्म भरिए, फिर अपना Telegram जोड़िए। Saatchi की जाँच के बाद आपको ग्राहकों के लिए अपना पेज मिलेगा।",
-        "public": "आपका नाम, काम, इलाका, दिन, समय और कीमत ग्राहकों को दिखेगी।",
+        "public": "आपका नाम, काम, इलाका, दिन, समय और कीमत ग्राहकों को दिखेगी। Saatchi की वेबसाइट आपको आपके काम के सेक्शन में, आपकी रेटिंग के साथ दिखाएगी।",
         "name": "आपका नाम या दुकान का नाम", "name_h": "अंग्रेज़ी अक्षरों में, जैसे: Kumar Plumbing",
         "trade": "आपका काम", "area": "किन इलाकों में काम करते हैं", "area_h": "अंग्रेज़ी अक्षरों में, जैसे: Tambaram, Chromepet",
         "days": "काम के दिन", "hours": "काम का समय", "from": "से", "to": "तक",
