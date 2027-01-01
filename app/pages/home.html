@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0b4ea2">
-<title>{{home_title}}</title>
+<meta name="theme-color" content="#ffffff">
+<title>{{title}}</title>
 <meta name="description" content="{{lead}}">
 <link rel="icon" href="data:,">
 <link rel="preload" href="{{{font}}}" as="font" type="font/woff2" crossorigin>
@@ -15,96 +15,94 @@
 {{{header}}}
 <main>
   <section class="hero">
-    <div>
-      <h1>{{{person}}}</h1>
-      <p class="big trade">{{trade}}</p>
+    <div class="say">
+      <h1>{{h1}}</h1>
       <p class="lead">{{lead}}</p>
-      <a class="go" href="/chat?lang={{{lang}}}">{{cta}}</a>
+      <p class="acts"><a class="go" href="/chat?lang={{{lang}}}">{{try}}</a> <a class="second" href="{{{bot}}}">{{bot}}</a></p>
     </div>
-    <svg viewBox="0 0 560 520" aria-hidden="true">
-      <defs>
-        <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#e6e9e7"/></linearGradient>
-        <linearGradient id="off" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#f1f3f2"/><stop offset=".51" stop-color="#b6bcb9"/><stop offset="1" stop-color="#d9dddb"/></linearGradient>
-        <linearGradient id="on" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a3aaa6"/><stop offset=".49" stop-color="#cfd4d1"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#fff"/></linearGradient>
-      </defs>
-      <!-- the pipe that brings the wires down the wall -->
-      <path d="M268-400h44v520h-44z" fill="#d5dad7"/><path d="M268-400h12v520h-12z" fill="#f4f6f5"/><path d="M302-400h10v520h-10z" fill="#a9b0ac"/>
-      <path d="M254 74h72v26h-72z" fill="#c3c9c6"/><path d="M254 74h72v7h-72z" fill="#e9eceb"/>
-      <!-- shadow on the wall, then the plate -->
-      <path d="M44 122h500a14 14 0 0 1 14 14v372a12 12 0 0 1-12 12H58a14 14 0 0 1-14-14z" fill="#083b7c"/>
-      <rect x="22" y="100" width="516" height="400" rx="14" fill="url(#p)"/>
-      <rect x="40" y="118" width="480" height="364" rx="6" fill="none" stroke="#b9bfbc" stroke-width="2"/>
-      <!-- two fan and light switches, one on -->
-      <g stroke="#7d8481" stroke-width="2">
-        <rect x="62" y="142" width="84" height="150" rx="6" fill="url(#on)"/>
-        <rect x="158" y="142" width="84" height="150" rx="6" fill="url(#off)"/>
-        <rect x="254" y="142" width="84" height="150" rx="6" fill="url(#off)"/>
-      </g>
-      <rect x="76" y="250" width="56" height="28" rx="3" fill="#ffc400" stroke="#7a5d00" stroke-width="2"/>
-      <path d="M190 268h20M286 268h20" stroke="#7d8481" stroke-width="9"/>
-      <!-- fan regulator -->
-      <g fill="none" stroke="#14181f" stroke-width="4" stroke-linecap="round"><path d="M375 262l-8 8M362 214h-11M378 166l-8-8M429 145v-11M480 166l8-8M496 214h11"/></g>
-      <circle cx="434" cy="222" r="52" fill="#a9b0ac"/><circle cx="429" cy="214" r="52" fill="#fbfcfb" stroke="#7d8481" stroke-width="2"/>
-      <circle cx="429" cy="214" r="36" fill="#e6e9e7"/><path d="M429 214l-27-27" stroke="#14181f" stroke-width="9" stroke-linecap="round"/>
-      <path d="M62 312h436" stroke="#b9bfbc" stroke-width="2"/>
-      <!-- Indian 3-pin socket with its switch -->
-      <rect x="62" y="332" width="190" height="130" rx="6" fill="#fbfcfb" stroke="#7d8481" stroke-width="2"/>
-      <g fill="#14181f"><circle cx="157" cy="366" r="13"/><circle cx="122" cy="420" r="10"/><circle cx="192" cy="420" r="10"/></g>
-      <rect x="264" y="332" width="74" height="130" rx="6" fill="url(#off)" stroke="#7d8481" stroke-width="2"/><path d="M291 438h20" stroke="#7d8481" stroke-width="9"/>
-      <!-- 5 amp socket -->
-      <rect x="350" y="332" width="148" height="130" rx="6" fill="#fbfcfb" stroke="#7d8481" stroke-width="2"/>
-      <g fill="#14181f"><circle cx="424" cy="370" r="10"/><circle cx="398" cy="416" r="8"/><circle cx="450" cy="416" r="8"/></g>
-    </svg>
-  </section>
-
-  <section class="rates">
-    <div class="rates-h">
-      <h2>{{rates}}</h2>
-      <p>{{rates_p}}</p>
-    </div>
-    <ul class="list">{{{rates}}}</ul>
-    <dl class="terms">
-      <div><dt>{{warranty}}</dt><dd>{{warranty_p}}</dd></div>
-      <div><dt>{{pay}}</dt><dd>{{pay_p}}</dd></div>
+    <dl class="three">
+      <div><dt class="big">{{customer}}</dt><dd>{{customer_p}}</dd></div>
+      <div><dt class="big">Saatchi</dt><dd>{{saatchi_p}}</dd></div>
+      <div><dt class="big">{{worker}}</dt><dd>{{worker_p}}</dd></div>
     </dl>
   </section>
 
-  <section class="visit">
-    <h2>{{visit}}</h2>
-    <ul>{{{needs}}}</ul>
-    <p>{{visit_p}}</p>
+  <section class="intro"><h2>{{story}}</h2><p>{{story_p}}</p></section>
+
+  <section class="ask">
+    <div><h3>{{ask}}</h3><p>{{ask_p}}</p></div>
+    <img src="{{{pic_ask}}}" alt="{{ask_alt}}" width="780" height="950" loading="lazy">
   </section>
 
-  <section class="how">
-    <h2>{{how}}</h2>
+  <section class="quote">
+    <div><h3>{{quote}}</h3><p>{{quote_p}}</p></div>
+    <p class="sum"><span>{{quote_sum}}</span><strong class="big">Rs. {{{total}}}</strong></p>
+    <img src="{{{pic_quote}}}" alt="{{quote_alt}}" width="716" height="360" loading="lazy">
+  </section>
+
+  <section class="yes">
+    <div><h3>{{yes}}</h3><p>{{yes_p}}</p></div>
+    <div class="ticket"><p class="msg">{{{m_ask}}}</p><p class="taps big" aria-hidden="true"><span>YES</span><span>NO</span></p></div>
+    <div class="then"><p>{{then}}</p><p class="msg">{{{m_approved}}}</p></div>
+  </section>
+
+  <section class="book">
+    <h3>{{book}}</h3>
+    <div class="sheets">
+      <div><h4>{{copy_c}}</h4><p class="msg">{{{m_booked}}}</p></div>
+      <div><h4>{{copy_w}}</h4><p class="msg">{{{m_alert}}}</p></div>
+    </div>
+  </section>
+
+  <section class="remind">
+    <h3>{{remind}}</h3>
+    <div><p class="big clock">6 PM</p><p class="at">{{r1}}</p><p class="msg">{{{m_evening}}}</p></div>
+    <div><p class="big clock">{{r2}}</p><p class="at">{{r2_p}}</p><p class="msg">{{{m_hour}}}</p></div>
+    <p class="foot-note">{{remind_p}}</p>
+  </section>
+
+  <section class="bill">
+    <h3>{{bill}}</h3>
     <ol>
-      <li><h3>{{h1}}</h3><p>{{h1_p}}</p></li>
-      <li><h3>{{h2}}</h3><p>{{h2_p}}</p></li>
-      <li><h3>{{h3}}</h3><p>{{h3_p}}</p></li>
-      <li><h3>{{h4}}</h3><p>{{h4_p}}</p></li>
+      <li class="w"><h4>{{b1}}</h4><p class="msg">{{{m_done_sent}}}</p></li>
+      <li><h4>{{b2}}</h4><p class="msg">{{{m_done}}}</p></li>
+      <li class="c"><h4>{{b3}}</h4><p class="big">CONFIRM</p></li>
+      <li><h4>{{b4}}</h4></li>
     </ol>
-    <p class="how-p">{{how_p}}</p>
+    <img src="{{{pic_invoice}}}" alt="{{bill_alt}}" width="1100" height="912" loading="lazy">
+  </section>
+
+  <section class="pay">
+    <div><h3>{{pay}}</h3><p>{{pay_p}}</p></div>
+    <p class="msg w">{{{m_check}}}</p>
+    <p class="msg c">{{{m_rate}}}</p>
+    <p class="five big" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span></p>
+  </section>
+
+  <section class="day">
+    <h2>{{day}}</h2>
+    <div class="seven"><p class="big clock">{{seven}}</p><p>{{seven_p}}</p><p class="msg">{{{m_summary}}}</p></div>
+    <div class="leave"><h3>{{leave}}</h3><p>{{leave_p}}</p><p class="said big">{{{m_leave_said}}}</p><p class="msg">{{{m_leave}}}</p></div>
+    <div class="change"><h3>{{change}}</h3><p>{{change_p}}</p><p class="msg">{{{m_moved}}}</p><p class="msg">{{{m_cancelled}}}</p></div>
+    <p class="foot-note">{{tanglish}}</p>
   </section>
 
   <section class="where">
-    <div>
-      <h2>{{where}}</h2>
-      <ul class="big names">{{{area_names}}}</ul>
-      <p>{{where_p}}</p>
-    </div>
-    <div class="days">
-      <h2>{{week}}</h2>
-      <ol class="week">{{{week_days}}}</ol>
-      <p class="hours">{{hours}}</p>
-      <p>{{sunday}}</p>
-    </div>
+    <h2>{{where}}</h2>
+    <ul>
+      <li><span class="big">{{web}}</span> <span>{{now}}</span></li>
+      <li><span class="big">Telegram</span> <span>{{now}}</span></li>
+      <li class="next"><span class="big">WhatsApp</span> <span>{{next}}</span></li>
+    </ul>
+    <p>{{langs}}</p>
   </section>
 
-  <section class="jobs">{{{jobs_html}}}
-    <figure><img src="/profile/qr.png" width="120" height="120" alt="" loading="lazy"><figcaption>{{qr}}</figcaption></figure>
+  <section class="state">
+    <div><h2>{{state}}</h2><p>{{state_p}}</p></div>
+    <p class="acts"><a class="go" href="/chat?lang={{{lang}}}">{{try}}</a> <a class="second" href="{{{bot}}}">{{bot}}</a> <a class="second" href="/ravi?lang={{{lang}}}">{{example}}</a></p>
   </section>
 </main>
 {{{footer}}}
-<div class="bar"><a class="go" href="/chat?lang={{{lang}}}">{{cta}}</a></div>
+<div class="bar"><a class="go" href="/chat?lang={{{lang}}}">{{try}}</a></div>
 </body>
 </html>

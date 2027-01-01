@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="{{{code}}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b4ea2">
+<title>{{home_title}}</title>
+<meta name="description" content="{{lead}}">
+<link rel="icon" href="data:,">
+<link rel="preload" href="{{{font}}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{{site.css}}}">
+<link rel="stylesheet" href="{{{page.css}}}">
+</head>
+<body class="home">
+<p class="example"><strong>{{example}}</strong> <a href="/?lang={{{lang}}}">{{about}}</a></p>
+{{{header}}}
+<main>
+  <section class="hero">
+    <div>
+      <h1>{{{person}}}</h1>
+      <p class="big trade">{{trade}}</p>
+      <p class="lead">{{lead}}</p>
+      <a class="go" href="/chat?lang={{{lang}}}">{{cta}}</a>
+    </div>
+    <svg viewBox="0 0 560 520" aria-hidden="true">
+      <defs>
+        <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#e6e9e7"/></linearGradient>
+        <linearGradient id="off" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#f1f3f2"/><stop offset=".51" stop-color="#b6bcb9"/><stop offset="1" stop-color="#d9dddb"/></linearGradient>
+        <linearGradient id="on" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a3aaa6"/><stop offset=".49" stop-color="#cfd4d1"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#fff"/></linearGradient>
+      </defs>
+      <!-- the pipe that brings the wires down the wall -->
+      <path d="M268-400h44v520h-44z" fill="#d5dad7"/><path d="M268-400h12v520h-12z" fill="#f4f6f5"/><path d="M302-400h10v520h-10z" fill="#a9b0ac"/>
+      <path d="M254 74h72v26h-72z" fill="#c3c9c6"/><path d="M254 74h72v7h-72z" fill="#e9eceb"/>
+      <!-- shadow on the wall, then the plate -->
+      <path d="M44 122h500a14 14 0 0 1 14 14v372a12 12 0 0 1-12 12H58a14 14 0 0 1-14-14z" fill="#083b7c"/>
+      <rect x="22" y="100" width="516" height="400" rx="14" fill="url(#p)"/>
+      <rect x="40" y="118" width="480" height="364" rx="6" fill="none" stroke="#b9bfbc" stroke-width="2"/>
+      <!-- two fan and light switches, one on -->
+      <g stroke="#7d8481" stroke-width="2">
+        <rect x="62" y="142" width="84" height="150" rx="6" fill="url(#on)"/>
+        <rect x="158" y="142" width="84" height="150" rx="6" fill="url(#off)"/>
+        <rect x="254" y="142" width="84" height="150" rx="6" fill="url(#off)"/>
+      </g>
+      <rect x="76" y="250" width="56" height="28" rx="3" fill="#ffc400" stroke="#7a5d00" stroke-width="2"/>
+      <path d="M190 268h20M286 268h20" stroke="#7d8481" stroke-width="9"/>
+      <!-- fan regulator -->
+      <g fill="none" stroke="#14181f" stroke-width="4" stroke-linecap="round"><path d="M375 262l-8 8M362 214h-11M378 166l-8-8M429 145v-11M480 166l8-8M496 214h11"/></g>
+      <circle cx="434" cy="222" r="52" fill="#a9b0ac"/><circle cx="429" cy="214" r="52" fill="#fbfcfb" stroke="#7d8481" stroke-width="2"/>
+      <circle cx="429" cy="214" r="36" fill="#e6e9e7"/><path d="M429 214l-27-27" stroke="#14181f" stroke-width="9" stroke-linecap="round"/>
+      <path d="M62 312h436" stroke="#b9bfbc" stroke-width="2"/>
+      <!-- Indian 3-pin socket with its switch -->
+      <rect x="62" y="332" width="190" height="130" rx="6" fill="#fbfcfb" stroke="#7d8481" stroke-width="2"/>
+      <g fill="#14181f"><circle cx="157" cy="366" r="13"/><circle cx="122" cy="420" r="10"/><circle cx="192" cy="420" r="10"/></g>
+      <rect x="264" y="332" width="74" height="130" rx="6" fill="url(#off)" stroke="#7d8481" stroke-width="2"/><path d="M291 438h20" stroke="#7d8481" stroke-width="9"/>
+      <!-- 5 amp socket -->
+      <rect x="350" y="332" width="148" height="130" rx="6" fill="#fbfcfb" stroke="#7d8481" stroke-width="2"/>
+      <g fill="#14181f"><circle cx="424" cy="370" r="10"/><circle cx="398" cy="416" r="8"/><circle cx="450" cy="416" r="8"/></g>
+    </svg>
+  </section>
+
+  <section class="rates">
+    <div class="rates-h">
+      <h2>{{rates}}</h2>
+      <p>{{rates_p}}</p>
+    </div>
+    <ul class="list">{{{rates}}}</ul>
+    <dl class="terms">
+      <div><dt>{{warranty}}</dt><dd>{{warranty_p}}</dd></div>
+      <div><dt>{{pay}}</dt><dd>{{pay_p}}</dd></div>
+    </dl>
+  </section>
+
+  <section class="visit">
+    <h2>{{visit}}</h2>
+    <ul>{{{needs}}}</ul>
+    <p>{{visit_p}}</p>
+  </section>
+
+  <section class="how">
+    <h2>{{how}}</h2>
+    <ol>
+      <li><h3>{{h1}}</h3><p>{{h1_p}}</p></li>
+      <li><h3>{{h2}}</h3><p>{{h2_p}}</p></li>
+      <li><h3>{{h3}}</h3><p>{{h3_p}}</p></li>
+      <li><h3>{{h4}}</h3><p>{{h4_p}}</p></li>
+    </ol>
+    <p class="how-p">{{how_p}}</p>
+  </section>
+
+  <section class="where">
+    <div>
+      <h2>{{where}}</h2>
+      <ul class="big names">{{{area_names}}}</ul>
+      <p>{{where_p}}</p>
+    </div>
+    <div class="days">
+      <h2>{{week}}</h2>
+      <ol class="week">{{{week_days}}}</ol>
+      <p class="hours">{{hours}}</p>
+      <p>{{sunday}}</p>
+    </div>
+  </section>
+
+  <section class="jobs">{{{jobs_html}}}
+    <figure><img src="/profile/qr.png" width="120" height="120" alt="" loading="lazy"><figcaption>{{qr}}</figcaption></figure>
+  </section>
+  <section class="safe"><p>{{footer_safe}}</p><p>{{footer_ai}}</p></section>
+</main>
+{{{footer}}}
+<div class="bar"><a class="go" href="/chat?lang={{{lang}}}">{{cta}}</a></div>
+</body>
+</html>

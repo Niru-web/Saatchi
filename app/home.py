@@ -1,135 +1,119 @@
-"""The home page. Facts come from data/worker.json and the verified jobs, the rules from data/knowledge/policies.md and faq.md.
-Nothing else may be claimed here: no reviews, numbers or promises that are not in the project."""
+"""Saatchi's own home page: what the product does, told as one sample job.
+
+The messages come from pages/story.json, which make_story.py writes with the product's own code. The pictures of the chat
+are screenshots of /chat. Only what works today may be claimed here; WhatsApp is marked as coming next.
+"""
+import json
 from html import escape
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse
-from pymongo.errors import PyMongoError
+from fastapi.responses import HTMLResponse
 
-from . import language, post_job, site
+from . import language, site
 
 TEXTS = {
     language.ENGLISH: {
-        "home_title": "{name}, electrician in {city}", "lead": "Switch on the work you need, see the labour price, and pick a time.",
-        "rates": "Labour prices", "rates_p": "For labour only. Parts are billed at the shop price, and the final price is confirmed on site.",
-        "u_visit": "per visit", "u_fan": "per fan", "u_point": "per point", "u_MCB": "per MCB", "u_inverter": "per inverter",
-        "warranty": "30-day labour warranty", "warranty_p": "If the same problem comes back within 30 days, {first} fixes it at no labour cost.",
-        "pay": "Pay when the job is finished", "pay_p": "UPI, GPay, PhonePe or cash.",
-        "visit": "{first} looks first, then gives a price", "visit_p": "The Rs. {visit} visit charge is waived if you go ahead with the work the same day.",
-        "w_full house rewiring": "Full house rewiring", "w_earthing": "Earthing", "w_short circuit tracing": "Short circuit tracing", "w_meter shifting": "Meter shifting",
-        "how": "How booking works", "h1": "Price", "h1_p": "Choose the work and how many. The total labour price is there at once.",
-        "h2": "Time", "h2_p": "Pick a free time from {first}'s calendar.", "h3": "Address", "h3_p": "Say where the work is, and give your name and mobile number.",
-        "h4": "Booked", "h4_p": "You get a Job ID, and {first} gets the booking.",
-        "how_p": "Work above Rs. {limit} is booked only after {first} says OK. Cancel or move a booking free of charge up to 2 hours before.",
-        "where": "Where {first} works", "where_p": "Other areas may be possible with an extra travel charge.",
-        "week": "Working days", "open": "open", "shut": "holiday", "sunday": "Sunday is a holiday, except for emergencies.",
-        "jobs": "Verified jobs", "jobs_p": "A job is counted only after the customer has confirmed the finished work.",
-        "no_ratings": "No ratings yet", "no_ratings_p": "Customers can give 1 to 5 after they have paid. Their ratings will be shown here.",
-        "ratings": "out of 5, from {n} ratings", "rating_1": "out of 5, from 1 rating", "down": "The number of jobs cannot be shown right now.",
-        "qr": "Scan to open this page on another phone",
+        "title": "Saatchi: a 24/7 assistant for tradespeople",
+        "h1": "You do the work. Saatchi handles the customers and the paperwork.",
+        "lead": "A 24/7 assistant for electricians, plumbers and other tradespeople in India. It answers, quotes, books, reminds and writes the invoice while you work.",
+        "try": "Try the live demo", "bot": "Open the Telegram bot",
+        "customer": "Customer", "customer_p": "Asks, books, confirms, pays", "saatchi_p": "Answers day and night", "worker": "You", "worker_p": "Say YES and do the work",
+        "story": "One job, from the first question to the rating",
+        "story_p": "These are screens of the demo and the exact messages Saatchi sends. {name}, the customer and the Job ID are samples.",
+        "ask": "A customer asks for six fans", "ask_p": "On the website or on Telegram. On Telegram a voice note works too.", "ask_alt": "Screen of the demo chat: a customer asks for six ceiling fans",
+        "quote": "The price comes from your rate card", "quote_p": "The price on your card times the number of fans. The customer sees the total before booking.", "quote_sum": "{n} ceiling fans at Rs. {price}", "quote_alt": "Screen of the demo: six ceiling fans, total labour",
+        "yes": "A big job waits for your YES", "yes_p": "Above Rs. {limit} in this demo, nothing is booked before the worker taps YES. Emergencies and work that needs a visit are asked too.", "then": "The customer hears at once",
+        "book": "Booked. One copy for each.", "copy_c": "Customer's copy", "copy_w": "Worker's copy",
+        "remind": "Two reminders, so nobody forgets", "r1": "the evening before", "r2": "1 hour", "r2_p": "before the job", "remind_p": "Telegram shows a notification. On the website the reminder waits in the chat.",
+        "bill": "Done, confirmed, invoiced", "b1": "The worker writes", "b2": "The customer is asked", "b3": "and answers", "b4": "The PDF invoice follows, with a UPI QR when a UPI ID is set", "bill_alt": "Sample invoice from Saatchi for Rs. 2100 with a UPI QR",
+        "pay": "You check the money. Then comes the rating.", "pay_p": "When the customer writes PAID, the worker is asked to check. Only the worker can mark it as paid.",
+        "day": "Your side of the day", "seven": "7:00 AM", "seven_p": "Today's jobs in one message, every morning.",
+        "leave": "Say it in a voice note", "leave_p": "\"Tomorrow leave\". Saatchi takes no bookings for that day.",
+        "change": "Customers cancel and move on their own", "change_p": "Up to 2 hours before the job. You get a message, and the time is free again.",
+        "tanglish": "Messages to the worker are in Tanglish.",
+        "where": "Where it works", "web": "Website chat", "now": "Works today", "next": "Coming next", "langs": "Customers choose English, Tamil, Tanglish or Hindi.",
+        "state": "What you can see today", "state_p": "Saatchi runs as a live demo for one sample electrician. There is no sign-up yet.", "example": "Example: a worker's page made by Saatchi",
     },
     language.TANGLISH: {
-        "home_title": "{name}, {city} electrician", "lead": "Venum-gra velaiya ON pannunga, labour vilai paarunga, neram select pannunga.",
-        "rates": "Labour vilai", "rates_p": "Labour mattum. Parts shop vilaila varum, final price nerla confirm aagum.",
-        "u_visit": "oru visit-ku", "u_fan": "oru fan-ku", "u_point": "oru point-ku", "u_MCB": "oru MCB-ku", "u_inverter": "oru inverter-ku",
-        "warranty": "30 naal labour warranty", "warranty_p": "30 naalukkulla adhe problem thirumba vandha, {first} labour kaasu illaama sari pannuvaanga.",
-        "pay": "Velai mudinjadhum pay pannunga", "pay_p": "UPI, GPay, PhonePe illa cash.",
-        "visit": "Mudhalla {first} paakkanum, appuram dhaan vilai", "visit_p": "Adhe naal velai senja Rs. {visit} visit charge kidaiyaadhu.",
-        "w_full house rewiring": "Full house rewiring", "w_earthing": "Earthing", "w_short circuit tracing": "Short circuit tracing", "w_meter shifting": "Meter shifting",
-        "how": "Booking epdi nadakkum", "h1": "Vilai", "h1_p": "Velai and ethana nu select pannunga. Motha labour vilai udane theriyum.",
-        "h2": "Neram", "h2_p": "{first}-oda calendar-la free neram select pannunga.", "h3": "Address", "h3_p": "Velai enga nu sollunga, unga peyar and mobile number kudunga.",
-        "h4": "Booked", "h4_p": "Ungalukku Job ID varum, {first}-ku booking poidum.",
-        "how_p": "Rs. {limit}-ku mela irukka velai {first} OK sonna apram dhaan book aagum. 2 mani neram munnadi varai free-a cancel illa maathalaam.",
-        "where": "{first} velai seira edangal", "where_p": "Vera area-ku extra travel charge-oda mudiyalaam.",
-        "week": "Velai naatkal", "open": "open", "shut": "leave", "sunday": "Sunday leave, emergency-ku mattum varuvaanga.",
-        "jobs": "Verified jobs", "jobs_p": "Customer velai mudinjadha confirm panna apram dhaan oru job kanakkula varum.",
-        "no_ratings": "Innum rating illa", "no_ratings_p": "Customers pay panna apram 1 to 5 rating kudukkalaam. Adhu inga varum.",
-        "ratings": "/ 5, {n} ratings", "rating_1": "/ 5, 1 rating", "down": "Jobs kanakku ippo kaatta mudiyala.",
-        "qr": "Vera phone-la indha page open panna scan pannunga",
+        "title": "Saatchi: 24/7 assistant",
+        "h1": "Neenga velaiya paarunga. Customers-um bill-um Saatchi paathukkum.",
+        "lead": "India-la irukka electricians, plumbers and matha velai seiravangalukku 24/7 assistant. Neenga velai seiyumbodhe badhil sollum, vilai sollum, book pannum, nyabagam paduthum, invoice podum.",
+        "try": "Live demo try pannunga", "bot": "Telegram bot open pannunga",
+        "customer": "Customer", "customer_p": "Kekkuraanga, book panraanga, pay panraanga", "saatchi_p": "Raathiri pagal badhil sollum", "worker": "Neenga", "worker_p": "YES sollunga, velaiya mudinga",
+        "story": "Oru job: mudhal kelvi-la irundhu rating varai",
+        "story_p": "Idhu demo-oda screens, Saatchi anuppura adhe messages. {name}, customer and Job ID ellaam sample.",
+        "ask": "Customer aaru fan kekkuraanga", "ask_p": "Website-la illa Telegram-la. Telegram-la voice note-um anuppalaam.", "ask_alt": "Demo chat screen: customer aaru ceiling fan kekkuraanga",
+        "quote": "Unga rate card vilai dhaan", "quote_p": "Card-la irukka vilai, ethana fan-o adhaala perukkum. Book pannum munnaadiye customer motha vilaiya paappaanga.", "quote_sum": "{n} ceiling fan, onnu Rs. {price}", "quote_alt": "Demo screen: aaru ceiling fan, motha labour",
+        "yes": "Periya velai-na unga YES venum", "yes_p": "Indha demo-la Rs. {limit}-ku mela pona, worker YES tap pannaama book aagaadhu. Emergency and nerla paakka vendiya velaikkum kekkum.", "then": "Customer-ku udane theriyum",
+        "book": "Book aagiduchu. Aalukku oru copy.", "copy_c": "Customer copy", "copy_w": "Worker copy",
+        "remind": "Rendu reminder, yaarum marakka maattaanga", "r1": "mudhal naal saayangaalam", "r2": "1 mani neram", "r2_p": "velaikku munnaadi", "remind_p": "Telegram-la notification varum. Website-la reminder chat-la irukkum.",
+        "bill": "Mudinjadhu, confirm aachu, invoice vandhadhu", "b1": "Worker anuppuvaanga", "b2": "Customer-kitta kekkum", "b3": "avanga badhil", "b4": "PDF invoice varum, UPI ID irundha UPI QR-oda", "bill_alt": "Saatchi-oda sample invoice, Rs. 2100, UPI QR",
+        "pay": "Kaasu vandhadha neenga paarunga. Appuram rating.", "pay_p": "Customer PAID nu anuppina, worker check panna sollum. Worker mattum dhaan paid nu podalaam.",
+        "day": "Unga pakkam", "seven": "7:00 AM", "seven_p": "Dhinamum kaalaila, innaiku jobs ore message-la.",
+        "leave": "Voice note-la sollunga", "leave_p": "Andha naal Saatchi booking edukkaadhu.",
+        "change": "Cancel, neram maathuradhu ellaam customer pannuvaanga", "change_p": "Velaikku 2 mani neram munnaadi varai. Ungalukku message varum, andha neram thirumba free.",
+        "tanglish": "Worker-ku varra messages Tanglish-la irukkum.",
+        "where": "Enga velai seiyum", "web": "Website chat", "now": "Ippo velai seiyudhu", "next": "Adutha varudhu", "langs": "Customers English, Tamil, Tanglish illa Hindi select pannalaam.",
+        "state": "Innaiku enna paakkalaam", "state_p": "Saatchi ippo oru sample electrician-kaaga live demo-va odudhu. Sign-up innum illa.", "example": "Example: Saatchi senja oru worker page",
     },
     language.TAMIL: {
-        "home_title": "{name}, {city} எலக்ட்ரீஷியன்", "lead": "வேண்டிய வேலையை ஆன் செய்து, கூலியைப் பார்த்து, நேரத்தைத் தேர்ந்தெடுங்கள்.",
-        "rates": "கூலி விவரம்", "rates_p": "இது கூலி மட்டும். பொருட்களுக்கு கடை விலை தனி. இறுதி விலை நேரில் உறுதி செய்யப்படும்.",
-        "u_visit": "ஒரு முறைக்கு", "u_fan": "ஒரு ஃபேனுக்கு", "u_point": "ஒரு பாயிண்டுக்கு", "u_MCB": "ஒரு MCB-க்கு", "u_inverter": "ஒரு இன்வெர்ட்டருக்கு",
-        "warranty": "30 நாள் வேலை உத்தரவாதம்", "warranty_p": "30 நாட்களுக்குள் அதே பிரச்சனை வந்தால், {first} கூலி வாங்காமல் சரி செய்வார்.",
-        "pay": "வேலை முடிந்ததும் பணம்", "pay_p": "UPI, GPay, PhonePe அல்லது ரொக்கம்.",
-        "visit": "{first} நேரில் பார்த்த பிறகே விலை", "visit_p": "அதே நாளில் வேலையைச் செய்தால் Rs. {visit} வருகைக் கட்டணம் இல்லை.",
-        "w_full house rewiring": "முழு வீட்டு ரீவயரிங்", "w_earthing": "எர்த்திங்", "w_short circuit tracing": "ஷார்ட் சர்க்யூட் கண்டறிதல்", "w_meter shifting": "மீட்டர் இடமாற்றம்",
-        "how": "புக் செய்வது எப்படி", "h1": "விலை", "h1_p": "வேலையையும் எண்ணிக்கையையும் தேர்ந்தெடுங்கள். மொத்த கூலி உடனே தெரியும்.",
-        "h2": "நேரம்", "h2_p": "{first} அவர்களின் காலி நேரத்தைத் தேர்ந்தெடுங்கள்.", "h3": "முகவரி", "h3_p": "வேலை நடக்கும் இடம், உங்கள் பெயர், மொபைல் எண்ணைக் கொடுங்கள்.",
-        "h4": "புக் ஆனது", "h4_p": "உங்களுக்கு Job ID வரும். {first} அவர்களுக்கு புக்கிங் சென்றுவிடும்.",
-        "how_p": "Rs. {limit}-க்கு மேற்பட்ட வேலை {first} சரி சொன்ன பிறகே புக் ஆகும். 2 மணி நேரத்திற்கு முன்பு வரை இலவசமாக ரத்து செய்யலாம் அல்லது மாற்றலாம்.",
-        "where": "{first} வேலை செய்யும் இடங்கள்", "where_p": "மற்ற இடங்களுக்கு கூடுதல் பயணக் கட்டணத்துடன் வர முடியலாம்.",
-        "week": "வேலை நாட்கள்", "open": "வேலை நாள்", "shut": "விடுமுறை", "sunday": "ஞாயிறு விடுமுறை. அவசர வேலைக்கு மட்டும் விதிவிலக்கு.",
-        "jobs": "உறுதி செய்யப்பட்ட வேலைகள்", "jobs_p": "வேலை முடிந்ததை வாடிக்கையாளர் உறுதி செய்த பிறகே கணக்கில் சேரும்.",
-        "no_ratings": "இன்னும் ரேட்டிங் இல்லை", "no_ratings_p": "பணம் செலுத்திய பிறகு வாடிக்கையாளர்கள் 1 முதல் 5 வரை ரேட்டிங் தரலாம். அது இங்கே வரும்.",
-        "ratings": "/ 5, {n} ரேட்டிங்", "rating_1": "/ 5, 1 ரேட்டிங்", "down": "வேலைகளின் எண்ணிக்கையை இப்போது காட்ட முடியவில்லை.",
-        "qr": "வேறு போனில் இந்தப் பக்கத்தைத் திறக்க ஸ்கேன் செய்யுங்கள்",
+        "title": "Saatchi: தொழிலாளர்களுக்கான 24 மணி நேர உதவியாளர்",
+        "h1": "நீங்கள் வேலையைப் பாருங்கள். வாடிக்கையாளர், பில் இரண்டையும் Saatchi கவனிக்கும்.",
+        "lead": "இந்தியாவில் உள்ள எலக்ட்ரீஷியன், பிளம்பர் மற்றும் பிற தொழிலாளர்களுக்கான 24 மணி நேர உதவியாளர். நீங்கள் வேலை செய்யும்போதே பதில், விலை, புக்கிங், நினைவூட்டல், இன்வாய்ஸ் எல்லாம் நடக்கும்.",
+        "try": "டெமோவைப் பாருங்கள்", "bot": "Telegram பாட்டைத் திற",
+        "customer": "வாடிக்கையாளர்", "customer_p": "கேட்பார், புக் செய்வார், பணம் தருவார்", "saatchi_p": "இரவும் பகலும் பதில் சொல்லும்", "worker": "நீங்கள்", "worker_p": "YES சொல்லி வேலையை முடியுங்கள்",
+        "story": "ஒரு வேலை: முதல் கேள்வி முதல் ரேட்டிங் வரை",
+        "story_p": "இவை டெமோவின் திரைகள், Saatchi அனுப்பும் அதே செய்திகள். {name}, வாடிக்கையாளர், Job ID எல்லாம் மாதிரி.",
+        "ask": "ஒருவர் ஆறு ஃபேன் கேட்கிறார்", "ask_p": "வெப்சைட்டில் அல்லது Telegram-இல். Telegram-இல் குரல் செய்தியும் அனுப்பலாம்.", "ask_alt": "டெமோ சாட்: ஆறு சீலிங் ஃபேன் கேட்கிறார்",
+        "quote": "விலை உங்கள் பட்டியலில் இருந்து வரும்", "quote_p": "பட்டியலில் உள்ள விலை, ஃபேன் எண்ணிக்கையால் பெருக்கப்படும். புக் செய்யும் முன்பே வாடிக்கையாளர் மொத்தத்தைப் பார்ப்பார்.", "quote_sum": "{n} சீலிங் ஃபேன், ஒன்றுக்கு Rs. {price}", "quote_alt": "டெமோ திரை: ஆறு சீலிங் ஃபேன், மொத்த கூலி",
+        "yes": "பெரிய வேலைக்கு உங்கள் YES வேண்டும்", "yes_p": "இந்த டெமோவில் Rs. {limit}-க்கு மேல் போனால், YES தட்டாமல் புக் ஆகாது. அவசர வேலைக்கும் நேரில் பார்க்க வேண்டிய வேலைக்கும் கேட்கும்.", "then": "வாடிக்கையாளருக்கு உடனே தெரியும்",
+        "book": "புக் ஆனது. ஆளுக்கு ஒரு நகல்.", "copy_c": "வாடிக்கையாளர் நகல்", "copy_w": "உங்கள் நகல்",
+        "remind": "இரண்டு நினைவூட்டல், யாரும் மறக்க மாட்டார்கள்", "r1": "முந்தைய நாள் மாலை", "r2": "1 மணி", "r2_p": "நேரம் முன்பு", "remind_p": "Telegram-இல் அறிவிப்பு வரும். வெப்சைட்டில் நினைவூட்டல் சாட்டில் இருக்கும்.",
+        "bill": "முடிந்தது, உறுதியானது, இன்வாய்ஸ் வந்தது", "b1": "வேலை செய்தவர் அனுப்புவது", "b2": "வாடிக்கையாளரிடம் கேட்பது", "b3": "அவரின் பதில்", "b4": "PDF இன்வாய்ஸ் வரும், UPI ID இருந்தால் UPI QR உடன்", "bill_alt": "Saatchi மாதிரி இன்வாய்ஸ், Rs. 2100, UPI QR",
+        "pay": "பணம் வந்ததா என்று நீங்கள் பாருங்கள். பிறகு ரேட்டிங்.", "pay_p": "வாடிக்கையாளர் PAID என்று அனுப்பினால், உங்களைச் சரிபார்க்கச் சொல்லும். நீங்கள் மட்டுமே பணம் வந்ததாகக் குறிக்க முடியும்.",
+        "day": "உங்கள் பக்கம்", "seven": "7:00 AM", "seven_p": "தினமும் காலையில், இன்றைய வேலைகள் ஒரே செய்தியில்.",
+        "leave": "குரலில் சொல்லுங்கள்", "leave_p": "\"நாளைக்கு லீவு\". அந்த நாளில் Saatchi புக்கிங் எடுக்காது.",
+        "change": "ரத்து, நேர மாற்றம் வாடிக்கையாளரே செய்யலாம்", "change_p": "வேலைக்கு 2 மணி நேரம் முன்பு வரை. உங்களுக்குச் செய்தி வரும், அந்த நேரம் மீண்டும் காலி.",
+        "tanglish": "உங்களுக்கு வரும் செய்திகள் Tanglish-இல் இருக்கும்.",
+        "where": "எங்கே வேலை செய்கிறது", "web": "வெப்சைட் சாட்", "now": "இன்று வேலை செய்கிறது", "next": "அடுத்து வருகிறது", "langs": "வாடிக்கையாளர்கள் ஆங்கிலம், தமிழ், Tanglish அல்லது இந்தி தேர்ந்தெடுக்கலாம்.",
+        "state": "இன்று என்ன பார்க்கலாம்", "state_p": "Saatchi இப்போது ஒரு மாதிரி எலக்ட்ரீஷியனுக்கான நேரடி டெமோவாக இயங்குகிறது. பதிவு செய்யும் வசதி இன்னும் இல்லை.", "example": "உதாரணம்: Saatchi உருவாக்கிய பக்கம்",
     },
     language.HINDI: {
-        "home_title": "{name}, {city} में इलेक्ट्रीशियन", "lead": "जो काम चाहिए उसे ऑन कीजिए, मज़दूरी देखिए और समय चुनिए।",
-        "rates": "मज़दूरी की दरें", "rates_p": "यह सिर्फ़ मज़दूरी है। सामान दुकान की कीमत पर अलग से, और अंतिम कीमत मौके पर तय होगी।",
-        "u_visit": "हर विज़िट", "u_fan": "हर पंखा", "u_point": "हर पॉइंट", "u_MCB": "हर MCB", "u_inverter": "हर इन्वर्टर",
-        "warranty": "काम पर 30 दिन की वारंटी", "warranty_p": "30 दिन में वही खराबी फिर आए, तो {first} बिना मज़दूरी के ठीक करेंगे।",
-        "pay": "काम पूरा होने पर पेमेंट", "pay_p": "UPI, GPay, PhonePe या नकद।",
-        "visit": "{first} पहले देखेंगे, फिर कीमत बताएँगे", "visit_p": "उसी दिन काम कराने पर Rs. {visit} का विज़िट चार्ज नहीं लगेगा।",
-        "w_full house rewiring": "पूरे घर की रीवायरिंग", "w_earthing": "अर्थिंग", "w_short circuit tracing": "शॉर्ट सर्किट ढूँढना", "w_meter shifting": "मीटर शिफ़्ट करना",
-        "how": "बुकिंग कैसे होती है", "h1": "कीमत", "h1_p": "काम और गिनती चुनिए। कुल मज़दूरी तुरंत दिखेगी।",
-        "h2": "समय", "h2_p": "{first} के कैलेंडर से खाली समय चुनिए।", "h3": "पता", "h3_p": "काम की जगह, अपना नाम और मोबाइल नंबर दीजिए।",
-        "h4": "बुक हुआ", "h4_p": "आपको Job ID मिलेगी और {first} को बुकिंग।",
-        "how_p": "Rs. {limit} से ऊपर का काम {first} की मंज़ूरी के बाद ही बुक होगा। 2 घंटे पहले तक बुकिंग मुफ़्त में रद्द कर या बदल सकते हैं।",
-        "where": "{first} कहाँ काम करते हैं", "where_p": "दूसरे इलाकों में अतिरिक्त यात्रा खर्च के साथ आना संभव हो सकता है।",
-        "week": "काम के दिन", "open": "काम का दिन", "shut": "छुट्टी", "sunday": "रविवार को छुट्टी, इमरजेंसी को छोड़कर।",
-        "jobs": "पुष्टि किए हुए काम", "jobs_p": "ग्राहक जब पूरा हुआ काम कन्फ़र्म करता है, तभी वह गिना जाता है।",
-        "no_ratings": "अभी कोई रेटिंग नहीं", "no_ratings_p": "पेमेंट के बाद ग्राहक 1 से 5 तक रेटिंग दे सकते हैं। वह यहाँ दिखेगी।",
-        "ratings": "/ 5, {n} रेटिंग", "rating_1": "/ 5, 1 रेटिंग", "down": "कामों की संख्या अभी नहीं दिखाई जा सकती।",
-        "qr": "दूसरे फ़ोन पर यह पेज खोलने के लिए स्कैन कीजिए",
+        "title": "Saatchi: कारीगरों के लिए 24 घंटे का सहायक",
+        "h1": "आप काम कीजिए। ग्राहक और बिल Saatchi सँभालेगा।",
+        "lead": "भारत के इलेक्ट्रीशियन, प्लंबर और दूसरे कारीगरों के लिए 24 घंटे का सहायक। आपके काम करते समय यह जवाब देता है, कीमत बताता है, बुक करता है, याद दिलाता है और इनवॉइस बनाता है।",
+        "try": "लाइव डेमो आज़माइए", "bot": "Telegram बॉट खोलिए",
+        "customer": "ग्राहक", "customer_p": "पूछता है, बुक करता है, पैसे देता है", "saatchi_p": "दिन-रात जवाब देता है", "worker": "आप", "worker_p": "YES कहिए और काम कीजिए",
+        "story": "एक काम: पहले सवाल से रेटिंग तक",
+        "story_p": "ये डेमो की स्क्रीन और वही संदेश हैं जो Saatchi भेजता है। {name}, ग्राहक और Job ID नमूने हैं।",
+        "ask": "ग्राहक छह पंखे लगवाना चाहता है", "ask_p": "वेबसाइट पर या Telegram पर। Telegram पर बोलकर भी भेज सकते हैं।", "ask_alt": "डेमो चैट की स्क्रीन: ग्राहक छह सीलिंग फैन के लिए पूछता है",
+        "quote": "कीमत आपकी रेट लिस्ट से आती है", "quote_p": "लिस्ट की कीमत, पंखों की गिनती से गुणा। ग्राहक बुक करने से पहले कुल रकम देख लेता है।", "quote_sum": "{n} सीलिंग फैन, एक का Rs. {price}", "quote_alt": "डेमो की स्क्रीन: छह सीलिंग फैन, कुल मज़दूरी",
+        "yes": "बड़े काम के लिए आपकी YES चाहिए", "yes_p": "इस डेमो में Rs. {limit} से ऊपर का काम YES दबाए बिना बुक नहीं होता। इमरजेंसी और मौके पर देखने वाले काम के लिए भी पूछता है।", "then": "ग्राहक को तुरंत पता चलता है",
+        "book": "बुक हुआ। दोनों को एक-एक कॉपी।", "copy_c": "ग्राहक की कॉपी", "copy_w": "आपकी कॉपी",
+        "remind": "दो रिमाइंडर, ताकि कोई न भूले", "r1": "एक दिन पहले शाम को", "r2": "1 घंटा", "r2_p": "काम से पहले", "remind_p": "Telegram पर सूचना आती है। वेबसाइट पर रिमाइंडर चैट में मिलता है।",
+        "bill": "काम पूरा, पुष्टि, इनवॉइस", "b1": "कारीगर लिखता है", "b2": "ग्राहक से पूछा जाता है", "b3": "उसका जवाब", "b4": "PDF इनवॉइस आता है, UPI ID हो तो UPI QR के साथ", "bill_alt": "Saatchi का नमूना इनवॉइस, Rs. 2100, UPI QR",
+        "pay": "पैसे आप देखिए। फिर रेटिंग।", "pay_p": "ग्राहक PAID लिखे तो आपसे जाँचने को कहा जाता है। पेमेंट मिलने की पुष्टि सिर्फ़ आप कर सकते हैं।",
+        "day": "आपकी तरफ़", "seven": "7:00 AM", "seven_p": "हर सुबह, आज के सारे काम एक संदेश में।",
+        "leave": "बोलकर बताइए", "leave_p": "उस दिन Saatchi कोई बुकिंग नहीं लेता।",
+        "change": "ग्राहक खुद रद्द कर या समय बदल सकता है", "change_p": "काम से 2 घंटे पहले तक। आपको संदेश मिलता है और वह समय फिर खाली हो जाता है।",
+        "tanglish": "कारीगर को संदेश Tanglish (अंग्रेज़ी अक्षरों में तमिल) में आते हैं।",
+        "where": "कहाँ काम करता है", "web": "वेबसाइट चैट", "now": "आज काम करता है", "next": "आगे आएगा", "langs": "ग्राहक अंग्रेज़ी, तमिल, Tanglish या हिन्दी चुन सकते हैं।",
+        "state": "आज क्या देख सकते हैं", "state_p": "Saatchi अभी एक नमूने के इलेक्ट्रीशियन के लिए लाइव डेमो के रूप में चलता है। साइन-अप अभी नहीं है।", "example": "उदाहरण: Saatchi का बनाया एक पेज",
     },
 }
-
-
-def _rates(worker: dict, t: dict, lang: str) -> str:
-    return "".join(f'<li><span>{escape(site.word(v["label"], lang))}<small>{escape(t.get("u_" + v["unit"], v["unit"]))}</small></span>'
-                   f'<strong class="big">Rs. {v["price"]}</strong></li>' for v in worker["rate_card"].values())
-
-
-def _week(worker: dict, t: dict, lang: str) -> str:
-    days = worker["working_hours"]["days"]
-    return "".join(f'<li class="{"up" if d in days else "down"}"><i></i>{escape(site.day(d, lang, short=True))}'
-                   f'<span class="off"> {escape(t["open" if d in days else "shut"])}</span></li>' for d in site.WEEK)
-
-
-def _jobs(t: dict) -> str:
-    """Verified jobs and ratings. The page also opens when the database does not answer: Render checks this address."""
-    try:
-        stats = post_job.get_profile_stats()
-    except PyMongoError as e:
-        print("Database error:", type(e).__name__)
-        return f'<p class="count">{escape(t["down"])}</p>'
-    if stats["review_count"]:
-        words = t["rating_1"] if stats["review_count"] == 1 else t["ratings"].replace("{n}", str(stats["review_count"]))
-        quotes = "".join(f'<li><p>{escape(str(r.get("review") or ""))}</p><small>{escape(str(r.get("customer_name") or "Customer").split(" ")[0])}, '
-                         f'{r["rating"]}/5, {escape(str(r.get("service") or ""))}</small></li>' for r in stats["recent_reviews"])
-        rating = f'<p class="stars"><strong class="big">{stats["avg_rating"]}</strong> {escape(words)}</p><ul class="quotes">{quotes}</ul>'
-    else:
-        rating = f'<h3>{escape(t["no_ratings"])}</h3><p>{escape(t["no_ratings_p"])}</p>'
-    return (f'<div class="slip"><h2>{escape(t["jobs"])}</h2><p class="big count">{stats["verified_count"]}</p><p>{escape(t["jobs_p"])}</p></div>'
-            f'<div class="rating">{rating}</div>')
+STORY = json.loads((site.PAGES / "story.json").read_text(encoding="utf-8"))
 
 
 def add_to(app, worker: dict) -> None:
-    @app.get("/", response_class=HTMLResponse)
+    @app.get(site.HOME, response_class=HTMLResponse)
     def home(request: Request):
+        """Without the database: Render and the keep-awake visit open this address."""
         lang = site.of_request(request)
-        t = site.fill(worker, lang, TEXTS[lang])
-        needs = "".join(f'<li>{escape(t.get("w_" + w, w))}</li>' for w in worker["needs_site_visit"])
-        names = "".join(f"<li>{escape(site.word(a, lang))}</li>" for a in site.areas(worker))
-        html = site.render("home", worker, lang, "/", t, rates=_rates(worker, t, lang), needs=needs, area_names=names,
-                           week_days=_week(worker, t, lang), jobs_html=_jobs(t), person=escape(worker["name"]))
+        story = STORY[lang]
+        t = {k: v.replace("{n}", str(story["quantity"])).replace("{price}", str(story["price"])) for k, v in TEXTS[lang].items()}
+        t = site.fill(worker, lang, t)
+        said = {f"m_{k}": escape(v) for k, v in story.items() if isinstance(v, str)}
+        pictures = {f"pic_{name}": site.file_url(f"img/{name}-{lang}.webp") for name in ("ask", "quote")}
+        html = site.render("home", worker, lang, site.HOME, t, **said, **pictures, pic_invoice=site.file_url("img/invoice.webp"),
+                           total=str(story["total"]))
         return HTMLResponse(html, headers={"Cache-Control": "no-cache", "Vary": "Accept-Language"})
-
-    @app.get("/profile")
-    def old_profile(request: Request):
-        """Old links and printed QR codes."""
-        lang = request.query_params.get("lang")
-        return RedirectResponse(f"/?lang={lang}" if lang in language.ALL else "/")

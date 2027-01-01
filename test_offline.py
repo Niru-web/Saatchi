@@ -14,14 +14,16 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 import contextlib
+import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
+import make_story
 import telegram_bot
 
 config.MONGODB_URI = config.UPI_ID = ""  # ignore the real database and UPI ID from .env
@@ -1805,6 +1807,7 @@ class _Site:
         self.app, self.sent, self.works = FastAPI(), [], True
         web.add_to(self.app, self.agent)
         home.add_to(self.app, self.agent.worker)
+        worker_page.add_to(self.app, self.agent.worker)
         self.day = _future_day(self.agent.worker, 7).isoformat()
 
     def call(self, method, **p):
@@ -1930,49 +1933,76 @@ def test_website_booking():
         assert all(e["status"] == "cancelled" for e in storage.all_docs("calendar")) and len(site.to_worker("CANCEL")) >= 1
 
 
-def test_home_page():
+def test_worker_page():
     """Only facts from the project, in every language, and it opens even when the database does not answer."""
-    assert {tuple(t) for t in home.TEXTS.values()} == {tuple(home.TEXTS[language.ENGLISH])}
+    assert {tuple(t) for t in worker_page.TEXTS.values()} == {tuple(worker_page.TEXTS[language.ENGLISH])}
     with _Site() as site:
         http, worker = site.browser().http, site.agent.worker
-        pages = {lang: http.get("/", params={"lang": lang}) for lang in language.ALL}
+        pages = {lang: http.get("/ravi", params={"lang": lang}) for lang in language.ALL}
         for lang, page in pages.items():
-            t, text = home.TEXTS[lang], page.text
+            t, text = worker_page.TEXTS[lang], page.text
             assert page.status_code == 200 and "{" not in text and "unsafe" not in page.headers["content-security-policy"], lang
             for item in worker["rate_card"].values():
                 assert f"Rs. {item['price']}<" in text and site_pages.word(item["label"], lang) in text
                 assert "u_" + item["unit"] in t
             assert all("w_" + w in t for w in worker["needs_site_visit"])
             assert all(site_pages.word(a, lang) in text for a in site_pages.areas(worker))
-            assert t["no_ratings"] in text and text.count(f'href="/chat?lang={lang}"') == 3
+            assert t["no_ratings"] in text and text.count(f'href="/chat?lang={lang}"') == 4 and html.escape(t["example"]) in text
             for file in re.findall(r'(?:src|href)="(/(?:static|chat)[^"]*)"', text):
                 assert http.get(file).status_code == 200, file
             assert text.count('class="up"') == 6 and text.count('class="down"') == 1
         assert pages[language.TAMIL].text.startswith('<!DOCTYPE html>') and '<html lang="ta">' in pages[language.TAMIL].text
-        assert http.get("/", headers={"Accept-Language": "hi-IN"}).text == pages[language.HINDI].text
+        assert http.get("/ravi", headers={"Accept-Language": "hi-IN"}).text == pages[language.HINDI].text
 
         rated = {"verified_at": "2026-12-30 10:00", "customer_chat_id": "1", "service": "Fan repair"}
         storage.add("work_records", {**rated, "job_id": "JOB-T", "rating": 1, "review": "only a test", "customer_name": "Tester", "test": True})
-        assert home.TEXTS[language.ENGLISH]["no_ratings"] in http.get("/?lang=english").text
+        assert worker_page.TEXTS[language.ENGLISH]["no_ratings"] in http.get("/ravi?lang=english").text
         storage.add("work_records", {**rated, "job_id": "JOB-R", "rating": 5, "review": "<script>x</script>", "customer_name": "Priya Sundaram"})
-        text = http.get("/?lang=english").text
+        text = http.get("/ravi?lang=english").text
         assert "from 1 rating<" in text and "&lt;script&gt;x" in text and "<script>x" not in text
         assert "Priya, 5/5" in text and "Sundaram" not in text and "only a test" not in text and "No ratings yet" not in text
 
-        for old, new in (("/profile", "/"), ("/profile?lang=tamil", "/?lang=tamil"), ("/profile?lang=//evil.example", "/")):
+        for old, new in (("/profile", "/ravi"), ("/profile?lang=tamil", "/ravi?lang=tamil"), ("/profile?lang=//evil.example", "/ravi")):
             reply = http.get(old, follow_redirects=False)
             assert reply.status_code == 307 and reply.headers["location"] == new
         from fastapi.testclient import TestClient
         with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
             from app import main
         real = TestClient(main.app)  # not started, so no Telegram
-        assert "Rs. 350" in real.get("/").text and real.get("/health/db").status_code == 200
+        assert "Rs. 350" in real.get("/ravi").text and "JOB-SAMPLE" in real.get("/").text and real.get("/health/db").status_code == 200
         assert real.get("/health").json() == {"status": "ok", "worker": worker["business"]}
         assert real.get("/profile/qr.png").headers["content-type"] == "image/png"
         with mock.patch.object(post_job, "get_profile_stats", side_effect=PyMongoError("down")):
-            page = http.get("/?lang=english")
-            assert page.status_code == 200 and "Rs. 350" in page.text and home.TEXTS[language.ENGLISH]["down"] in page.text
+            page = http.get("/ravi?lang=english")
+            assert page.status_code == 200 and "Rs. 350" in page.text and worker_page.TEXTS[language.ENGLISH]["down"] in page.text
             assert "No ratings yet" not in page.text  # not known, so not claimed
+
+
+def test_saatchi_home_page():
+    """Saatchi's own page: every message on it is what the product really sends, and nothing is promised that does not exist."""
+    assert home.STORY == make_story.make(), "Messages changed: run  python make_story.py"
+    assert {tuple(t) for t in home.TEXTS.values()} == {tuple(home.TEXTS[language.ENGLISH])}
+    with _Site() as site:
+        http, worker = site.browser().http, site.agent.worker
+        for lang in language.ALL:
+            with mock.patch.object(storage, "all_docs", side_effect=PyMongoError("down")):  # opens without the database
+                page = http.get("/", params={"lang": lang})
+            t, text = home.TEXTS[lang], page.text
+            assert page.status_code == 200 and "{" not in text and "unsafe" not in page.headers["content-security-policy"], lang
+            title = text.partition("<title>")[2].partition("</title>")[0]
+            assert "Saatchi" in title and worker["business"] not in text  # the brand is Saatchi, not the sample worker
+            assert f'href="/chat?lang={lang}"' in text and 'href="https://t.me/niru_saatchi_bot"' in text and f'href="/ravi?lang={lang}"' in text
+            row = text.partition('<li class="next">')[2].partition("</li>")[0]
+            assert "WhatsApp" in row and t["next"] in row and t["now"] not in row and text.count("WhatsApp") == 1
+            for message in ("ask", "booked", "alert", "evening", "hour", "done", "rate", "summary", "leave", "moved", "cancelled"):
+                assert html.escape(home.STORY[lang][message]) in text, (lang, message)
+            files = re.findall(r'(?:src|href)="(/(?:static|ravi|chat)[^"]*)"', text)
+            assert sum(".webp" in f for f in files) == 3 and all(http.get(f).status_code == 200 for f in files)
+            assert "<form" not in text and "<input" not in text
+            chat = http.get("/chat", params={"lang": lang}).text
+            assert site_pages.texts(worker, lang)["demo_for"] in chat and worker["business"] in chat and "Saatchi" in chat.partition("</header>")[0]
+        assert http.get("/", headers={"Accept-Language": "ta"}).text == http.get("/?lang=tamil").text
+        assert http.get("/static/story.json").status_code == 404
 
 
 def test_website_chat():
@@ -2305,5 +2335,5 @@ if __name__ == "__main__":
     test_same_work_price_and_times(); test_all_bookings_are_listed_and_cancelled()
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
-    test_website_after_the_job(); test_home_page()
+    test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
     print("All offline tests passed")

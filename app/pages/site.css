@@ -1,47 +1,50 @@
-/* The switchboard: enamel-sign blue, switch-plate white, and yellow only for "switched on" */
+/* Saatchi: a carbon-copy bill book. Pink is the customer's copy, yellow the worker's.
+   Where the two sheets lie on each other is Saatchi: orange. These three colours never mean anything else */
 @font-face{font-family:Anek;src:url(fonts/anek-latin-text.woff2) format("woff2");font-weight:400 700;font-display:swap;unicode-range:U+20-7E,U+A0-FF,U+2013-2026,U+20B9,U+2212}
 @font-face{font-family:Anek;src:url(fonts/anek-tamil-text.woff2) format("woff2");font-weight:400 500;font-display:swap;unicode-range:U+B80-BFF,U+200C-200D}
 @font-face{font-family:Anek;src:url(fonts/anek-tamil-bold.woff2) format("woff2");font-weight:600 700;font-display:swap;unicode-range:U+B80-BFF,U+200C-200D}
 @font-face{font-family:Anek;src:url(fonts/anek-devanagari-text.woff2) format("woff2");font-weight:400;font-display:swap;unicode-range:U+900-97F,U+200C-200D}
-@font-face{font-family:Sign;src:url(fonts/anek-latin-sign.woff2) format("woff2");font-weight:800;font-display:swap;unicode-range:U+20-7E,U+A0-FF,U+2013-2026,U+20B9,U+2212}
-@font-face{font-family:Sign;src:url(fonts/anek-tamil-sign.woff2) format("woff2");font-weight:800;font-display:swap;unicode-range:U+B80-BFF,U+200C-200D}
-@font-face{font-family:Sign;src:url(fonts/anek-devanagari-sign.woff2) format("woff2");font-weight:800;font-display:swap;unicode-range:U+900-97F,U+200C-200D}
-:root{color-scheme:light;--blue:#0b4ea2;--deep:#083b7c;--ink:#14181f;--wall:#e8ebe9;--line:#b9bfbc;--on:#ffc400;--red:#b80d28;--side:max(16px,4vw)}
+@font-face{font-family:Say;src:url(fonts/anek-latin-say.woff2) format("woff2");font-weight:800;font-display:swap;unicode-range:U+20-7E,U+A0-FF,U+2013-2026,U+20B9,U+2212}
+@font-face{font-family:Say;src:url(fonts/anek-tamil-say.woff2) format("woff2");font-weight:800;font-display:swap;unicode-range:U+B80-BFF,U+200C-200D}
+@font-face{font-family:Say;src:url(fonts/anek-devanagari-say.woff2) format("woff2");font-weight:800;font-display:swap;unicode-range:U+900-97F,U+200C-200D}
+:root{color-scheme:light;--display:Say;--pink:#ffb8cc;--yellow:#ffd23f;--orange:#ff7a3c;--ink:#17130f;--soft:#5b534c;--wall:#f1efee;--line:#cfcac6;--red:#b80d28;--side:max(16px,4vw)}
 *{box-sizing:border-box;min-width:0}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:#fff;color:var(--ink);font:17px/1.45 Anek,system-ui,"Noto Sans Tamil","Noto Sans Devanagari",sans-serif;overflow-wrap:break-word}
 :lang(ta),:lang(hi){line-height:1.6}
 p,h1,h2,h3,ol,ul,dl,dd,figure{margin:0;padding:0}
 ol,ul{list-style:none}
-h1,h2,h3,.big{font-family:Sign,Anek,"Noto Sans Tamil","Noto Sans Devanagari",sans-serif;font-weight:800;line-height:1.02;text-wrap:balance}
-:lang(ta) :is(h1,h2,h3,.big),:lang(hi) :is(h1,h2,h3,.big){line-height:1.25}
+h1,h2,h3,.big{font-family:var(--display),Anek,"Noto Sans Tamil","Noto Sans Devanagari",sans-serif;font-weight:800;line-height:1.04;letter-spacing:-.015em;text-wrap:balance}
+:lang(ta) :is(h1,h2,h3,.big),:lang(hi) :is(h1,h2,h3,.big){line-height:1.25;letter-spacing:0}
 a{color:inherit}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}
-.sign :focus-visible,.board>:focus-visible,.foot :focus-visible{outline-color:#fff}
+.foot :focus-visible{outline-color:#fff}
 [hidden]{display:none!important}
-.go{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:6px 20px;border:0;border-radius:3px;background:var(--blue);color:#fff;
+.go{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:6px 20px;border:0;border-radius:0;background:var(--ink);color:#fff;
   font:600 18px/1.2 Anek,system-ui,sans-serif;text-decoration:none;text-align:center;cursor:pointer}
-.go:hover{background:var(--deep)}
+.go:hover{background:#463d36}
 .go:disabled{opacity:.55;cursor:default}
 
-.sign{background:var(--blue);color:#fff}
-.who{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;padding:10px var(--side) 6px;text-decoration:none}
-.who strong{font:800 34px/1.05 Sign,Anek,sans-serif}
-.who>span{font-size:16px}
+.sign{background:#fff;border-bottom:2px solid var(--ink)}
+.who{display:flex;align-items:center;gap:10px;min-height:54px;padding:6px var(--side);text-decoration:none}
+.who strong{font:800 27px/1.1 var(--display),Anek,sans-serif;letter-spacing:-.02em}
+.mark{width:34px;height:30px;flex:none}
+.for{padding:0 var(--side) 10px;font-size:15px;line-height:1.35}
 .cta{display:none}
-.langs{display:flex;background:var(--deep);padding:0 calc(var(--side) - 12px)}
+.langs{display:flex;padding:0 calc(var(--side) - 12px);border-top:1px solid var(--line)}
 /* System letters here, so a page does not load the fonts of a script it does not use */
 .langs a{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;padding:0 8px;font:500 15px/1.2 system-ui,sans-serif;text-decoration:none;white-space:nowrap}
-.langs a[aria-current]{background:#fff;color:var(--ink);font-weight:700}
-.foot{background:var(--ink);color:#fff;padding:28px var(--side) 32px;display:grid;gap:14px 40px;font-size:16px}
-.foot-name{font:800 26px/1.1 Sign,Anek,sans-serif}
+.langs a[aria-current]{background:var(--ink);color:#fff;font-weight:700}
+.foot{background:var(--ink);color:#fff;padding:32px var(--side) 36px;display:grid;gap:14px 40px;font-size:16px}
+.foot-name{display:flex;gap:10px;align-items:center;font:800 26px/1.1 var(--display),Anek,sans-serif}
+.foot li a{display:inline-flex;align-items:center;min-height:44px}
 @media(min-width:700px){
-  .sign{display:flex;justify-content:space-between;align-items:stretch}
-  .who{padding-block:14px}.who strong{font-size:38px}
-  .home .sign{position:sticky;top:0;z-index:3}
-  .langs{flex:none;padding:0}.langs a{padding:0 16px}
-  .foot{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sign{display:flex;align-items:stretch}
+  .who{padding-right:20px;min-height:68px}.who strong{font-size:30px}
+  .for{align-self:center;padding:8px 20px 8px 0;max-width:36em}
+  .langs{margin-left:auto;padding:0;border:0;flex:none}.langs a{padding:0 16px}
+  .foot{grid-template-columns:1fr 1.6fr 1fr;align-items:start}
+  .foot ul{display:flex;flex-wrap:wrap;gap:0 32px}
 }
-@media(min-width:1100px){.foot{grid-template-columns:1.1fr 1.2fr 1.5fr 1.2fr}}
-@media(prefers-reduced-motion:no-preference){.rocker,.rocker::after,.wire i,.wire li::before{transition:background-color .15s,transform .15s}}
-@media(min-width:1000px){.cta{display:inline-flex;align-self:center;margin:0 20px 0 auto;background:#fff;color:var(--blue)}.cta:hover{background:var(--wall)}}
+@media(prefers-reduced-motion:no-preference){.tick,.wire li::before{transition:background-color .15s}}
+@media(min-width:1000px){.cta{display:inline-flex;align-self:center;margin:0 20px 0 auto}.cta+.langs{margin-left:0}}
