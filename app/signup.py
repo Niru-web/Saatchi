@@ -7,9 +7,11 @@ can reach nobody else. A change by an approved worker is saved when they confirm
 An answer is understood by code where possible. Otherwise the AI model reads it, e.g. a voice note or Tamil letters, and its result
 passes the same checks. Everything is shown again before it is saved, and a price is never suggested.
 """
+import hashlib
 import json
 import os
 import re
+import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,8 @@ STEPS = ("name", "trade", "area", "days", "hours", "services", "upi")
 DRAFT, WAITING, APPROVED, REJECTED = "draft", "waiting", "approved", "rejected"
 WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 LIMIT = 2000  # Rs. Work above it needs the worker's OK
+FORM = "form_"  # start=form_<code>: the website form of join_page.py
+FORM_VALID = timedelta(days=1)
 MAX_SERVICES, MAX_PRICE = 20, 100_000
 _ai_limit = limits.Window(25, 3600)  # questions to the AI model for one person
 
@@ -44,6 +48,8 @@ CLOSED = ("This worker is not taking messages on Saatchi now.\nIndha worker ippo
           "இந்த வேலையாள் இப்போது Saatchi-யில் இல்லை.\nयह कारीगर अभी Saatchi पर नहीं हैं।")
 NO_LINK = ("This link does not work. Please ask the worker for the right link.\nIndha link velai seiyala. Worker-kitta sariyaana link kelunga.\n"
            "இந்த லிங்க் வேலை செய்யவில்லை. சரியான லிங்கை வேலையாளிடம் கேளுங்கள்.\nयह लिंक काम नहीं करता। कारीगर से सही लिंक माँगिए।")
+OLD_FORM = ("This link is too old or was already used. Please send /join to join here.\nIndha link pazhasu illa munnadiye use pannadhu. Inga sera /join anuppunga.\n"
+            "இந்த லிங்க் பழையது அல்லது ஏற்கனவே பயன்படுத்தப்பட்டது. இங்கே சேர /join அனுப்புங்கள்.\nयह लिंक पुराना है या इस्तेमाल हो चुका है। यहाँ जुड़ने के लिए /join भेजिए।")
 WORKER_HELP = ("🛠 Neenga ippo worker account-la irukeenga.\n\n• /link - customers-ku kudukka unga link\n• /myprofile - vilai, neram, area maatha\n"
                "• /summary - jobs and payments\n• /done JOB-XXXX 700 - velai mudinjadhu\n• naalaiku leave - leave poda\n"
                "• /reject - oru booking-ku vara mudiyalana\n\nVelai mudinjadhum voice note-um anuppalaam: \"Meena veetla fan velai mudinjadhu, 700 rupees\"\n\n"
@@ -88,6 +94,7 @@ _T = {
          "your_price": "your price", "price": "price", "skip": "Skip", "every": "Every day", "stop": "❌ Stop", "stopped": "Stopped. Nothing was sent. To go on later, send /join.",
          "check": "Please check", "send": "✅ All correct, send", "save": "✅ All correct, save", "change": "✏️ {what}",
          "sent": "✅ Sent. Saatchi checks it first, and I will tell you here when customers can write to you.", "saved": "✅ Saved. Customers see it from now on.",
+         "listed": "Saatchi's website lists you under your work, with your ratings.",
          "limit": "For work above Rs. {n}, Saatchi asks you first.", "none": "none", "old": "This button is old. Send /join.",
          "waiting": "Your details are being checked. I will tell you here.",
          "approved": "🎉 {name}, you are on Saatchi now! Give this link to your customers:\n\n{link}\n\nWho opens it writes to your assistant, and bookings come to you here. My messages to you as a worker are in Tanglish.",
@@ -99,6 +106,7 @@ _T = {
          "your_price": "unga vilai", "price": "vilai", "skip": "Vendaam", "every": "Ella naalum", "stop": "❌ Niruthu", "stopped": "Niruthiten. Edhuvum anuppala. Apram thodara /join anuppunga.",
          "check": "Check pannunga", "send": "✅ Ellam correct, anuppu", "save": "✅ Ellam correct, save", "change": "✏️ {what}",
          "sent": "✅ Anuppiten. Saatchi mudhalla check pannum. Customers ungalukku ezhudha mudiyum podhu inga solren.", "saved": "✅ Save aagiduchu. Ini customers idha paapaanga.",
+         "listed": "Saatchi website-la unga velai section-la, unga rating-oda ungala kaattum.",
          "limit": "Rs. {n}-ku mela irukka velaikku Saatchi mudhalla ungakitta kekkum.", "none": "illa", "old": "Idhu pazhaya button. /join anuppunga.",
          "waiting": "Unga details check aagudhu. Inga solren.",
          "approved": "🎉 {name}, neenga ippo Saatchi-la irukeenga! Indha link-a unga customers-ku kudunga:\n\n{link}\n\nIdha open pannavanga unga assistant-kitta pesuvaanga, bookings ungalukku inga varum.",
@@ -110,6 +118,7 @@ _T = {
          "your_price": "உங்கள் விலை", "price": "விலை", "skip": "வேண்டாம்", "every": "எல்லா நாட்களும்", "stop": "❌ நிறுத்து", "stopped": "நிறுத்திவிட்டேன். எதுவும் அனுப்பவில்லை. பிறகு தொடர /join அனுப்புங்கள்.",
          "check": "சரிபாருங்கள்", "send": "✅ எல்லாம் சரி, அனுப்பு", "save": "✅ எல்லாம் சரி, சேமி", "change": "✏️ {what}",
          "sent": "✅ அனுப்பிவிட்டேன். Saatchi முதலில் சரிபார்க்கும். வாடிக்கையாளர்கள் உங்களுக்கு எழுத முடியும்போது இங்கே சொல்கிறேன்.", "saved": "✅ சேமிக்கப்பட்டது. இனி வாடிக்கையாளர்கள் இதைப் பார்ப்பார்கள்.",
+         "listed": "Saatchi இணையதளம் உங்கள் வேலையின் பிரிவில், உங்கள் ரேட்டிங்குடன் உங்களைக் காட்டும்.",
          "limit": "Rs. {n}-க்கு மேற்பட்ட வேலைக்கு Saatchi முதலில் உங்களிடம் கேட்கும்.", "none": "இல்லை", "old": "இது பழைய பட்டன். /join அனுப்புங்கள்.",
          "waiting": "உங்கள் விவரங்கள் சரிபார்க்கப்படுகின்றன. இங்கே சொல்கிறேன்.",
          "approved": "🎉 {name}, நீங்கள் இப்போது Saatchi-யில் இருக்கிறீர்கள்! இந்த லிங்கை உங்கள் வாடிக்கையாளர்களுக்குக் கொடுங்கள்:\n\n{link}\n\nஇதைத் திறப்பவர்கள் உங்கள் உதவியாளரிடம் பேசுவார்கள், புக்கிங் உங்களுக்கு இங்கே வரும். வேலையாளாக உங்களுக்கு வரும் செய்திகள் Tanglish-ல் இருக்கும்.",
@@ -121,6 +130,7 @@ _T = {
          "your_price": "आपकी कीमत", "price": "कीमत", "skip": "नहीं चाहिए", "every": "हर दिन", "stop": "❌ रोकिए", "stopped": "रोक दिया। कुछ नहीं भेजा गया। बाद में जारी रखने के लिए /join भेजिए।",
          "check": "कृपया जाँचिए", "send": "✅ सब सही है, भेजिए", "save": "✅ सब सही है, सेव कीजिए", "change": "✏️ {what}",
          "sent": "✅ भेज दिया। Saatchi पहले जाँचेगा। जब ग्राहक आपको लिख सकेंगे, मैं यहाँ बताऊँगा।", "saved": "✅ सेव हो गया। अब ग्राहक यही देखेंगे।",
+         "listed": "Saatchi की वेबसाइट आपको आपके काम के सेक्शन में, आपकी रेटिंग के साथ दिखाएगी।",
          "limit": "Rs. {n} से ऊपर के काम के लिए Saatchi पहले आपसे पूछेगा।", "none": "नहीं", "old": "यह बटन पुराना है। /join भेजिए।",
          "waiting": "आपकी जानकारी जाँची जा रही है। मैं यहाँ बताऊँगा।",
          "approved": "🎉 {name}, अब आप Saatchi पर हैं! यह लिंक अपने ग्राहकों को दीजिए:\n\n{link}\n\nजो इसे खोलेगा वह आपके सहायक को लिखेगा, और बुकिंग आपको यहाँ मिलेगी। कारीगर के रूप में आपको संदेश Tanglish में आएँगे।",
@@ -287,7 +297,7 @@ def _summary(call, doc: dict) -> None:
     t, what = _T[doc["lang"]], _WHAT[doc["lang"]]
     edit = [(t["change"].format(what=w), f"join:edit:{s}") for s, w in zip(STEPS, what)]
     last = (t["save" if doc["status"] == APPROVED else "send"], f"join:send:{doc['version']}")
-    call("sendMessage", chat_id=doc["id"], text=f"{t['check']}:\n\n{_facts(doc)}\n\n{t['limit'].format(n=LIMIT)}",
+    call("sendMessage", chat_id=doc["id"], text=f"{t['check']}:\n\n{_facts(doc)}\n\n{t['limit'].format(n=LIMIT)}\n{t['listed']}",
          reply_markup=_rows([last], *[edit[i:i + 2] for i in range(0, len(edit), 2)], [(t["stop"], "join:stop")]))
 
 
@@ -363,6 +373,39 @@ def _start(call, chat_id, ravi_chat: str) -> None:
         _next(call, doc)
 
 
+def _form_id(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()[:40]
+
+
+def keep_form(answers: dict) -> str:
+    """Keeps a form of the website until its link is opened in Telegram. Returns the code for the link."""
+    now = _now()
+    for old in storage.all_docs("join_forms"):
+        if now - datetime.fromisoformat(old["at"]) > FORM_VALID:
+            storage.delete("join_forms", old["id"])
+    code = secrets.token_urlsafe(18)
+    storage.add("join_forms", {"id": _form_id(code), "at": now.isoformat(timespec="seconds"), **answers})
+    return code
+
+
+def _open_form(call, chat_id, code: str, contact: str, ravi_chat: str) -> None:
+    """The form becomes this account's sign-up, and is shown once more. Only their own tap on "send" passes it on."""
+    form, doc = storage.get("join_forms", _form_id(code)), _get(chat_id)
+    if form and _now() - datetime.fromisoformat(form["at"]) > FORM_VALID:
+        form = None
+    if ravi_chat and str(chat_id) == ravi_chat or doc and (not form or doc["status"] == WAITING):
+        _start(call, chat_id, ravi_chat)  # also for a second tap on START
+    elif not form:
+        call("sendMessage", chat_id=chat_id, text=OLD_FORM)
+    else:
+        doc = doc or {"id": str(chat_id), "status": DRAFT, "version": 0}
+        doc.update({s: form[s] for s in STEPS}, lang=form["lang"], contact=contact, version=doc["version"] + 1)
+        if doc["status"] == REJECTED:
+            doc["status"] = DRAFT
+        _next(call, doc)
+        storage.delete("join_forms", form["id"])
+
+
 def _bot_link(call, worker_id: str) -> str:
     return f"https://t.me/{call('getMe')['result']['username']}?start={routing.LINK}{worker_id}"
 
@@ -413,6 +456,9 @@ def handle_message(call, chat_id, user_id, text: str, contact: str, ravi_chat: s
     command, rest = worker_only.command_name(text), text.split()[1:]
     if command == "/join" or command == "/start" and rest == ["join"]:
         _start(call, chat_id, ravi_chat)
+        return True
+    if command == "/start" and rest and rest[0].startswith(FORM):
+        _open_form(call, chat_id, rest[0][len(FORM):], contact, ravi_chat)
         return True
     if command == "/workers" and str(chat_id) == admin(ravi_chat):
         _list_workers(call, chat_id)
@@ -572,7 +618,7 @@ def _profile(doc: dict) -> dict:
     return {
         "name": name, "business": name, "trade": doc["trade"], "area": doc["area"], "upi_id": doc.get("upi") or "",
         "working_hours": {"days": doc["days"], "start": doc["hours"][0], "end": doc["hours"][1]},
-        "rate_card": card, "needs_site_visit": [], "auto_approve_limit": LIMIT,
+        "rate_card": card, "needs_site_visit": [], "auto_approve_limit": LIMIT, "listed": True,  # on /find: the summary they confirmed says so
         "knowledge": (f"## Services and labour price\n{prices}\nParts and materials are extra.\n"
                       f"## Area and working hours\n{name} works in: {doc['area']}. Days: {', '.join(doc['days'])}, {hours}.\n"
                       "## Payment\nPayment is due when the job is finished, directly to the worker.\n"

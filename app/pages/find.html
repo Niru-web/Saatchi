@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="{{{code}}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>{{title}}</title>
+<meta name="description" content="{{lead}}">
+<link rel="icon" href="data:,">
+<link rel="preload" href="{{{font}}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{{site.css}}}">
+<link rel="stylesheet" href="{{{page.css}}}">
+<script src="{{{page.js}}}" defer></script>
+</head>
+<body>
+{{{header}}}
+<main>
+  <div class="top">
+    <h1>{{h1}}</h1>
+    <p>{{lead}}</p>
+    <div id="search"{{{no_search}}}>
+      <label for="q">{{search}}</label>
+      <input id="q" type="search" maxlength="60" autocomplete="off" placeholder="{{search_h}}">
+    </div>
+    <nav class="jump"{{{no_search}}}>{{{links}}}</nav>
+  </div>
+  {{{sections}}}
+  <p id="nobody" class="none" role="status" hidden>{{nobody}}</p>
+  <section class="trade try">
+    <h2>{{sample}}: {{{sample_trade}}}</h2>
+    <ul class="cards">{{{sample_card}}}</ul>
+  </section>
+  <section class="you"><h2>{{you}}</h2><p><a class="go" href="/join?lang={{{lang}}}">{{join}}</a></p></section>
+</main>
+{{{footer}}}
+</body>
+</html>
