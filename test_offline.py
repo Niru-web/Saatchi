@@ -17,13 +17,13 @@ import contextlib
 import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, work_entry, worker_jobs, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, worker_day, worker_only, worker_reply, workers
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, worker_day, worker_only, worker_reply, workers
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
-from app import address_form, ticket
+from app import address_form, ticket, work_entry, worker_jobs
 import make_story
 import telegram_bot
 
