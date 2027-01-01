@@ -4,7 +4,7 @@ import json
 from google import genai
 from google.genai import types
 
-from . import bookings, config, language
+from . import bookings, config, language, storage
 from .context import ContextAssembler
 from .knowledge import KnowledgeStore
 from .memory import CustomerMemory
@@ -13,16 +13,36 @@ from .tools import DECLARATIONS, ToolRunner
 
 MAX_TOOL_ROUNDS = 5
 
+# When the AI model gives no answer. PASSED is only for when the worker really got the message
+PASSED, NOT_PASSED = "passed", "not_passed"
 _NOT_FINISHED = {
-    language.ENGLISH: "Sorry, I could not finish that. I have passed your message to {worker}.",
-    language.TANGLISH: "Sorry, ennaala adha mudikka mudiyala. Unga message-a {worker}-kitta solliten.",
-    language.TAMIL: "மன்னிக்கவும், என்னால் அதை முடிக்க முடியவில்லை. உங்கள் செய்தியை {worker} அவர்களிடம் சொல்லிவிட்டேன்.",
-    language.HINDI: "माफ़ कीजिए, मैं यह पूरा नहीं कर सका। मैंने आपका संदेश {worker} को भेज दिया है।",
+    language.ENGLISH: {
+        PASSED: "Sorry, I could not finish that. I have passed your message to {worker}.",
+        NOT_PASSED: "Sorry, I could not finish that. Please send it again in a few minutes.",
+    },
+    language.TANGLISH: {
+        PASSED: "Sorry, ennaala adha mudikka mudiyala. Unga message-a {worker}-kitta solliten.",
+        NOT_PASSED: "Sorry, ennaala adha mudikka mudiyala. Konjam neram kazhichu thirumba anuppunga.",
+    },
+    language.TAMIL: {
+        PASSED: "மன்னிக்கவும், என்னால் அதை முடிக்க முடியவில்லை. உங்கள் செய்தியை {worker} அவர்களிடம் சொல்லிவிட்டேன்.",
+        NOT_PASSED: "மன்னிக்கவும், என்னால் அதை முடிக்க முடியவில்லை. சில நிமிடங்கள் கழித்து மீண்டும் அனுப்புங்கள்.",
+    },
+    language.HINDI: {
+        PASSED: "माफ़ कीजिए, मैं यह पूरा नहीं कर सका। मैंने आपका संदेश {worker} को भेज दिया है।",
+        NOT_PASSED: "माफ़ कीजिए, मैं यह पूरा नहीं कर सका। कृपया कुछ मिनट बाद फिर से भेजिए।",
+    },
 }
 
 
+def not_finished_text(lang: str, passed: bool, worker_name: str) -> str:
+    return _NOT_FINISHED[lang][PASSED if passed else NOT_PASSED].format(worker=worker_name)
+
+
 class SaatchiAgent:
-    def __init__(self):
+    def __init__(self, pass_to_worker=None):
+        """pass_to_worker(name, sender, message) sends a message to the worker and returns True only if that worked."""
+        self.pass_to_worker = pass_to_worker
         if not config.GEMINI_API_KEY:
             raise RuntimeError("GEMINI_API_KEY is missing. Add it to the .env file.")
         self.client = genai.Client(api_key=config.GEMINI_API_KEY)
@@ -32,7 +52,21 @@ class SaatchiAgent:
         self.new_jobs = []  # job IDs booked in the last turn
         self.tools = [types.Tool(function_declarations=DECLARATIONS)]
 
-    def handle_message(self, raw_phone: str, message: str) -> str:
+    def _not_finished(self, record: dict, message: str, sender: str, runner: ToolRunner) -> str:
+        """The answer when the AI model gave none."""
+        if runner.booked:
+            # Booked before the model stopped: say so, or the customer books again. On Telegram the new job alert has their message
+            return "\n\n".join(bookings.text(bookings.BOOKED, runner.lang, self.worker["name"], storage.get("calendar", j))
+                               for j in runner.booked)
+        passed = False
+        try:
+            passed = bool(self.pass_to_worker and self.pass_to_worker(record.get("name") or "", sender, message))
+        except Exception as e:
+            print("Passing the message to the worker failed:", type(e).__name__)
+        return not_finished_text(runner.lang, passed, self.worker["name"])
+
+    def handle_message(self, raw_phone: str, message: str, sender: str = "") -> str:
+        """sender: how the worker can recognise or reach the customer, e.g. 'Meena (@meena)' or a phone number."""
         self.new_jobs = []
         phone = normalize_phone(raw_phone)
         record = self.memory.load(phone)
@@ -56,7 +90,11 @@ class SaatchiAgent:
         self.new_jobs = runner.booked
         reply = ""
         for _ in range(MAX_TOOL_ROUNDS):
-            resp = self.client.models.generate_content(model=config.GEMINI_MODEL, contents=contents, config=cfg)
+            try:
+                resp = self.client.models.generate_content(model=config.GEMINI_MODEL, contents=contents, config=cfg)
+            except Exception as e:  # e.g. the Gemini limit is reached (429), or no connection
+                print("AI model failed:", type(e).__name__, getattr(e, "code", ""))
+                break
             calls = resp.function_calls or []
             if not calls:
                 reply = (resp.text or "").strip()
@@ -80,18 +118,18 @@ class SaatchiAgent:
                 break
             contents.append(types.Content(role="user", parts=parts))
 
-        if not reply:
-            reply = _NOT_FINISHED[lang].format(worker=self.worker["name"])
-
-        if not runner.replies:
+        by_model = bool(reply) and not runner.replies
+        if by_model:
             reply = bookings.checked_reply(reply, phone, lang)
+        elif not reply:
+            reply = self._not_finished(record, message, sender, runner)
 
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)
         try:
             self.memory.save(record)
         except Exception as e:
-            if not runner.replies:
+            if by_model:
                 raise
             print("Saving the chat failed:", type(e).__name__)  # sync_jobs() corrects the memory next time
         return reply
