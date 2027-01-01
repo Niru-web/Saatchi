@@ -18,7 +18,7 @@ TALK = "talk"  # button data: write to the worker of this button from now on
 _TAG = re.compile(r"([a-z0-9][a-z0-9-]{1,39})~(.*)", re.DOTALL)
 
 
-def _save(chat_id, **changes) -> None:
+def save(chat_id, **changes) -> None:
     chat_id = str(chat_id)
     storage.create("people", {"id": chat_id})
     storage.change_if("people", chat_id, {}, changes)
@@ -48,11 +48,11 @@ def link_target(text: str) -> str | None:
 def become_customer(chat_id, worker_id: str) -> None:
     person = storage.get("people", str(chat_id)) or {}
     seen = [w for w in person.get("seen") or [] if w != worker_id]
-    _save(chat_id, worker=worker_id, seen=[*seen, worker_id][-20:], working=False)
+    save(chat_id, worker=worker_id, seen=[*seen, worker_id][-20:], working=False)
 
 
 def become_worker(chat_id) -> None:
-    _save(chat_id, working=True)
+    save(chat_id, working=True)
 
 
 def knows(chat_id) -> bool:
@@ -93,6 +93,12 @@ def _waits_for(chat_id: str, text: str, candidates: list[str], own: str) -> str:
             if post_job.waits_for(chat_id, text, is_paid, job_id, sure=n > 0):
                 return worker_id
     return ""
+
+
+def mark(data: str) -> str:
+    """Button data with the worker it is sent for. Ravi's has no mark."""
+    now = workers.current_id()
+    return data if now == workers.RAVI else f"{now}~{data}"
 
 
 def split_tap(query: dict) -> str:
@@ -144,7 +150,7 @@ def prepare(method: str, params: dict, ravi_chat: str) -> dict:
         for row in markup.get("inline_keyboard", []):
             for button in row:
                 if "callback_data" in button:
-                    button["callback_data"] = f"{now}~{button['callback_data']}"
+                    button["callback_data"] = mark(button["callback_data"])
         params["reply_markup"] = json.dumps(markup)
     return params
 

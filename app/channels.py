@@ -3,9 +3,10 @@
 The customer's ID (_id in "customers", "phone" in "calendar") says which channel it is:
     +123456789              Telegram, the chat ID
     web:<hash>              the website
-    whatsapp:+919876543210  WhatsApp
+    whatsapp:+919876543210  WhatsApp, or whatsapp:IN.<id> when WhatsApp does not show the number
 The address is the same without the "+": what Telegram calls chat_id, and what work records keep as customer_chat_id.
 """
+import re
 import urllib.error
 
 from .phone import normalize_phone
@@ -29,6 +30,8 @@ def customer_id(raw: str) -> str:
     """The ID for what a channel gives us: '+123', 'whatsapp:+91 98765 43210', 'web:<hash>' or a phone number."""
     raw = raw.strip()
     if raw.startswith(f"{WEB}:"):
+        return raw
+    if re.fullmatch(rf"{WHATSAPP}:[A-Z]{{2}}\.[A-Za-z0-9.]+", raw):
         return raw
     if raw.lower().startswith(f"{WHATSAPP}:"):
         return f"{WHATSAPP}:{normalize_phone(raw)}"

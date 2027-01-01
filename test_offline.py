@@ -17,7 +17,7 @@ import contextlib
 import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, worker_day, worker_only, worker_reply, workers
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, whatsapp, worker_day, worker_only, worker_reply, workers
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
@@ -3052,6 +3052,218 @@ def test_workers_keep_their_data_apart():
         storage.outside = workers.RAVI
 
 
+class _WhatsApp(_Site):
+    """The server with WhatsApp switched on. Meta is made up: nothing is really sent."""
+
+    SETTINGS = {"WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "111", "WHATSAPP_APP_SECRET": "secret", "WHATSAPP_VERIFY_TOKEN": "verify",
+                "WHATSAPP_TEMPLATE": "", "WHATSAPP_NUMBER": ""}
+
+    def __enter__(self):
+        from fastapi.testclient import TestClient
+        self.out, self.n, self.down = [], 0, False
+        self.patches = [mock.patch.multiple(config, **self.SETTINGS), mock.patch.object(whatsapp, "_api", self.api), mock.patch.dict(channels.senders),
+                        mock.patch.object(whatsapp, "_per_minute", limits.Window(1000, 60)),
+                        mock.patch.object(telegram_bot, "transcribe", lambda client, audio, mime: f"{audio.decode()} {mime}")]
+        [p.start() for p in self.patches]
+        self.agent.pass_to_worker = telegram_bot.pass_to_worker  # as main.py does
+        whatsapp.add_to(self.app, self.agent)
+        self.http = TestClient(self.app, base_url="https://saatchi.test")
+        return super().__enter__()
+
+    def __exit__(self, *_):
+        super().__exit__()
+        [p.stop() for p in reversed(self.patches)]
+
+    def api(self, url, data=None, content_type=""):
+        if self.down:
+            raise urllib.error.HTTPError("", 400, "", None, None)
+        if url.endswith("/111/messages"):
+            self.out.append(json.loads(data))
+            return b"{}"
+        if url.endswith("/111/media"):
+            assert b"%PDF" in data and "boundary=" in content_type
+            return b'{"id": "media1"}'
+        return b'{"url": "https://media", "mime_type": "audio/ogg; codecs=opus"}' if url.endswith("/voice1") else b"spoken words"
+
+    def post(self, value, secret="secret", field="messages", number="111"):
+        import hashlib
+        import hmac
+        body = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [{"field": field, "value": {
+            "metadata": {"phone_number_id": number}, **value}}]}]}).encode()
+        sign = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        return self.http.post("/webhook/whatsapp", content=body, headers={"X-Hub-Signature-256": sign}).status_code
+
+    def message(self, phone="919876543210", user_id="IN.1", text=None, at=None, **more):
+        self.n += 1
+        return {"contacts": [{"profile": {"name": "Meena", "username": "meena"}, "user_id": user_id}], "messages": [{
+            **({"from": phone} if phone else {}), "from_user_id": user_id, "id": f"wamid.{self.n}", "timestamp": str(int((at or datetime.now()).timestamp())),
+            **({"type": "text", "text": {"body": text}} if text else more)}]}
+
+    def say(self, text=None, **more) -> list:
+        """Returns what Meta was asked to send."""
+        self.out = []
+        assert self.post(self.message(text=text, **more)) == 200
+        return self.out
+
+    def choices(self) -> dict:
+        action = self.out[-1]["interactive"]["action"]
+        if "buttons" in action:
+            return {b["reply"]["title"]: b["reply"]["id"] for b in action["buttons"]}
+        return {r["title"]: r["id"] for r in action["sections"][0]["rows"]}
+
+    def tap(self, data, **more):
+        return self.say(type="interactive", interactive={"type": "button_reply", "button_reply": {"id": data, "title": "x"}}, **more)
+
+
+def _wa_text(message) -> str:
+    return (message.get("text") or message["interactive"]["body"])["body" if message["type"] == "text" else "text"]
+
+
+def test_whatsapp_webhook():
+    with _WhatsApp() as wa:
+        ask = {"hub.mode": "subscribe", "hub.verify_token": "verify", "hub.challenge": "123"}
+        assert wa.http.get("/webhook/whatsapp", params=ask).text == "123"
+        assert wa.http.get("/webhook/whatsapp", params={**ask, "hub.verify_token": "x"}).status_code == 403
+        # Only Meta, only messages, only our number
+        assert wa.post(wa.message(text="hi"), secret="other") == 403 and not wa.out
+        assert wa.post(wa.message(text="hi"), number="222") == wa.post(wa.message(text="hi"), field="calls") == 200 and not wa.out
+        # A message that comes again is answered once. An old one, from while the server was down, is not
+        again = wa.message(text="hi")
+        assert wa.post(again) == wa.post(again) == 200 and len(wa.out) == 1
+        assert not wa.say("hi", at=datetime.now() - timedelta(days=2))
+        assert not wa.say(type="reaction", reaction={"emoji": "x"})
+        assert wa.post({"statuses": [{"status": "failed", "errors": [{"code": 131047}]}]}) == 200
+        health = wa.http.get("/health/whatsapp").json()
+        assert health["ready"] and health["last_error"]["code"] == 131047 and "secret" not in str(health)
+        assert "Gemini" in wa.http.get("/privacy").text
+    with mock.patch.dict(channels.senders), _Site() as site, mock.patch.multiple(config, **dict.fromkeys(_WhatsApp.SETTINGS, "")):
+        from fastapi.testclient import TestClient
+        whatsapp.add_to(site.app, site.agent)  # not set up
+        http = TestClient(site.app, base_url="https://saatchi.test")
+        assert http.post("/webhook/whatsapp", content=b"{}").status_code == 503 and "whatsapp" not in channels.senders
+        assert http.get("/webhook/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": ""}).status_code == 403
+
+
+def test_whatsapp_customers():
+    """One number for all workers: the link says whose customer somebody is, and nobody is Ravi's by accident."""
+    with _WhatsApp() as wa:
+        storage.add("workers", {**workers.profile("ravi"), "id": "kumar", "name": "Kumar", "business": "Kumar Plumbing", "trade": "Plumber",
+                                "active": True, "chat_id": "888", "upi_id": "", "knowledge": "Plumber"})
+        storage.outside = None  # as on the real server
+        try:
+            me = "whatsapp:+919876543210"
+            assert "open the link" in _wa_text(wa.say("Fan repair venum")[0]) and not wa.model.called
+            wa.tap(wa.choices()["Try the sample"])
+            assert "Ravi Kumar" in _wa_text(wa.out[0]) and routing.of_message(me, "777") == "ravi"
+            assert list(wa.choices()) == ["English", "தமிழ்", "Tanglish", "हिन्दी"]  # four, so a list and not buttons
+            assert "link does not work" in _wa_text(wa.say("Hi w_nobody")[0]) and routing.of_message(me, "777") == "ravi"
+
+            wa.say("Hi w_kumar")
+            assert "Kumar's assistant" in _wa_text(wa.out[0])
+            english = wa.choices()["English"]
+            assert english == "kumar~lang:english" and "in English" in _wa_text(wa.tap(english)[0])
+            assert _wa_text(wa.say("Tap leaking")[0]) == "Hello there"
+            assert "98765" not in str(wa.model.call_args)  # the AI model does not get the number
+            wa.model.side_effect = TimeoutError()
+            wa.say("Can you come?")
+            to, alert = wa.sent[-1]
+            assert to == "888" and "Meena (+91 98765 43210)" in alert and "Can you come?" in alert
+            with workers.acting_for("kumar"):
+                assert storage.get("customers", me)["language"] == "english" and len(storage.get("customers", me)["turns"]) == 4
+            with workers.acting_for("ravi"):
+                assert storage.get("customers", me) is None
+
+            # The number is hidden later: the same customer. Somebody who never showed one is reached by the user ID
+            wa.say("Still there?", phone=None)
+            with workers.acting_for("kumar"):
+                assert len(storage.get("customers", me)["turns"]) == 6
+            assert wa.out[0]["to"] == "919876543210"
+            assert wa.say("Hi w_kumar", phone=None, user_id="IN.2")[0]["recipient"] == "IN.2"
+            wa.say("Hello", phone=None, user_id="IN.2")
+            assert "Meena (@meena)" in wa.sent[-1][1]
+            # A number without + that looks Indian, from Singapore
+            assert wa.say("hi", phone="6591234567", user_id="SG.1")[0]["to"] == "6591234567"
+
+            # The worker is switched off
+            storage.change_if("workers", "kumar", {}, {"active": False})
+            assert "not taking messages" in _wa_text(wa.say("Hello")[0])
+            with mock.patch.object(config, "WHATSAPP_NUMBER", "+91 90000 00000"):
+                assert signup._links(lambda *_: {"result": {"username": "b"}}, "kumar").endswith("https://wa.me/919000000000?text=Hi%20w_kumar")
+            assert "wa.me" not in signup._links(lambda *_: {"result": {"username": "b"}}, "kumar")
+        finally:
+            storage.outside = workers.RAVI
+
+
+def test_whatsapp_messages():
+    """Booking, voice, the finished job and the 24 hours."""
+    me = "whatsapp:+919876543210"
+    with _WhatsApp() as wa:
+        wa.say("Hi w_ravi")
+        wa.tap("lang:english")
+        function = mock.Mock(args={"date": wa.day, "start_time": "10:00 AM", "service": "Fan install", "address": "12 Gandhi Street, Adyar", "items": ONE_FAN})
+        function.name = "book_job"
+        content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+        booking = mock.Mock(function_calls=[function], candidates=[mock.Mock(content=content)], text="")
+        storage.change_if("customers", me, {}, {"turns": [PRICE_SHOWN]})
+        wa.model.side_effect = lambda **_: booking
+        confirmed = _wa_text(wa.say("Yes, book it")[0])
+        alert, = wa.to_worker("NEW JOB")
+        assert "confirmed" in confirmed and "Phone: +91 98765 43210 (WhatsApp)" in alert, (confirmed, alert)
+        job = bookings.upcoming(me)[0]["id"]
+
+        # Buttons: the same address as last time
+        function.args = {**function.args, "start_time": "3:00 PM", "service": "Switch", "items": [{"service_key": "switch_socket", "quantity": 1}]}
+        wa.say("And a switch")
+        for _ in range(3):  # price, address: whatever is asked, by buttons or "yes"
+            if len(bookings.upcoming(me)) == 2:
+                break
+            wa.tap(wa.choices()["Same address"]) if wa.out[-1]["type"] == "interactive" else wa.say("Yes")
+        assert len(bookings.upcoming(me)) == 2, wa.out
+
+        wa.model.side_effect = lambda **p: mock.Mock(function_calls=[], text="Heard: " + p["contents"][-1].parts[0].text)
+        assert _wa_text(wa.say(type="audio", audio={"id": "voice1"})[0]) == "Heard: spoken words audio/ogg"
+        with mock.patch.object(telegram_bot, "transcribe", side_effect=TimeoutError()):
+            assert "passed your message" in _wa_text(wa.say(type="audio", audio={"id": "voice1"})[0]) and "voice note" in wa.sent[-1][1]
+        assert "only text and voice" in _wa_text(wa.say(type="image", image={"id": "i"})[0])
+        assert "only Ravi Kumar" in _wa_text(wa.say("/summary")[0])
+
+        # Done, CONFIRM with the invoice, PAID
+        wa.out = []
+        assert telegram_bot.handle_command("777", "777", f"/done {job} 700 ok", "Ravi Kumar") and "CONFIRM" in _wa_text(wa.out[0])
+        pdf, text = wa.say("CONFIRM")
+        assert pdf["document"] == {"id": "media1", "filename": f"INV-{job}.pdf"} and "700" in _wa_text(text)
+        assert "told Ravi Kumar" in _wa_text(wa.say("PAID")[0]) and wa.to_worker(f"PAID {job}")
+        wa.out = []
+        telegram_bot.handle_command("777", "777", f"PAID {job}", "Ravi Kumar")
+        assert "rating" in _wa_text(wa.out[0]) and "5/5" in _wa_text(wa.say("5 Super work")[0])
+
+        # More than 24 hours later: only with a template, and the worker is told when that is missing
+        old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+        storage.change_if("people", me, {}, {"wrote_at": old})
+        wa.out = []
+        bot = _Bot()
+        for template in ("", "booking_update"):
+            with mock.patch.object(config, "WHATSAPP_TEMPLATE", template):
+                with mock.patch.multiple(telegram_bot, call=bot.call, TOKEN="x", WORKER_CHAT_ID="777"):
+                    bot.calls = []
+                    telegram_bot.pass_to_worker("Meena", "", "hi", me)
+                bot.tap(bot.buttons()["💬 Reply"])
+                bot.say(777, "I will\ncome")
+                bot.tap(bot.buttons()["✅ Anuppu"])
+                edited = [p["text"] for m, _, p in bot.calls if m == "editMessageText"][0]
+                assert ("24 mani" in edited and not wa.out) if not template else "✅ Anuppiten" in edited, edited
+        sent, = wa.out
+        words = [p["text"] for p in sent["template"]["components"][0]["parameters"]]
+        assert sent["template"]["name"] == "booking_update" and words[0] == "Ravi Kumar" and words[1].endswith("I will come")
+
+        # Long choices do not fit on buttons
+        storage.change_if("people", me, {}, {"wrote_at": datetime.now(timezone.utc).isoformat()})
+        wa.out = []
+        whatsapp.send(me, "**Hi**", json.dumps({"inline_keyboard": [[{"text": "A title with more than 24 letters", "callback_data": "x"}]]}))
+        row, = wa.out[0]["interactive"]["action"]["sections"][0]["rows"]
+        assert row == {"id": "x", "title": "A title with more than 2", "description": "A title with more than 24 letters"} and _wa_text(wa.out[0]) == "*Hi*"
+
+
 def test_workers_every_entrance_says_whose_data():
     """As on the real server, where nothing works outside acting_for(): the bot, the website and the reminders."""
     _reset_data()
@@ -3144,4 +3356,5 @@ if __name__ == "__main__":
     test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
     test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
+    test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()
     print("All offline tests passed")

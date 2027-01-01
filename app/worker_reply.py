@@ -147,6 +147,9 @@ def _finish(call, answer_id: str, action: str, worker_name: str) -> tuple[str, s
         _deliver(call, customer, answer["text"], worker_name)
     except Exception as e:
         if channels.cannot_deliver(e):
+            if channels.of(customer) == channels.WHATSAPP:
+                return "Poga mudiyala.", ("❌ WhatsApp-la message poga mudiyala. Customer kadaisiya ezhudhi 24 mani neram aagi irundha "
+                                          f"WhatsApp vidaadhu. Avangala phone-la koopidunga.\n\n{shown}")
             return "Poga mudiyala.", f"❌ Customer-ku message poga mudiyala. Avanga bot-a block panni irukkalaam.\n\n{shown}"
         print("Worker reply failed:", type(e).__name__)
         storage.release("worker_replies", answer_id, "closed")

@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import address_check, address_form, bookings, config, contact_check, language, same_service
+from . import address_check, address_form, bookings, channels, config, contact_check, language, same_service
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -125,7 +125,7 @@ def _job_lines(record: dict) -> list[str]:
 
 
 def _memory_block(record: dict) -> str:
-    lines = [f"Phone: {record['_id']}"]
+    lines = ["Phone: known to the worker" if channels.of(record["_id"]) == channels.WHATSAPP else f"Phone: {record['_id']}"]
     # The website promises that name and number from its form go only to the worker, so the AI model gets neither
     lines.append("Name: the worker has it. Do not ask for it" if record.get("contact") else f"Name: {record.get('name') or 'unknown'}")
     lines.append(f"Address: {record.get('address') or 'unknown'}")

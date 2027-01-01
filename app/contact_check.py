@@ -62,12 +62,21 @@ def spaced(phone: str) -> str:
     return f"+91 {phone[3:8]} {phone[8:]}"
 
 
+def whatsapp_number(customer_id: str) -> str:
+    """'' when WhatsApp did not show the number."""
+    number = customer_id.partition(":")[2]
+    return (spaced(number) if re.fullmatch(r"\+91\d{10}", number) else number) if number.startswith("+") else ""
+
+
 def needed(record: dict) -> bool:
     return channels.of(record["_id"]) == channels.WEB and not record.get("contact")
 
 
 def worker_line(record: dict | None) -> str:
-    """For the worker's messages, '' for customers of Telegram and WhatsApp."""
+    """For the worker's messages, '' for customers of Telegram."""
+    customer_id = (record or {}).get("_id") or ""
+    if channels.of(customer_id) == channels.WHATSAPP:
+        return f"Phone: {whatsapp_number(customer_id) or 'WhatsApp number-a kaamikkala'} (WhatsApp)"
     contact = (record or {}).get("contact")
     return f"Phone: {spaced(contact['phone'])} (website, not verified)" if contact else ""
 
