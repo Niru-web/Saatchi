@@ -13,6 +13,7 @@ from . import language, workers
 PAGES = Path(__file__).parent / "pages"
 HOME, CHAT, WORKER = "/", "/chat", "/ravi"
 BOT = "https://t.me/niru_saatchi_bot"
+ADDRESS = "https://saatchi.onrender.com"  # in messages
 _TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".webp": "image/webp"}
 FILES = {p.relative_to(PAGES).as_posix(): p for p in PAGES.rglob("*") if p.suffix in _TYPES}  # nothing else can be asked for
 

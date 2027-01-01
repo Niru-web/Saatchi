@@ -1,0 +1,20 @@
+# Asks the live bot whether it works. When it does not, this run fails, and GitHub sends an email about it.
+name: Is Saatchi working?
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Waits through a restart or a deploy, which take a few minutes
+      - run: |
+          for try in 1 2 3 4 5 6; do
+            if curl --silent --show-error --fail-with-body --max-time 90 https://saatchi.onrender.com/health/bot; then exit 0; fi
+            echo; sleep 60
+          done
+          echo "::error::Saatchi is not working. Open the Logs of the service on dashboard.render.com"
+          exit 1

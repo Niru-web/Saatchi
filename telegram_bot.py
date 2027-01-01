@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, work_entry, worker_day, worker_jobs, worker_only, worker_reply, workers
+from app import address_check, alerts, approvals, backup, bookings, channels, cleanup, consent, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, work_entry, worker_day, worker_jobs, worker_only, worker_reply, workers
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -84,8 +84,29 @@ def send_text(chat_id, text: str, buttons: str = "") -> None:
     call("sendMessage", chat_id=chat_id, text=text, **({"reply_markup": buttons} if buttons else {}))
 
 
+def admin_chat() -> str:
+    return signup.admin(WORKER_CHAT_ID)
+
+
+def tell_admin(text: str) -> None:
+    """For alerts.py. Not through call(): an alert belongs to no worker."""
+    if not admin_chat() or not _post("sendMessage", chat_id=admin_chat(), text=text[:4000]).get("ok"):
+        raise RuntimeError("the admin was not reached")
+
+
+def send_backup() -> bool:
+    return backup.send_now(send_file, admin_chat())
+
+
+cleanup.send_backup = send_backup
+
+
 def send_pdf(chat_id: str | int, pdf_path: Path, caption: str = "") -> dict:
     """Send generated PDF invoice directly on Telegram."""
+    return send_file(chat_id, pdf_path.name, pdf_path.read_bytes(), "application/pdf", caption)
+
+
+def send_file(chat_id: str | int, name: str, content: bytes, mime_type: str, caption: str = "") -> dict:
     url = "https://api.telegram.org/bot" + TOKEN + "/sendDocument"
     boundary = uuid.uuid4().hex
     lines = [
@@ -93,9 +114,9 @@ def send_pdf(chat_id: str | int, pdf_path: Path, caption: str = "") -> dict:
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n".encode(),
         (
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; "
-            f"filename=\"{pdf_path.name}\"\r\nContent-Type: application/pdf\r\n\r\n"
+            f"filename=\"{name}\"\r\nContent-Type: {mime_type}\r\n\r\n"
         ).encode(),
-        pdf_path.read_bytes(),
+        content,
         f"\r\n--{boundary}--\r\n".encode(),
     ]
     body = b"".join(lines)
@@ -157,7 +178,7 @@ def notify_worker(customer_msg: str, job_ids: list[str]):
         send_text(worker_chat(), alert, worker_jobs.keyboard([e for e in map(worker_jobs.open_job, job_ids) if e]))
         print("Worker alert sent!")
     except Exception as e:
-        print("Worker alert failed:", e)
+        print("Worker alert failed:", type(e).__name__)
 
 
 def pass_to_worker(name: str, sender: str, message: str, customer_id: str) -> bool:
@@ -199,6 +220,45 @@ def pass_voice_to_worker(chat_id, message: dict) -> bool:
     return pass_to_worker(name, sender_of(message.get("from") or {}), "(voice note, mela irukku)", f"+{chat_id}")
 
 
+def with_sample_note(agent: SaatchiAgent, chat_id, reply: str) -> str:
+    """A booking with the sample worker looks real, so the confirmation says that nobody comes."""
+    note = consent.sample_note(lang_of(chat_id)) if agent.new_jobs else ""
+    return f"{reply}\n\n{note}" if note else reply
+
+
+def ask_consent(chat_id, message: dict) -> bool:
+    """True when this customer has not agreed yet: then they are asked, and the message waits."""
+    customer = f"+{chat_id}"
+    if str(chat_id) == worker_chat() or not consent.needed(customer):
+        return False
+    consent.hold(customer, message)
+    text, buttons = consent.question(lang_of(chat_id, message.get("text") or ""))
+    call("sendMessage", chat_id=chat_id, text=text, reply_markup=buttons)
+    return True
+
+
+def handle_consent_tap(agent: SaatchiAgent, gemini_client, query: dict) -> None:
+    chat_id = query["message"]["chat"]["id"]
+    yes, customer = query["data"] == consent.YES, f"+{chat_id}"
+    if yes:
+        consent.give(customer)
+    held = consent.take_held(customer)
+    lang = lang_of(chat_id, " ".join(m.get("text") or "" for m in held))
+    words = consent.TEXTS[lang]
+    try:
+        call("answerCallbackQuery", callback_query_id=query["id"])
+        # Without the buttons, and with what they answered
+        call("editMessageText", chat_id=chat_id, message_id=query["message"].get("message_id"), disable_web_page_preview="true",
+             text=f"{consent.question(lang)[0]}\n\n{'✅ ' + words['yes'] if yes else '❌ ' + words['no']}")
+    except Exception as e:  # Telegram refuses this for an old tap
+        print("Closing the question failed:", type(e).__name__)
+    if not yes or not held:
+        call("sendMessage", chat_id=chat_id, text=words["again" if yes else "refused"])
+        return
+    for message in held:
+        handle_update(agent, gemini_client, {"message": message})
+
+
 def handle_booking_tap(agent: SaatchiAgent, query: dict) -> None:
     """The customer is the chat the buttons were sent to, never something in the button."""
     check = address_check if address_check.parse_tap(query) else same_service
@@ -215,7 +275,7 @@ def handle_booking_tap(agent: SaatchiAgent, query: dict) -> None:
         print("answerCallbackQuery failed:", type(e).__name__)
     if open_question:
         try:
-            call("sendMessage", chat_id=chat_id, text=reply, **({"reply_markup": agent.buttons} if agent.buttons else {}))
+            call("sendMessage", chat_id=chat_id, text=with_sample_note(agent, chat_id, reply), **({"reply_markup": agent.buttons} if agent.buttons else {}))
         finally:
             if agent.new_jobs:  # the worker must know, also when the customer's message failed
                 notify_worker(check.TEXTS[language.TANGLISH][answer], agent.new_jobs)
@@ -367,7 +427,7 @@ def finish_job(chat_id, job_id: str, amount: int, notes: str) -> None:
     try:
         channels.deliver(send_text, channels.from_address(rec["customer_chat_id"]), done_text(rec))
     except Exception as e:
-        print("Customer message failed:", e)
+        print("Customer message failed:", type(e).__name__)
         call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
         return
     if str(rec["customer_chat_id"]) != str(chat_id):
@@ -389,9 +449,9 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
     if update.get("callback_query"):
         query = update["callback_query"]
         try:
-            handle_tap(agent, query)
+            handle_tap(agent, query, gemini_client)
         except Exception as e:
-            print("Button error:", type(e).__name__, e)
+            print("Button error:", type(e).__name__)
         return
     message = update.get("message") or {}
     chat_id = (message.get("chat") or {}).get("id")
@@ -403,15 +463,19 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
 
     if voice and not text:
         try:
-            mime = voice.get("mime_type", "audio/ogg")
-            text = transcribe_voice(gemini_client, voice["file_id"], mime)
-            print("Voice:", text)
+            if voice_needs_consent(chat_id, message):  # before the AI model hears it
+                return
         except Exception as e:
-            print("Voice error:", e)
+            print("Consent check failed:", type(e).__name__)
             voice_not_heard(agent, chat_id, message)
             return
-    elif text:
-        print("Message:", text)
+        try:
+            mime = voice.get("mime_type", "audio/ogg")
+            text = transcribe_voice(gemini_client, voice["file_id"], mime)
+        except Exception as e:
+            print("Voice error:", type(e).__name__)
+            voice_not_heard(agent, chat_id, message)
+            return
 
     if not text:
         return
@@ -419,6 +483,8 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
     user = message.get("from") or {}
     try:
         if signup.handle_message(call, chat_id, user.get("id"), text, sender_of(user), WORKER_CHAT_ID, ask_model(gemini_client)):
+            return
+        if cleanup.handle_message(call, chat_id, user.get("id"), text, admin_chat()):
             return
         worker_id = routing.link_target(text)
         if worker_id is not None:
@@ -431,14 +497,24 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
             call("sendMessage", chat_id=chat_id, text=signup.CLOSED)
             return
     except Exception as e:
-        print("Routing error:", type(e).__name__, e)
+        print("Routing error:", type(e).__name__)
         try:
             call("sendMessage", chat_id=chat_id, text=error_text(PROBLEM, chat_id, text))
         except Exception as e2:
-            print("Send failed:", e2)
+            print("Send failed:", type(e2).__name__)
         return
     with workers.acting_for(worker_id):
         handle_text(agent, message, chat_id, text, ask_model(gemini_client))
+
+
+def voice_needs_consent(chat_id, message: dict) -> bool:
+    if signup.is_writing(chat_id):
+        return False
+    worker_id = routing.of_message(chat_id, WORKER_CHAT_ID)
+    if not routing.is_open(worker_id):
+        return False
+    with workers.acting_for(worker_id):
+        return ask_consent(chat_id, message)
 
 
 def open_link(chat_id, worker_id: str) -> None:
@@ -483,9 +559,12 @@ def ask_model(client):
     return ask
 
 
-def handle_tap(agent: SaatchiAgent, query: dict) -> None:
+def handle_tap(agent: SaatchiAgent, query: dict, gemini_client=None) -> None:
     user_id = (query.get("from") or {}).get("id")
     tap_chat = ((query.get("message") or {}).get("chat") or {}).get("id")
+    if cleanup.is_tap(query):
+        cleanup.handle_tap(call, query, admin_chat())
+        return
     if signup.is_tap(query):
         target = signup.handle_tap(call, query, WORKER_CHAT_ID)
         if target:
@@ -507,6 +586,8 @@ def handle_tap(agent: SaatchiAgent, query: dict) -> None:
                 routing.become_worker(tap_chat)
         if language_menu.is_tap(query):
             language_menu.handle_tap(call, query, from_worker and not routing.is_customer(tap_chat))
+        elif consent.is_tap(query):
+            handle_consent_tap(agent, gemini_client, query)
         elif address_check.parse_tap(query) or same_service.parse_tap(query):
             handle_booking_tap(agent, query)
         elif worker_day.is_leave_tap(query):
@@ -547,6 +628,11 @@ def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str, ask=None
                 call("sendMessage", chat_id=chat_id, text=signup.WORKER_HELP)
                 return
 
+        answer = cleanup.asked_by_customer(f"+{chat_id}", text)  # /deletemydata
+        if answer:
+            call("sendMessage", chat_id=chat_id, text=answer)
+            return
+
         # 1. Worker-only commands (/done, /notdone, /summary, PAID, leave): customers are refused
         if handle_command(str(chat_id), user_id, text, agent.worker["name"], sent_at):
             return
@@ -557,15 +643,17 @@ def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str, ask=None
             if pdf_path and pdf_path.exists():
                 send_pdf(chat_id, pdf_path, caption=f"📄 {pdf_path.stem}")
             call("sendMessage", chat_id=chat_id, text=post_reply)
-            print("Saatchi (Post-Job):", post_reply)
+            return
+
+        if ask_consent(chat_id, message if message.get("text") else {**message, "text": text}):
             return
     except Exception as e:
         # e.g. database not reachable: tell the user and keep the bot running
-        print("Command error:", type(e).__name__, e)
+        print("Command error:", type(e).__name__)
         try:
             call("sendMessage", chat_id=chat_id, text=error_text(PROBLEM, chat_id, text))
         except Exception as e2:
-            print("Send failed:", e2)
+            print("Send failed:", type(e2).__name__)
         return
 
     # 3. Normal AI Agent conversation (Inquiry -> Quote -> Booking)
@@ -573,41 +661,47 @@ def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str, ask=None
         reply = agent.handle_message(f"+{chat_id}", text, sender_of(message.get("from") or {}))
         buttons = {"reply_markup": agent.buttons} if agent.buttons else {}
     except Exception as e:
-        print("Agent error:", e)
+        print("Agent error:", type(e).__name__)
         reply, buttons = error_text(PROBLEM, chat_id, text), {}
 
     try:
-        call("sendMessage", chat_id=chat_id, text=reply, **buttons)
-        print("Saatchi:", reply)
+        call("sendMessage", chat_id=chat_id, text=with_sample_note(agent, chat_id, reply), **buttons)
         if agent.new_jobs:  # not for every reply with a job ID: that may be a cancelled one
             notify_worker(text, agent.new_jobs)
     except Exception as e:
-        print("Send failed:", e)
+        print("Send failed:", type(e).__name__)
+
+
+_reminders = None
 
 
 def main():
+    """main.py starts it again after an error, so the reminders must not be started twice."""
+    global _reminders
     if not TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing in .env")
     agent = SaatchiAgent(pass_to_worker)
     gemini_client = genai.Client(api_key=GEMINI_KEY)
     print("Saatchi Telegram bot (Full W1-W10 Loop) is running. Press Ctrl+C to stop.")
-    threading.Thread(
-        target=reminders.run_forever,
-        args=(send_text, worker_chat),
-        daemon=True,
-    ).start()
+    if not _reminders or not _reminders.is_alive():
+        _reminders = threading.Thread(target=reminders.run_forever, args=(send_text, worker_chat), daemon=True)
+        _reminders.start()
     offset = 0
     while True:
         try:
             updates = call("getUpdates", offset=offset, timeout=30,
                            allowed_updates='["message", "callback_query"]')["result"]
+            alerts.beat(alerts.TELEGRAM)
         except Exception as e:
-            print("Connection problem:", e)
+            print("Connection problem:", type(e).__name__, getattr(e, "code", ""))
             time.sleep(5)
             continue
         for update in updates:
             offset = update["update_id"] + 1
-            handle_update(agent, gemini_client, update)
+            try:
+                handle_update(agent, gemini_client, update)
+            except Exception as e:  # e.g. the answer could not be sent: one person must never stop the bot for everybody
+                print("Update failed:", type(e).__name__)
 
         # Runs at least every 30 seconds, so a request that could not be sent is tried again
         try:

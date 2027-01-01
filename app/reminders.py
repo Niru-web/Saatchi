@@ -1,5 +1,5 @@
 """Booking reminders for customers and the worker: the evening before the job, and 1 hour before it.
-The same loop sends the worker's morning summary (worker_day.py).
+The same loop sends the worker's morning summary (worker_day.py) and payment reminders (payments.py).
 
 run_forever() checks the calendar every minute. On Render's free plan it also visits the public URL of
 the app every 10 minutes, because Render stops a free service after 15 minutes without visitors.
@@ -11,7 +11,7 @@ from urllib.parse import quote
 from datetime import datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from . import channels, config, contact_check, language, storage, worker_day, worker_jobs, workers
+from . import alerts, channels, config, contact_check, language, payments, storage, worker_day, worker_jobs, workers
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -184,6 +184,10 @@ def _check_one(send, worker_chat) -> None:
     except Exception as e:
         print("Worker reminder check failed:", type(e).__name__)
     try:
+        payments.send_due(send)
+    except Exception as e:
+        print("Payment reminder check failed:", type(e).__name__)
+    try:
         worker_day.send_summary(send, worker_chat())
     except Exception as e:
         print("Morning summary failed:", type(e).__name__)
@@ -197,6 +201,7 @@ def run_forever(send, worker_chat):
             workers.for_each(lambda: _check_one(send, worker_chat))
         except Exception as e:
             print("Reading the workers failed:", type(e).__name__)
+        alerts.beat(alerts.REMINDERS)
         if time.monotonic() - last_visit >= KEEP_AWAKE_SECONDS:
             last_visit = time.monotonic()
             try:

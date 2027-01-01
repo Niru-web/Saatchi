@@ -122,6 +122,14 @@
       </div>
       <p id="move-note" class="note" role="status"></p>
     </form>
+    <dialog id="consent" aria-labelledby="consent-text">
+      <p id="consent-text" data-t="consent"></p>
+      <p><a href="/privacy" target="_blank" rel="noopener" data-t="privacy"></a></p>
+      <form method="dialog" class="row">
+        <button class="go" value="yes" data-t="agree"></button>
+        <button value="no" data-t="refuse"></button>
+      </form>
+    </dialog>
     <p id="status" class="note" role="status"></p>
     <p class="small own"><span data-t="private">{{private}}</span> <button type="button" id="change" class="link" data-t="change" hidden>{{change}}</button></p>
   </section>

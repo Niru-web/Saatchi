@@ -29,9 +29,10 @@ COLLECTIONS = {
     "workers": ("workers.json", "id"),  # everybody except Ravi, see workers.py
     "signups": ("signups.json", "id"),  # people who want to join, see signup.py
     "join_forms": ("join_forms.json", "id"),  # the sign-up form of the website, until Telegram is connected, see join_page.py
+    "system": ("system.json", "id"),  # the last backup and the last sign of life, see backup.py and alerts.py
     "people": ("people.json", "id"),  # whose customer somebody is on Telegram, see routing.py
 }
-GLOBAL = {"workers", "signups", "join_forms", "people"}  # not inside one worker's data
+GLOBAL = {"workers", "signups", "join_forms", "people", "system"}  # not inside one worker's data
 RAVI = "ravi"
 
 _scope = contextvars.ContextVar("worker")
@@ -229,6 +230,9 @@ class _MongoBackend:
     def delete(self, name, key):
         self.db[name].delete_one(self._one(name, key))
 
+    def snapshot(self):
+        return {name: list(self.db[name].find()) for name in [*COLLECTIONS, "meta"] if name not in ("join_forms", "system")}
+
     def find_customer_by_job(self, job_id):
         return self._clean("customers", self.db["customers"].find_one({"jobs.job_id": job_id, **self._mine("customers")}))
 
@@ -296,6 +300,11 @@ def delete(name: str, key: str) -> None:
 
 def find_customer_by_job(job_id: str) -> dict | None:
     return _backend().find_customer_by_job(job_id)
+
+
+def snapshot() -> dict[str, list[dict]] | None:
+    """Every document of every worker exactly as MongoDB has it, for backup.py. None for the JSON files."""
+    return _backend().snapshot() if config.MONGODB_URI else None
 
 
 def status() -> dict:

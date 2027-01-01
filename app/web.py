@@ -22,7 +22,7 @@ from pymongo.errors import PyMongoError
 import telegram_bot
 from app import address_form, bookings, ticket
 
-from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
+from . import address_check, approvals, calendar_tool, channels, cleanup, config, consent, contact_check, language, language_menu, limits
 from . import post_job, routing, same_service, signup, site, storage, web_chat, worker_only, worker_reply, workers
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
@@ -87,6 +87,7 @@ class _Sent(BaseModel):
     cid: str = Field(min_length=8, max_length=64)  # the same again when the page repeats a sending
     lang: str = language.ENGLISH  # of the page
     after: int = 0  # the newest message the page has
+    agreed: bool = False  # they said yes to the notice of consent.py
 
 
 class _Message(_Sent):
@@ -188,14 +189,20 @@ def add_to(app, agent) -> None:
             return None
         return _id_of(token) if web_chat.get(_id_of(token)) else None
 
-    def visitor(request: Request, response: Response, lang: str) -> str:
-        token, customer = request.cookies.get(cookie(), ""), known(request)
+    def visitor(request: Request, response: Response, body: _Sent) -> str:
+        """Nothing is saved for somebody who has not agreed: the page then shows the notice and sends the same again."""
+        token, customer, lang = request.cookies.get(cookie(), ""), known(request), body.lang
+        agreed = consent.given(web_chat.get(customer) if customer else None)
+        if not agreed and not body.agreed:
+            raise HTTPException(428, "consent")
         if not customer:
             if not new_visitors.take(_ip(request)):
                 raise _refuse(429, lang, "visitors")
             token = secrets.token_urlsafe(32)
             customer = _id_of(token)
             web_chat.create(customer)
+        if not agreed:
+            storage.change_if("web_chats", customer, {}, {"consent": consent.stamp()})
         response.set_cookie(cookie(), token, max_age=COOKIE_DAYS * 86400, secure=True, httponly=True, samesite="strict", path="/")
         return customer
 
@@ -291,8 +298,10 @@ def add_to(app, agent) -> None:
                 for k, v in worker["rate_card"].items()]
         all_texts = {lang: {**site.texts(worker, lang), "worker": worker_reply.FROM_WORKER[lang].format(worker=worker["name"])}
                      for lang in language.ALL}
+        notice = {lang: {"consent": "\n\n".join(filter(None, (consent.sample_note(lang), consent.notice(lang), consent.TEXTS[lang]["ask"]))),
+                         "agree": consent.TEXTS[lang]["yes"], "refuse": consent.TEXTS[lang]["no"], "privacy": consent.TEXTS[lang]["more"]} for lang in language.ALL}
         choices = {lang: {k: address_check.TEXTS[lang][k] for k in (address_check.SAME, address_check.OTHER)} for lang in language.ALL}
-        data = {"texts": {lang: {**all_texts[lang], **choices[lang]} for lang in language.ALL}, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params,
+        data = {"texts": {lang: {**all_texts[lang], **choices[lang], **notice[lang]} for lang in language.ALL}, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params,
                 "base": site.chat_url(worker)}
         return HTMLResponse(site.render("chat", worker, lang, site.CHAT, data=site.json_data(data)),
                             headers={"Cache-Control": "no-cache", "Vary": "Accept-Language"})
@@ -342,7 +351,7 @@ def add_to(app, agent) -> None:
     def choose_language(body: _Language, request: Request, response: Response):
         if body.lang not in language.ALL:
             raise HTTPException(422, "Unknown language")
-        customer = visitor(request, response, body.lang)
+        customer = visitor(request, response, body)
         check_buttons(customer, body.lang)
         language_menu.save(customer, body.lang)
         return answer(customer, body.after)
@@ -352,7 +361,7 @@ def add_to(app, agent) -> None:
         text = body.text.strip()
         if not text:
             raise HTTPException(422, "Empty message")
-        customer = visitor(request, response, body.lang)
+        customer = visitor(request, response, body)
 
         def not_handled(first: str, ai_hint: bool) -> tuple:
             texts = words(customer, text, body.lang)
@@ -363,6 +372,9 @@ def add_to(app, agent) -> None:
 
         def act():
             command = worker_only.command_name(text)
+            asked = cleanup.asked_by_customer(customer, text, body.lang if body.lang in language.ALL else "")
+            if asked:
+                return asked, "", None
             if command in language_menu.COMMANDS:
                 return language_menu.ASK, language_menu.buttons(), None
             # A finished job, in the same order as on Telegram: PAID, commands, CONFIRM and rating
@@ -419,7 +431,7 @@ def add_to(app, agent) -> None:
             address = saved_address(storage.get("customers", known(request) or ""))
             if not address or address != body.address:
                 raise HTTPException(422, page["pick_address"])
-        customer = visitor(request, response, body.lang)
+        customer = visitor(request, response, body)
         check_buttons(customer, body.lang)
         use_page_language(customer, body.lang)
         lang = language.of_customer(storage.get("customers", customer))
@@ -440,7 +452,7 @@ def add_to(app, agent) -> None:
         name, phone = contact_check.clean_name(body.name), contact_check.mobile(body.phone)
         if not name or not phone:
             raise HTTPException(422, contact_check.TEXTS[lang]["bad_phone" if name else "bad_name"])
-        customer = visitor(request, response, lang)
+        customer = visitor(request, response, body)
         check_buttons(customer, lang)
         use_page_language(customer, lang)
         return turn(customer, body, f"{name}, {contact_check.spaced(phone)}", tasks, lambda: (*agent.give_contact(customer, name, phone), ""))
@@ -452,7 +464,7 @@ def add_to(app, agent) -> None:
         label = next((b["text"] for b in buttons if b["data"] == body.data), None)
         if label is None:  # only a button that this chat showed, and only once
             return answer(customer, body.after)
-        visitor(request, response, body.lang)  # the cookie lasts longer
+        visitor(request, response, body)  # the cookie lasts longer
         check_buttons(customer, body.lang)
         query = {"data": body.data}
 
@@ -506,7 +518,7 @@ def add_to(app, agent) -> None:
             day = datetime.strptime(f"{body.date} {body.time}", "%Y-%m-%d %H:%M")
         except ValueError:
             raise HTTPException(422, "Not a date")
-        visitor(request, response, body.lang)
+        visitor(request, response, body)
         check_buttons(customer, body.lang)
         lang = language.of_customer(storage.get("customers", customer))
         shown = f"{site.TEXTS[lang]['move']}: {language.day_text(day, lang)}, {language.clock(body.time)}"

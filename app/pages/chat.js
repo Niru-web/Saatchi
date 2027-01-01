@@ -161,6 +161,13 @@ function setBusy(on) {
 
 // The same id again after a lost connection, so nothing is booked or sent twice
 const ids = {};
+let agreed = false, picked = false;  // picked: they chose a language before they agreed, so it is not saved yet
+function askConsent() {
+  const box = $("consent");
+  box.returnValue = "";
+  box.showModal();
+  return new Promise(done => box.addEventListener("close", () => done(agreed = box.returnValue === "yes"), {once: true}));
+}
 async function send(path, body, note = $("status")) {
   if (busy) return false;
   const key = path + JSON.stringify(body);
@@ -168,9 +175,15 @@ async function send(path, body, note = $("status")) {
   setBusy(true);
   let error = null, data = null;
   try {
-    data = await call(path, {...body, cid: ids[key], lang, after: newest});
+    data = await call(path, {...body, cid: ids[key], lang, after: newest, agreed});
   } catch (e) { error = e; }
   setBusy(false);
+  if (error && error.status === 428 && !agreed) {
+    if (path === CHAT + "/language") { picked = true; return true; }
+    if (!await askConsent()) return false;
+    if (picked) { picked = false; await send(CHAT + "/language", {}, note); }
+    return send(path, body, note);
+  }
   if (error) {
     note.textContent = error.said || t("offline");
     return false;

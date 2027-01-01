@@ -15,7 +15,7 @@ import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import channels, config, language, limits, routing, storage, worker_only, workers
+from . import channels, config, language, limits, routing, site, storage, worker_only, workers
 
 _TZ = ZoneInfo(config.TIMEZONE)
 EN, TA, TL, HI = language.ENGLISH, language.TAMIL, language.TANGLISH, language.HINDI
@@ -42,7 +42,7 @@ _HOUR_CHOICES = ["09:00-18:00", "08:00-20:00", "10:00-19:00"]
 
 ROLE = ("Welcome to Saatchi! What do you need?\nSaatchi-kku vanakkam! Ungalukku enna venum?\n"
         "Saatchi-க்கு வணக்கம்! உங்களுக்கு என்ன வேண்டும்?\nSaatchi में स्वागत है! आपको क्या चाहिए?\n\n"
-        "To book a worker, open the link that the worker gave you. The button below opens a sample electrician.")
+        f"To book a worker, open the link that the worker gave you, or find one: {site.ADDRESS}/find\nThe button below opens a sample electrician, only to try it.")
 _ROLE_BUTTONS = [("🛠 I am a worker: join Saatchi", "join:start"), ("🏠 I need work done (sample)", "join:customer")]
 CLOSED = ("This worker is not taking messages on Saatchi now.\nIndha worker ippo Saatchi-la illa.\n"
           "இந்த வேலையாள் இப்போது Saatchi-யில் இல்லை.\nयह कारीगर अभी Saatchi पर नहीं हैं।")

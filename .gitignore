@@ -14,3 +14,9 @@ data/workers.json
 data/signups.json
 data/people.json
 data/workers/
+
+# Customers' data. This repository is public, so none of it may be committed
+data/*.json
+!data/worker.json
+data/invoices/
+*.json.gz
