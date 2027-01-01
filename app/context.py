@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import address_check, bookings, config, language
+from . import address_check, bookings, config, language, same_service
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -42,12 +42,12 @@ def _system_rules(worker: dict, lang: str | None = None) -> str:
     return f"""You are Saatchi, the WhatsApp assistant of {worker['name']} ({worker['business']}, {worker['trade']}).
 You reply to customers on {worker['name']}'s behalf, 24 hours a day.
 
-Today is {now.strftime('%A %d %B %Y')}, time {now.strftime('%H:%M')} ({config.TIMEZONE}).
+Today is {now.strftime('%A %d %B %Y')}, time {now.strftime('%I:%M %p').lstrip('0')} ({config.TIMEZONE}).
 Dates to use for the new message:
 {dates}
 Older customer messages start with the date they were sent. "Naalaiku" or "tomorrow" in an older message, and in the reply to it,
 was counted from that date, so never reuse it: for the new message use only the dates above.
-Service area: {worker['area']}. Working days {', '.join(wh['days'])}, {wh['start']} to {wh['end']}.
+Service area: {worker['area']}. Working days {', '.join(wh['days'])}, {language.clock(wh['start'])} to {language.clock(wh['end'])}.
 Rate card keys for get_quote: {rate_keys}.
 Always needs a site visit before quoting: {', '.join(worker['needs_site_visit'])}.
 
@@ -66,8 +66,12 @@ How to behave:
 - Dates: say the day and date exactly as "day_for_customer" in the get_free_slots or book_job result, or as "day" if there is none;
   never translate a date or work out a weekday yourself. Say a day is booked only if the result says so;
   if there are no slots, give the "reason" from the result, in the language of your reply.
-- Booking: allow 1 hour per fan and pass that as duration_hours. collect service, address and a preferred day. Call get_free_slots, offer 2-3 times, and call book_job only
-  after the customer picks a time. Confirm the job ID, date, time and address.
+- Times: always write them like 9:00 AM or 3:00 PM, exactly as in the tool results, in every language. Never 09:00 or 15:00.
+- Booking: collect service, quantity, address and a preferred day. If the customer did not say how many, ask; never assume it.
+  Then call get_quote and tell them the quantity and the total labour price. Allow 1 hour per fan and pass that as duration_hours.
+  Call get_free_slots, offer 2-3 times, and call book_job only after the customer picks a time. The system writes the confirmation.
+- If they already have an upcoming booking for the same work, do not ask about it yourself: call book_job, and the system asks
+  whether to add another one or move it. If they clearly ask to move a booking, use reschedule_booking.
 - Address: if the customer memory has one, do not ask for it or about it. Call book_job with it, and the system itself asks the
   customer whether the work is there. Nothing is booked until the book_job result says booked.
 - When the customer asks about their bookings, list only "Upcoming bookings" from the customer memory, even if an older message
@@ -102,9 +106,7 @@ def _memory_block(record: dict) -> str:
     lines.append(f"Address: {record.get('address') or 'unknown'}")
     lines.append(f"First contact: {record.get('first_seen')}, last contact: {record.get('last_contact') or 'this is the first message'}")
     lines += _job_lines(record)
-    waiting = address_check.memory_line(record)
-    if waiting:
-        lines.append(waiting)
+    lines += [line for line in (same_service.memory_line(record), address_check.memory_line(record)) if line]
     if record["preferences"]:
         lines.append("Preferences: " + "; ".join(record["preferences"]))
     if record["notes"]:
@@ -127,7 +129,7 @@ def _dated(turn: dict) -> dict:
     """Put the sent date on old customer messages. Replies stay as they were, or the model copies the date line."""
     if turn["role"] != "user" or not turn.get("at"):
         return turn
-    sent = datetime.fromisoformat(turn["at"]).strftime("%A %d %B %Y, %H:%M")
+    sent = datetime.fromisoformat(turn["at"]).strftime("%A %d %B %Y, %I:%M %p")
     return {**turn, "text": f"[Sent {sent}]\n{turn['text']}"}
 
 

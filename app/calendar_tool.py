@@ -68,8 +68,8 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0, ignore_
 
 
 def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours: float,
-         service: str, address: str, details: str) -> dict:
-    """Book a slot after checking it is still free."""
+         service: str, address: str, details: str, quote: dict | None = None) -> dict:
+    """Book a slot after checking it is still free. quote: {items, labour_total or None}, kept with the booking."""
     with lock:
         available = free_slots(worker, date_str, duration_hours)
         if "error" in available:
@@ -88,6 +88,7 @@ def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours:
             "details": details,
             "status": "booked",
             "booked_at": datetime.now(_TZ).isoformat(timespec="seconds"),
+            **(quote or {}),
         }
         storage.add("calendar", event)
     return {"booked": True, "job_id": event["id"], "date": date_str, "time": start_hm, "service": service}

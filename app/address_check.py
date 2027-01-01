@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, language
+from . import bookings, config, language
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -93,7 +93,9 @@ def ask(record: dict, address: str, booking: dict) -> dict:
 
 
 def question(check: dict, lang: str) -> str:
-    return TEXTS[lang]["ask"].format(address=check["address"])
+    """With the price, so the customer always sees it before the booking is made."""
+    price = bookings.price_text(check["booking"].get("quote"), lang)
+    return f"{price}\n\n" * bool(price) + TEXTS[lang]["ask"].format(address=check["address"])
 
 
 def typed_answer(record: dict, message: str) -> str | None:
@@ -125,7 +127,7 @@ def memory_line(record: dict) -> str:
     if not check:
         return ""
     b = check["booking"]
-    job = f"{b['service']}, {b['date']} {b['start_time']}, duration_hours {b['duration_hours']}"
+    job = f"{b['service']}, {b['date']} {language.clock(b['start_time'])}, duration_hours {b['duration_hours']}"
     if check["status"] == CONFIRMED:
         return f"Address confirmed for the next booking: {check['address']}. Not booked yet, the time was taken: {job}"
     if check["status"] == DIFFERENT:

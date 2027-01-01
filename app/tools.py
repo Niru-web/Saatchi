@@ -1,10 +1,12 @@
 """Tools the agent can call. The customer's phone number is always supplied by the
 server from the incoming message, never by the model, so one customer can never act on another's record."""
+import re
+import unicodedata
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import address_check, bookings, calendar_tool, config, language, storage
+from . import address_check, bookings, calendar_tool, config, language, same_service, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -43,13 +45,17 @@ DECLARATIONS = [
             "type": "object",
             "properties": {
                 "date": {"type": "string", "description": "YYYY-MM-DD"},
-                "start_time": {"type": "string", "description": "HH:MM, 24-hour, one of the free slots"},
+                "start_time": {"type": "string", "description": "One of the free slots, e.g. 9:00 AM"},
                 "duration_hours": {"type": "number"},
                 "service": {"type": "string", "description": "Short name of the work, e.g. 'Ceiling fan installation x2'"},
                 "address": {"type": "string"},
+                "items": {**_QUOTE_ITEMS, "description": ("Every kind of work with the quantity the customer said. Use service_key "
+                                                          "\"other\" for work that is not on the rate card")},
+                "add_another": {"type": "boolean", "description": ("true only after the customer was asked and said they want "
+                                                                   "another booking besides the one they have")},
                 "details": {"type": "string", "description": "Anything the worker should know before arriving"},
             },
-            "required": ["date", "start_time", "service", "address"],
+            "required": ["date", "start_time", "service", "address", "items"],
         },
     },
     {
@@ -73,7 +79,7 @@ DECLARATIONS = [
             "properties": {
                 "job_id": {"type": "string", "description": "e.g. JOB-4E094E, from the customer memory"},
                 "date": {"type": "string", "description": "New date, YYYY-MM-DD"},
-                "start_time": {"type": "string", "description": "New start, HH:MM, 24-hour, one of the free slots"},
+                "start_time": {"type": "string", "description": "New start, one of the free slots, e.g. 9:00 AM"},
                 "reason": {"type": "string", "description": "Only if the customer said why"},
             },
             "required": ["job_id", "date", "start_time"],
@@ -137,7 +143,8 @@ class ToolRunner:
         self.phone = record["_id"]
         self.lang = lang
         self.booked = []   # job IDs booked in this turn
-        self.question = None  # the address question asked in this turn, see address_check.py
+        self.changed = False  # a booking was cancelled or moved in this turn
+        self.buttons = ""  # of a question asked in this turn, see address_check.py and same_service.py
         self.replies = []  # exact answers for the customer, used instead of the model's own words
 
     def run(self, name: str, args: dict) -> dict:
@@ -161,7 +168,12 @@ class ToolRunner:
         if "day" in free and self.lang in (language.TAMIL, language.HINDI):
             # So the model never has to translate a date itself
             free["day_for_customer"] = language.day_text(datetime.strptime(date, "%Y-%m-%d"), self.lang)
-        return free
+        return self._am_pm(free)
+
+    @staticmethod
+    def _am_pm(free: dict) -> dict:
+        """The model offers times exactly as it gets them."""
+        return {**free, "slots": [language.clock(s) for s in free["slots"]]} if "slots" in free else free
 
     def _confirmed_address(self, address: str) -> str | None:
         """The address to book, or None when the customer has to be asked first."""
@@ -178,8 +190,9 @@ class ToolRunner:
         saved = self.record.get("address") or ""
         if saved and (not address or address_check.similar(address, saved) and len(address) < len(saved)):
             address = saved  # the model often shortens it
-        self.question = address_check.ask(self.record, address, booking)
-        self.replies.append(address_check.question(self.question, self.lang))
+        check = address_check.ask(self.record, address, booking)
+        self.buttons = address_check.buttons(check, self.lang)
+        self.replies.append(address_check.question(check, self.lang))
         return {"booked": False, "reason": "the customer is being asked to confirm the address"}
 
     def answer_address(self, answer: str) -> str:
@@ -189,35 +202,107 @@ class ToolRunner:
             check["status"] = address_check.DIFFERENT
             return texts["new"]
         check["status"] = address_check.CONFIRMED
-        result = self._book_job(**check["booking"], address=check["address"])
-        if not result.get("booked"):
+        if not self._book(check["booking"], check["address"]).get("booked"):
             return texts["taken"]
-        return bookings.text(bookings.BOOKED, self.lang, self.worker["name"], storage.get("calendar", result["job_id"]))
+        return "\n\n".join(self.replies)
 
-    def _book_job(self, date, start_time, service, address="", duration_hours=1.0, details=""):
-        if self.question:
-            return {"booked": False, "reason": "the customer must first confirm the address of the other booking"}
+    def answer_service(self, answer: str) -> str:
+        """The customer wants another booking (same_service.ADD), or to move the one with this job ID. Returns the reply."""
+        check, texts = self.record["service_check"], same_service.TEXTS[self.lang]
+        booking = dict(check["booking"])
+        address = booking.pop("address")
+        if answer == same_service.ADD:
+            check["status"] = same_service.ADD
+            self._check_and_book(booking, address)
+            return "\n\n".join(self.replies) or texts["taken"]
+        result = self._reschedule_booking(booking["date"], booking["start_time"], answer)
+        if not self.replies and "upcoming_bookings" in result:  # cancelled or started in the meantime
+            return bookings.status_text(self.phone, self.lang)
+        return "\n\n".join(self.replies) or texts["taken"]
+
+    def _booking_quote(self, items) -> dict | None:
+        """{items, labour_total}, or None when the work or the quantity is missing. Never assumes a quantity.
+        The total is None when a part of the work is not on the rate card."""
+        try:
+            counts = [int(i["quantity"]) for i in items or []]
+            quote = self._get_quote(items or [])
+            others = [{"service_key": "other", "item": "Other work", "qty": n, "amount": None}
+                      for i, n in zip(items or [], counts) if i.get("service_key") not in self.worker["rate_card"]]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        if not counts or min(counts) < 1:
+            return None
+        return {"items": quote["lines"] + others, "labour_total": None if others else quote["labour_total"]}
+
+    def _price_was_shown(self, total: int) -> bool:
+        """Did the bot write this total to the customer within the last day?"""
+        since = (datetime.now(_TZ) - address_check.VALID_FOR).isoformat()
+        for turn in self.record.get("turns") or []:
+            if turn["role"] == "assistant" and turn.get("at", "") > since:
+                text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in turn["text"])
+                if re.search(rf"(?<![\d:-]){total}(?![\d:-])", re.sub(r"(?<=\d),(?=\d)", "", text)):
+                    return True
+        return False
+
+    def _book_job(self, date, start_time, service, address="", items=None, duration_hours=1.0, details="", add_another=False):
+        if self.buttons:
+            return {"booked": False, "reason": "the customer must first answer the question about the other booking"}
+        quote = self._booking_quote(items)
+        if quote is None:
+            return {"booked": False, "reason": "items with service_key and quantity are missing. If the customer did not say how "
+                                               "many, ask them. Never assume a quantity"}
+        check = same_service.current(self.record)
+        if add_another and check and check["status"] == same_service.ASKED:
+            check["status"] = same_service.ADD  # they answered the question in their own words
+        return self._check_and_book({"date": date, "start_time": language.clock24(start_time), "service": service, "quote": quote,
+                                     "duration_hours": float(duration_hours or 1.0), "details": details}, address)
+
+    def _check_and_book(self, booking: dict, address: str) -> dict:
+        """Book, or first ask the customer: another one or move the old one, then the address. Both only for a free time."""
+        free = calendar_tool.free_slots(self.worker, booking["date"], booking["duration_hours"])
+        if "error" in free:
+            return free
+        if booking["start_time"] not in free["slots"]:
+            result = {"booked": False, "reason": free.get("reason", "slot not free"),
+                      "free_slots": [language.clock(s) for s in free["slots"]]}
+            own = [e["id"] for e in bookings.upcoming(self.phone)
+                   if e["start"][:16] == f"{booking['date']}T{booking['start_time']}"]
+            if own:
+                result["reason"] = f"this customer already has {own[0]} at this time"
+            return result
+        quote = booking["quote"]
+        events = same_service.find(self.phone, booking["service"], quote["items"], self.worker["rate_card"])
+        if events and not same_service.may_add(self.record, events):
+            check = same_service.ask(self.record, events, {**booking, "address": address}, self.lang)
+            self.buttons = same_service.buttons(check, self.lang)
+            self.replies.append(check["text"])
+            return {"booked": False, "reason": "the customer is being asked whether to add another booking or move the old one"}
         confirmed = self._confirmed_address(address)
         if confirmed is None:
-            # Ask only about a time that can be booked
-            free = calendar_tool.free_slots(self.worker, date, float(duration_hours or 1.0))
-            if start_time in free.get("slots", []):
-                return self._ask_address(address, {"date": date, "start_time": start_time, "service": service,
-                                                   "duration_hours": float(duration_hours or 1.0), "details": details})
-        else:
-            address = confirmed
-        result = calendar_tool.book(self.worker, self.phone, date, start_time,
-                                    float(duration_hours or 1.0), service, address, details)
+            return self._ask_address(address, booking)
+        if quote["labour_total"] is not None and not self._price_was_shown(quote["labour_total"]):
+            return {"booked": False, "labour_total": quote["labour_total"],
+                    "reason": f"the customer has not seen the price yet. Tell them now: {bookings.price_text(quote, language.ENGLISH)}. "
+                              "Ask if you should book it, and call book_job only after they agree"}
+        return self._book(booking, confirmed)
+
+    def _book(self, booking: dict, address: str) -> dict:
+        """Everything was asked and answered. The confirmation is written here, not by the model."""
+        b = booking
+        result = calendar_tool.book(self.worker, self.phone, b["date"], b["start_time"], b["duration_hours"], b["service"],
+                                    address, b["details"], b.get("quote"))
         if result.get("booked"):
             self.booked.append(result["job_id"])
-            result["day_for_customer"] = language.day_text(datetime.strptime(date, "%Y-%m-%d"), self.lang)
             self.record["jobs"].append({
-                "job_id": result["job_id"], "date": date, "time": start_time,
-                "service": service, "address": address, "status": "booked",
+                "job_id": result["job_id"], "date": b["date"], "time": b["start_time"],
+                "service": b["service"], "address": address, "status": "booked",
             })
-            self.record.pop("address_check", None)  # the next booking is asked again
+            for check in ("address_check", "service_check"):  # the next booking is asked again
+                self.record.pop(check, None)
             if address:
                 self.record["address"] = address  # shown in the next question. Every job keeps its own address
+            self.replies.append(bookings.text(bookings.BOOKED, self.lang, self.worker["name"],
+                                              storage.get("calendar", result["job_id"])))
         return result
 
     def _cancel_booking(self, job_id="", reason=""):
@@ -225,9 +310,10 @@ class ToolRunner:
             bookings.cancel(self.phone, job_id, self.record.get("name") or "", reason), "Cancel")
 
     def _reschedule_booking(self, date, start_time, job_id="", reason=""):
+        start_time = language.clock24(start_time)
         return self._booking_changed(
             bookings.move(self.worker, self.phone, date, start_time, job_id, self.record.get("name") or "", reason),
-            f"Move to {date} {start_time}")
+            f"Move to {date} {language.clock(start_time)}")
 
     def _no_such_booking(self) -> dict:
         return {"reason": "this customer has no such upcoming booking. Ask which one they mean",
@@ -241,7 +327,7 @@ class ToolRunner:
             return {"changed": False, **self._no_such_booking()}
         if result == bookings.SLOT_NOT_FREE:
             return {"changed": False, "reason": "the new time is not free, the old booking is unchanged. Offer other times",
-                    "free_slots": res["free"]}
+                    "free_slots": self._am_pm(res["free"])}
         if result == bookings.SAME_TIME:
             return {"changed": False, "reason": "the booking is already at this time. Ask for the new time"}
         if result == bookings.TOO_LATE:
@@ -250,6 +336,8 @@ class ToolRunner:
                 self._escalate_to_worker("Customer asked less than 2 hours before the slot. It is still booked.",
                                          summary, kind="other")
         self.replies.append(bookings.text(result, self.lang, self.worker["name"], event, res.get("old_start", "")))
+        self.changed = True
+        self.record.pop("service_check", None)
         for job in self.record["jobs"]:
             if job["job_id"] == event["id"]:
                 bookings.update_job(job, event)
@@ -265,7 +353,7 @@ class ToolRunner:
                 continue
             amount = card[key]["price"] * qty
             total += amount
-            lines.append({"item": card[key]["label"], "qty": qty, "unit_price": card[key]["price"], "amount": amount})
+            lines.append({"service_key": key, "item": card[key]["label"], "qty": qty, "unit_price": card[key]["price"], "amount": amount})
         return {
             "lines": lines,
             "labour_total": total,

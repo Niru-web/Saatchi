@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, approvals, bookings, language, language_menu, reminders, storage, worker_day, worker_only
+from app import address_check, approvals, bookings, language, language_menu, reminders, same_service, storage, worker_day, worker_only
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -119,6 +119,9 @@ def booked_alert(customer_msg: str, job_ids: list[str]) -> str:
         name = (storage.get("customers", event["phone"]) or {}).get("name") or "Customer"
         lines += ["", f"Customer: {name}", f"Velai: {event['service']}", f"Neram: {bookings.when(event['start'])}",
                   f"Address: {event['address']}", f"Job ID: {job_id}"]
+        price = bookings.price_text(event, language.TANGLISH)
+        if price:
+            lines.append(price)
         if event.get("details"):
             lines.append(f"Note: {event['details'][:500]}")
     return "\n".join(lines)[:4000]
@@ -167,14 +170,15 @@ def pass_voice_to_worker(chat_id, message: dict) -> bool:
     return pass_to_worker(name, sender_of(message.get("from") or {}), "(voice note, mela irukku)")
 
 
-def handle_address_tap(agent: SaatchiAgent, query: dict) -> None:
+def handle_booking_tap(agent: SaatchiAgent, query: dict) -> None:
     """The customer is the chat the buttons were sent to, never something in the button."""
-    answer, check_id = address_check.parse_tap(query)
+    check = address_check if address_check.parse_tap(query) else same_service
+    answer, check_id = check.parse_tap(query)
     chat_id = query["message"]["chat"]["id"]
     try:
-        open_question, reply = agent.address_tap(f"+{chat_id}", answer, check_id)
+        open_question, reply = agent.booking_tap(f"+{chat_id}", check, answer, check_id)
     except Exception as e:  # e.g. database not reachable: the buttons stay, so they can tap again
-        print("Address answer failed:", type(e).__name__)
+        print("Booking answer failed:", type(e).__name__)
         open_question, reply = False, error_text(PROBLEM, chat_id)
     try:
         call("answerCallbackQuery", callback_query_id=query["id"], text="" if open_question else reply)
@@ -182,10 +186,10 @@ def handle_address_tap(agent: SaatchiAgent, query: dict) -> None:
         print("answerCallbackQuery failed:", type(e).__name__)
     if open_question:
         try:
-            call("sendMessage", chat_id=chat_id, text=reply)
+            call("sendMessage", chat_id=chat_id, text=reply, **({"reply_markup": agent.buttons} if agent.buttons else {}))
         finally:
             if agent.new_jobs:  # the worker must know, also when the customer's message failed
-                notify_worker(address_check.TEXTS[language.TANGLISH][answer], agent.new_jobs)
+                notify_worker(check.TEXTS[language.TANGLISH][answer], agent.new_jobs)
 
 
 def sender_of(user: dict) -> str:
@@ -346,8 +350,8 @@ def main():
                     from_worker = worker_only.is_worker(user_id, tap_chat, WORKER_CHAT_ID)
                     if language_menu.is_tap(query):
                         language_menu.handle_tap(call, query, from_worker)
-                    elif address_check.parse_tap(query):
-                        handle_address_tap(agent, query)
+                    elif address_check.parse_tap(query) or same_service.parse_tap(query):
+                        handle_booking_tap(agent, query)
                     elif worker_day.is_leave_tap(query):
                         worker_day.handle_tap(call, query, from_worker)
                     else:
