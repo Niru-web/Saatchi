@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from app import address_check, agent as agent_module, approvals, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -62,13 +62,15 @@ def test_calendar_and_quote():
     ds = d.isoformat()
     slots = calendar_tool.free_slots(worker, ds)["slots"]
     assert slots and slots[0] == "09:00", slots
-    record = {"_id": "+919000000009", "jobs": [], "address": None, "preferences": [], "notes": [], "open_tickets": []}
+    record = {"_id": "+919000000009", "jobs": [], "address": None, "preferences": [], "notes": [], "open_tickets": [],
+              "turns": [PRICE_SHOWN]}
     runner = ToolRunner(worker, record)
-    res = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "Fan install", "address": "Velachery"})
+    res = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "Fan install", "address": "Velachery",
+                                  "items": ONE_FAN})
     assert res["booked"], res
     assert "10:00" not in calendar_tool.free_slots(worker, ds)["slots"]
-    again = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "x", "address": "y"})
-    assert again["booked"] is False
+    again = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "x", "address": "y", "items": ONE_FAN})
+    assert again["booked"] is False and "already has" in again["reason"]
     q = runner.run("get_quote", {"items": [{"service_key": "fan_install", "quantity": 2}]})
     assert q["labour_total"] == 700 and not q["needs_worker_approval"]
     q2 = runner.run("get_quote", {"items": [{"service_key": "rewiring", "quantity": 1}]})
@@ -99,7 +101,7 @@ def test_relative_dates():
             {"role": "assistant", "text": "Naalaiku (Dec 30) free-a iruku", "at": "2026-12-29T19:26:35+05:30"}]}
         system, recent = context.ContextAssembler(worker, KnowledgeStore()).build(record, "Naalaiku kaalai 11 manikku")
     assert "naalaiku / naalai: Friday 01 January 2027 (tomorrow) = 2027-01-01" in system
-    assert recent[0]["text"] == "[Sent Tuesday 29 December 2026, 19:26]\nNaalaiku varamudiyuma?"
+    assert recent[0]["text"] == "[Sent Tuesday 29 December 2026, 07:26 PM]\nNaalaiku varamudiyuma?"
     assert recent[1]["text"] == "Naalaiku (Dec 30) free-a iruku"
     assert record["turns"][0]["text"] == "Naalaiku varamudiyuma?"  # the saved turn is not changed
 
@@ -314,6 +316,9 @@ def test_accidental_rating():
 
 
 PHONE = "+919000000009"
+ONE_FAN = [{"service_key": "fan_install", "quantity": 1}]
+# A booking is made only after the customer saw the price
+PRICE_SHOWN = {"role": "assistant", "text": "Labour Rs. 350 or Rs. 150", "at": "2099-01-01T10:00:00+05:30"}
 
 
 def _future_day(worker, days=7):
@@ -440,8 +445,9 @@ def test_agent_never_claims_a_change_that_did_not_happen():
         return agent.handle_message(PHONE, message)
 
     day = _future_day(worker).isoformat()
-    args = {"date": day, "start_time": "10:00", "service": "Fan", "address": "Adyar"}
-    assert turn("Naalaiku 10 mani", [("book_job", args)], "Booked!") == "Booked!" and len(agent.new_jobs) == 1
+    args = {"date": day, "start_time": "10:00", "service": "Fan", "address": "Adyar", "items": ONE_FAN}
+    assert "Labour Rs. 350" in turn("Fan evlo?", "Labour Rs. 350")
+    assert "JOB-" in turn("Naalaiku 10 mani", [("book_job", args)]) and len(agent.new_jobs) == 1
     job = agent.new_jobs[0]
 
     def status():
@@ -470,7 +476,7 @@ def test_agent_never_claims_a_change_that_did_not_happen():
     # Moving to a time that is not free
     calendar_tool.book(worker, "+1234567890", day, "12:00", 1, "x", "y", "")
     move = {"job_id": job, "date": day, "start_time": "12:00"}
-    assert "12:00 is taken" in turn("12 manikku maathunga", [("reschedule_booking", move)], "12:00 is taken")
+    assert "12:00 PM is taken" in turn("12 manikku maathunga", [("reschedule_booking", move)], "12:00 is taken")
     # The real move and cancel, in the customer's language, and still told when saving the chat fails
     reply = turn("Please move my booking to 3 PM", [("reschedule_booking", {**move, "start_time": "15:00"})])
     assert "Your booking is moved" in reply and "3:00 PM" in reply and "10:00 AM" in reply and agent.new_jobs == []
@@ -804,11 +810,13 @@ def _check_storage():
     memory = CustomerMemory()
     record = memory.load("+919000000009")
     record["name"] = "Meena"
+    record["turns"].append({**PRICE_SHOWN, "at": datetime.now(calendar_tool._TZ).isoformat()})
     runner = ToolRunner(worker, record)
     d = date.today() + timedelta(days=7)
     while d.strftime("%a") not in worker["working_hours"]["days"]:
         d += timedelta(days=1)
-    job = runner.run("book_job", {"date": d.isoformat(), "start_time": "10:00", "service": "Fan", "address": "Adyar"})
+    job = runner.run("book_job", {"date": d.isoformat(), "start_time": "10:00", "service": "Fan", "address": "Adyar",
+                                  "items": ONE_FAN})
     res = runner.run("escalate_to_worker", {"kind": "job", "reason": "Above limit", "summary": "15 fans",
                                             "items": [{"service_key": "fan_install", "quantity": 15}]})
     assert res["sent_to_worker"], res
@@ -1068,11 +1076,13 @@ def test_ai_language():
     day = _future_day(worker)
     for lang in language.ALL:
         free = ToolRunner(worker, CustomerMemory().load(PHONE), lang).run("get_free_slots", {"date": day.isoformat()})
-        assert free["date"] == day.isoformat() and free["slots"] == calendar_tool.free_slots(worker, day.isoformat())["slots"]
+        assert free["date"] == day.isoformat() and [language.clock24(s) for s in free["slots"]] == calendar_tool.free_slots(
+            worker, day.isoformat())["slots"]
         assert free.get("day_for_customer") == (language.day_text(day, lang) if lang in ("tamil", "hindi") else None)
-        booked = ToolRunner(worker, CustomerMemory().load(PHONE), lang).run("book_job", {
-            "date": day.isoformat(), "start_time": free["slots"][0], "service": "Fan", "address": "Adyar"})
-        assert booked["day_for_customer"] == language.day_text(day, lang) and booked["date"] == day.isoformat()
+        runner = ToolRunner(worker, {**CustomerMemory().load(f"+91900000000{language.ALL.index(lang)}"), "turns": [PRICE_SHOWN]}, lang)
+        booked = runner.run("book_job", {"date": day.isoformat(), "start_time": free["slots"][0], "service": "Fan", "address": "Adyar",
+                                         "items": ONE_FAN})
+        assert language.day_text(day, lang) in runner.replies[0] and booked["date"] == day.isoformat()
     assert language.day_text(date(2027, 1, 5), "hindi") == "5 जनवरी (मंगलवार)"
     assert language.day_text(date(2027, 1, 5), "tamil") == "5 ஜனவரி (செவ்வாய்)"
 
@@ -1136,9 +1146,9 @@ def test_unanswered_message_goes_to_the_worker():
     day = _future_day(worker)
     for hour, lang in enumerate(language.ALL, 10):
         _reset_data()  # a first booking: a returning customer is asked about the address instead
-        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang})
+        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang, "turns": [PRICE_SHOWN]})
         reply = turn(message, tool("book_job", {"date": day.isoformat(), "start_time": f"{hour}:00", "service": "Light",
-                                                "address": "Adyar"}), limit)
+                                                "address": "Adyar", "items": [{"service_key": "light_install", "quantity": 1}]}), limit)
         event = storage.get("calendar", agent.new_jobs[0])
         assert event["id"] in reply and bookings.when(event["start"], lang) in reply and not sent, reply
         assert language.detect(reply) == lang
@@ -1210,8 +1220,13 @@ def test_returning_customer_confirms_the_address():
         assert agent.client.models.generate_content.call_count == len(steps), message
         return reply
 
-    def job(at, address=old):
-        return {"date": day, "start_time": at, "service": "Fan", "address": address}
+    work = {"09": ("fan_install", "Fan"), "10": ("light_install", "Light"), "11": ("mcb_replace", "MCB"), "12": ("switch_replace", "Switch"),
+            "13": ("inverter_install", "Inverter"), "14": ("new_point_wiring", "Wiring")}
+
+    def job(at, address=old, kind=""):
+        """Different work every hour, so only the address is asked."""
+        key, service = work[kind or at[:2]]
+        return {"date": day, "start_time": at, "service": service, "address": address, "items": [{"service_key": key, "quantity": 1}]}
 
     def booked():
         return [(e["start"][11:16], e["address"]) for e in storage.all_docs("calendar")]
@@ -1219,14 +1234,14 @@ def test_returning_customer_confirms_the_address():
     def start(lang="english"):
         """A customer with one booking at the old address."""
         _reset_data()
-        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang})
-        assert turn("Book a fan at A-11, Premier Mills", job("09:00"), "Booked!") == "Booked!"  # the first one: not asked
+        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang, "turns": [PRICE_SHOWN]})
+        assert turn("Book a fan at A-11, Premier Mills", job("09:00")).count("JOB-") == 1  # the first one: not asked
         assert booked() == [("09:00", old)] and not agent.buttons
 
     def tap(n, buttons=None):
         data = json.loads(buttons or agent.buttons)["inline_keyboard"][0][n]["callback_data"]
         assert len(data) <= 64
-        return agent.address_tap(PHONE, *address_check.parse_tap({"data": data}))
+        return agent.booking_tap(PHONE, address_check, *address_check.parse_tap({"data": data}))
 
     # Every language: asked with two buttons, nothing booked. Same address: booked at once, and only once
     for lang in language.ALL:
@@ -1245,8 +1260,8 @@ def test_returning_customer_confirms_the_address():
         answered, reply = tap(1)
         assert answered and language.detect(reply) == lang and len(booked()) == 2
         assert turn("How long will it take?", "One hour.") == "One hour." and len(booked()) == 2
-        assert "NOT BOOKED YET: Fan" in context._memory_block(CustomerMemory().load(PHONE))
-        assert turn("5 Gandhi Street, Adyar", job("11:00", new), "Booked!") == "Booked!"
+        assert "NOT BOOKED YET: MCB" in context._memory_block(CustomerMemory().load(PHONE))
+        assert turn("5 Gandhi Street, Adyar", job("11:00", new)).count("JOB-") == 1
         assert booked() == [("09:00", old), ("10:00", old), ("11:00", new)]
         # Each one keeps its own address, also in the memory and on the invoice
         record = CustomerMemory().load(PHONE)
@@ -1263,7 +1278,7 @@ def test_returning_customer_confirms_the_address():
     tap(1)
     assert old in turn("hmm", job("10:00")) and len(booked()) == 1
     # A new address typed instead of a tap
-    assert turn("No, at 5 Gandhi Street, Adyar", job("10:00", new), "Booked!") == "Booked!" and booked()[-1] == ("10:00", new)
+    assert turn("No, at 5 Gandhi Street, Adyar", job("10:00", new)).count("JOB-") == 1 and booked()[-1] == ("10:00", new)
 
     # Typed answers, without the AI model. "yes" counts only right after the question
     for same, other in (("Same address.", "different"), ("yes", "No"), ("aama", "vera address"), ("அதே முகவரி", "வேறு முகவரி"),
@@ -1285,7 +1300,7 @@ def test_returning_customer_confirms_the_address():
     calendar_tool.book(worker, "+1234567890", day, "10:00", 1, "x", "y", "")
     answered, reply = tap(0)
     assert answered and "nothing is booked" in reply and agent.new_jobs == [] and len(booked()) == 2
-    assert turn("12 then", job("12:00"), "Booked!") == "Booked!" and booked()[-1] == ("12:00", old)
+    assert turn("12 then", job("12:00", kind="10")).count("JOB-") == 1 and booked()[-1] == ("12:00", old)
     # A time that is not free is not asked about, and an answer is not valid for ever
     assert turn("10 AM", job("10:00"), "Not free") == "Not free" and not agent.buttons
     turn("1 PM", job("13:00"))
@@ -1311,15 +1326,156 @@ def test_returning_customer_confirms_the_address():
             telegram_bot, "call", lambda method, **p: sent.append((method, str(p.get("chat_id")), p["text"]))):
         count = len(booked())
         with mock.patch.object(storage, "get", side_effect=TimeoutError()):
-            telegram_bot.handle_address_tap(agent, query)
+            telegram_bot.handle_booking_tap(agent, query)
         assert [m for m, _, _ in sent] == ["answerCallbackQuery"] and len(booked()) == count
         sent.clear()
-        telegram_bot.handle_address_tap(agent, query)
+        telegram_bot.handle_booking_tap(agent, query)
         assert [(m, c) for m, c, _ in sent[1:]] == [("sendMessage", PHONE[1:]), ("sendMessage", "777")], sent
         assert old in sent[2][2] and "2:00 PM" in sent[2][2] and len(booked()) == count + 1
         sent.clear()
-        telegram_bot.handle_address_tap(agent, query)
+        telegram_bot.handle_booking_tap(agent, query)
         assert [m for m, _, _ in sent] == ["answerCallbackQuery"] and len(booked()) == count + 1
+
+
+def test_same_work_price_and_times():
+    """Already booked for the same work: add or move. Quantity and price before every booking. 9:00 AM in every language."""
+    worker = json.loads((_real_data / "worker.json").read_text(encoding="utf-8"))
+    day = _future_day(worker).isoformat()
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+
+    def turn(message, *steps):
+        """A step is the model's text, or (tool, arguments). Returns (reply, results the model got)."""
+        answers, results = [], []
+        for step in steps:
+            function = mock.Mock(args=None if isinstance(step, str) else step[1])
+            function.name = step[0]
+            content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+            answers.append(mock.Mock(function_calls=[] if isinstance(step, str) else [function], candidates=[mock.Mock(content=content)],
+                                     text=step if isinstance(step, str) else ""))
+        agent.client.models.generate_content = mock.Mock(side_effect=answers)
+        run = agent_module.ToolRunner.run
+
+        def spy(self, name, args):
+            results.append(run(self, name, args))
+            return results[-1]
+        with mock.patch.object(agent_module.ToolRunner, "run", spy):
+            return agent.handle_message(PHONE, message), results
+
+    def book(at, quantity=2, key="fan_install", service="Fan installation", **more):
+        return "book_job", {"date": day, "start_time": at, "service": service, "address": "Adyar",
+                            "items": [{"service_key": key, "quantity": quantity}], **more}
+
+    def booked():
+        return [e["start"][11:16] for e in storage.all_docs("calendar") if e["status"] == "booked"]
+
+    def tap(n, check=same_service):
+        data = json.loads(agent.buttons)["inline_keyboard"]
+        data = [b for row in data for b in row][n]["callback_data"]
+        assert len(data.encode()) <= 64
+        return agent.booking_tap(PHONE, check, *check.parse_tap({"data": data}))
+
+    for lang in language.ALL:
+        _reset_data()
+        storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang})
+        # Without a quantity nothing is booked, and it is never taken as 1
+        for items in (None, [], [{"service_key": "fan_install"}], [{"service_key": "fan_install", "quantity": 0}],
+                      [{"service_key": "fan_install", "quantity": "some"}]):
+            _, results = turn("Fan", ("book_job", {**book("10:00 AM")[1], "items": items}), "How many?")
+            assert "quantity" in results[0]["reason"] and booked() == [], items
+        # The price first, also when the model tries twice in the same turn
+        _, results = turn("2 fans at 10", book("10:00 AM"), book("10:00 AM"), "OK, book it?")
+        assert [r["booked"] for r in results] == [False, False] and results[1]["labour_total"] == 700 and booked() == []
+        turn("Hmm", "2 fans, Rs. 1,700 or JOB-700")  # another number
+        assert turn("yes", book("10:00 AM"), "?")[1][0]["booked"] is False
+        turn("Hmm", "2 x 350 = Rs. 700. Book it?")
+        reply, _ = turn("yes", book("10:00 AM"))
+        job = agent.new_jobs[0]
+        event = storage.get("calendar", job)
+        assert booked() == ["10:00"] and event["labour_total"] == 700 and event["items"][0]["qty"] == 2
+        assert all(w in reply for w in (job, "10:00 AM", "Rs. 700", "2 x Ceiling fan installation", "Adyar")), reply
+        assert language.detect(reply) == lang
+
+        # The same work again: shown, two buttons, nothing changed
+        reply, _ = turn("1 fan at 3 PM", book("3:00 PM", 1))
+        assert all(w in reply for w in (job, "10:00 AM", "3:00 PM")) and language.detect(reply) == lang, reply
+        assert booked() == ["10:00"] and agent.new_jobs == [] and agent.buttons.count("callback_data") == 2
+        assert "add_another" in context._memory_block(CustomerMemory().load(PHONE))
+        # Add another: then the address question with the new price, then booked
+        add = agent.buttons
+        answered, reply = tap(0)
+        assert answered and "Rs. 350" in reply and "Adyar" in reply and booked() == ["10:00"] and agent.buttons
+        assert language.detect(reply) == lang
+        answered, reply = tap(0, address_check)
+        assert answered and "Rs. 350" in reply and "3:00 PM" in reply and booked() == ["10:00", "15:00"]
+        agent.buttons = add
+        assert tap(0)[0] is False and len(booked()) == 2  # an old button
+
+        # Now there are two: one move button for each
+        turn("Fan at 4 PM", book("16:00", 1))
+        assert agent.buttons.count("callback_data") == 3
+        answered, reply = tap(2)
+        assert answered and "4:00 PM" in reply and booked() == ["10:00", "16:00"] and agent.new_jobs == [], reply
+        assert language.detect(reply) == lang
+
+    # Typed answers, without the AI model. "yes" is not clear, so it is asked again
+    for answer, times in (("Add another.", ["10:00"]), ("move it", ["15:00"]), ("maathunga", ["15:00"]), ("एक और", ["10:00"])):
+        _reset_data()
+        calendar_tool.book(worker, PHONE, day, "10:00", 1, "Ceiling fans x2", "Adyar", "")  # from before items were kept
+        reply, _ = turn("Fan at 3 PM", book("3:00 PM", 1))
+        assert "Ceiling fans x2" in reply
+        assert "Ceiling fans x2" in turn("yes", book("3:00 PM", 1))[0] and booked() == ["10:00"]
+        assert agent.handle_message(PHONE, answer) and booked() == times, answer
+    # In their own words: the model says so, but only after the question
+    _reset_data()
+    calendar_tool.book(worker, PHONE, day, "10:00", 1, "Fan", "Adyar", "")
+    reply, _ = turn("One more fan at 3 PM", book("3:00 PM", 1, add_another=True))
+    assert "JOB-" in reply and agent.buttons.count("svc:") == 2
+    turn("I want this one as well please", book("3:00 PM", 1, add_another=True))
+    assert agent.buttons.count("addr:") == 2 and booked() == ["10:00"]
+
+    # Other work, a past booking and another customer's are not asked about
+    for key, service in (("light_install", "Tube light fitting"), ("mcb_replace", "MCB")):
+        assert not same_service.find(PHONE, service, [{"service_key": key}], worker["rate_card"]), service
+    assert not same_service.find("+1234567890", "Fan", [{"service_key": "fan_install"}], worker["rate_card"])
+    # The same time again is the same booking, not a second one
+    _, results = turn("Fan at 10", book("10:00 AM", 1), "You have it already")
+    assert "already has JOB-" in results[0]["reason"] and "10:00 AM" not in results[0]["free_slots"]
+
+    # The new time, or the old booking, is gone when they answer
+    for check in ("slot", "booking"):
+        _reset_data()
+        old = calendar_tool.book(worker, PHONE, day, "10:00", 1, "Fan", "Adyar", "")["job_id"]
+        storage.add("customers", {**CustomerMemory().load(PHONE), "language": "english"})
+        turn("Fan at 3 PM", book("3:00 PM", 1))
+        if check == "slot":
+            calendar_tool.book(worker, "+1234567890", day, "15:00", 1, "x", "y", "")
+            assert "changed nothing" in tap(1)[1] and storage.get("calendar", old)["start"][11:16] == "10:00"
+        else:
+            bookings.cancel(PHONE, old)
+            assert "already cancelled" in tap(1)[1] and booked() == []
+
+    # Work that is not on the rate card is never given a price
+    quote = ToolRunner(worker, CustomerMemory().load(PHONE))._booking_quote([{"service_key": "fan_install", "quantity": 2},
+                                                                           {"service_key": "other", "quantity": 1}])
+    assert quote["labour_total"] is None
+    for lang in language.ALL:
+        text = bookings.price_text(quote, lang)
+        assert "2 x Ceiling fan installation" in text and "700" not in text and "Rs" not in text
+
+    # Times: in the slot list, in the rules, and in what the model writes
+    _reset_data()
+    for lang in language.ALL:
+        free = ToolRunner(worker, CustomerMemory().load(PHONE), lang).run("get_free_slots", {"date": day})
+        assert free["slots"][0] == "9:00 AM" and "3:00 PM" in free["slots"] and "15:00" not in free["slots"]
+    for text, expected in (("09:00, 10:00 or 15:30", "9:00 AM, 10:00 AM or 3:30 PM"), ("காலை 09:00 மணி", "காலை 9:00 AM மணி"),
+                           ("दोपहर 12:00 बजे", "दोपहर 12:00 PM बजे"), ("9:00 AM to 10:00 p.m.", "9:00 AM to 10:00 p.m."),
+                           ("3:00 or 02:00", "3:00 or 02:00"), ("JOB-1 2027-01-08 at 14:00.", "JOB-1 2027-01-08 at 2:00 PM.")):
+        assert turn("When?", text)[0] == expected, text
+    rules = agent.client.models.generate_content.call_args.kwargs["config"].system_instruction
+    assert "9:00 AM to 6:00 PM" in rules
+    for text, expected in (("9:00 AM", "09:00"), ("9 am", "09:00"), ("3:00 p.m.", "15:00"), ("12:00 PM", "12:00"), ("15:00", "15:00"), ("x", "x")):
+        assert language.clock24(text) == expected
 
 
 def test_hindi_ratings():
@@ -1422,4 +1578,5 @@ if __name__ == "__main__":
     test_chosen_language_in_every_message(); test_ai_language(); test_hindi_ratings(); test_invoice_pdf_stays_in_english()
     test_language_through_the_bot_loop(); test_unanswered_message_goes_to_the_worker()
     test_voice_note_goes_to_the_worker_when_it_cannot_be_read(); test_returning_customer_confirms_the_address()
+    test_same_work_price_and_times()
     print("All offline tests passed")

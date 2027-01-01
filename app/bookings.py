@@ -21,7 +21,7 @@ SLOT_NOT_FREE, SAME_TIME = "slot_not_free", "same_time"
 
 _TEXTS = {
     language.TANGLISH: {
-        BOOKED: "✅ Unga booking confirm aagiduchu.\n\nVelai: {service}\nNeram: {when}\nAddress: {address}\nJob ID: {job_id}",
+        BOOKED: "✅ Unga booking confirm aagiduchu.\n\nVelai: {service}\nNeram: {when}\nAddress: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ Unga booking cancel aagiduchu.\n\nVelai: {service}\nNeram: {when}\nJob ID: {job_id}\n\n"
                    "Thirumba book pannanumna sollunga.",
         MOVED: "✅ Unga booking maathiyachu.\n\nVelai: {service}\nPazhaya neram: {old_when}\nPudhu neram: {when}\n"
@@ -34,7 +34,7 @@ _TEXTS = {
         "none": "Ippo booking-la endha maatramum pannala. Ungalukku varapora booking edhuvum illa.",
     },
     language.ENGLISH: {
-        BOOKED: "✅ Your booking is confirmed.\n\nWork: {service}\nTime: {when}\nAddress: {address}\nJob ID: {job_id}",
+        BOOKED: "✅ Your booking is confirmed.\n\nWork: {service}\nTime: {when}\nAddress: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ Your booking is cancelled.\n\nWork: {service}\nTime: {when}\nJob ID: {job_id}\n\n"
                    "Tell me if you want to book again.",
         MOVED: "✅ Your booking is moved.\n\nWork: {service}\nOld time: {old_when}\nNew time: {when}\nJob ID: {job_id}",
@@ -46,7 +46,7 @@ _TEXTS = {
         "none": "I have not changed any booking just now. You have no upcoming bookings.",
     },
     language.TAMIL: {
-        BOOKED: "✅ உங்கள் புக்கிங் உறுதி செய்யப்பட்டது.\n\nவேலை: {service}\nநேரம்: {when}\nமுகவரி: {address}\nJob ID: {job_id}",
+        BOOKED: "✅ உங்கள் புக்கிங் உறுதி செய்யப்பட்டது.\n\nவேலை: {service}\nநேரம்: {when}\nமுகவரி: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ உங்கள் புக்கிங் ரத்து செய்யப்பட்டது.\n\nவேலை: {service}\nநேரம்: {when}\nJob ID: {job_id}\n\n"
                    "மீண்டும் புக் செய்ய வேண்டுமென்றால் சொல்லுங்கள்.",
         MOVED: "✅ உங்கள் புக்கிங் மாற்றப்பட்டது.\n\nவேலை: {service}\nபழைய நேரம்: {old_when}\nபுதிய நேரம்: {when}\n"
@@ -59,7 +59,7 @@ _TEXTS = {
         "none": "இப்போது எந்த புக்கிங்கையும் மாற்றவில்லை. உங்களுக்கு வரவிருக்கும் புக்கிங் எதுவும் இல்லை.",
     },
     language.HINDI: {
-        BOOKED: "✅ आपकी बुकिंग पक्की हो गई है।\n\nकाम: {service}\nसमय: {when}\nपता: {address}\nJob ID: {job_id}",
+        BOOKED: "✅ आपकी बुकिंग पक्की हो गई है।\n\nकाम: {service}\nसमय: {when}\nपता: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ आपकी बुकिंग रद्द हो गई है।\n\nकाम: {service}\nसमय: {when}\nJob ID: {job_id}\n\n"
                    "फिर से बुक करना हो तो बताइए।",
         MOVED: "✅ आपकी बुकिंग का समय बदल गया है।\n\nकाम: {service}\nपुराना समय: {old_when}\nनया समय: {when}\n"
@@ -74,6 +74,27 @@ _TEXTS = {
 }
 
 
+_PRICE = {  # with and without a known total
+    language.TANGLISH: ("Ennikkai: {items}\nMotha labour: Rs. {total} (parts extra)",
+                       "Ennikkai: {items}\nLabour price neradiya paathu sollapadum."),
+    language.ENGLISH: ("Quantity: {items}\nTotal labour: Rs. {total} (parts extra)",
+                       "Quantity: {items}\nThe labour price is confirmed on site."),
+    language.TAMIL: ("எண்ணிக்கை: {items}\nமொத்த கூலி: Rs. {total} (பொருட்கள் தனி)",
+                       "எண்ணிக்கை: {items}\nகூலி நேரில் பார்த்த பிறகு உறுதி செய்யப்படும்."),
+    language.HINDI: ("संख्या: {items}\nकुल मज़दूरी: Rs. {total} (सामान अलग)",
+                       "संख्या: {items}\nमज़दूरी जगह देखकर तय होगी।"),
+}
+
+
+def price_text(quote: dict | None, lang: str) -> str:
+    """'Quantity: 2 x Ceiling fan installation / Total labour: Rs. 700'. '' for a booking from before prices were kept."""
+    if not (quote or {}).get("items"):
+        return ""
+    items = ", ".join(f"{i['qty']} x {i['item']}" for i in quote["items"])
+    known, unknown = _PRICE[lang]
+    return unknown.format(items=items) if quote["labour_total"] is None else known.format(items=items, total=quote["labour_total"])
+
+
 def when(start: str, lang: str = language.ENGLISH) -> str:
     """'2027-01-05T11:00:00+05:30' -> 'Tuesday 5 January, 11:00 AM'"""
     t = datetime.fromisoformat(start)
@@ -81,7 +102,8 @@ def when(start: str, lang: str = language.ENGLISH) -> str:
 
 
 def text(kind: str, lang: str, worker_name: str, event: dict, old_start: str = "") -> str:
-    return _TEXTS[lang][kind].format(worker=worker_name, job_id=event["id"], service=event["service"], address=event["address"],
+    price = price_text(event, lang)
+    return _TEXTS[lang][kind].format(worker=worker_name, price=f"\n{price}" if price else "", job_id=event["id"], service=event["service"], address=event["address"],
                                      when=when(event["start"], lang), old_when=when(old_start, lang) if old_start else "")
 
 
@@ -235,6 +257,11 @@ def checked_reply(reply: str, phone: str, lang: str) -> str:
         if ((CANCELLED not in claims or all(e["status"] == "cancelled" for e in mine))
                 and (MOVED not in claims or all(e.get("moved_at") for e in mine))):
             return reply
+    return status_text(phone, lang)
+
+
+def status_text(phone: str, lang: str) -> str:
+    """Nothing was changed, and the bookings as they really are."""
     events = upcoming(phone)
     if not events:
         return _TEXTS[lang]["none"]

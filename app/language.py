@@ -1,6 +1,6 @@
 """The language of a customer: the one they chose with /start or /language, otherwise the one they write in."""
 import re
-from datetime import date
+from datetime import date, datetime
 
 TAMIL, ENGLISH, TANGLISH, HINDI = "tamil", "english", "tanglish", "hindi"
 ALL = (ENGLISH, TAMIL, TANGLISH, HINDI)
@@ -40,6 +40,33 @@ def day_text(day: date, lang: str = ENGLISH) -> str:
         days, months = _DAY_NAMES[lang]
         return f"{day.day} {months[day.month - 1]} ({days[day.weekday()]})"
     return f"{day:%A} {day.day} {day:%B}"
+
+
+def clock(hm: str) -> str:
+    """'09:00' -> '9:00 AM'"""
+    return datetime.strptime(hm, "%H:%M").strftime("%I:%M %p").lstrip("0")
+
+
+def clock24(text: str) -> str:
+    """'9:00 AM', '9 am' or '09:00' -> '09:00'. Anything else is returned as it is."""
+    plain = str(text).upper().replace(".", "").replace(" ", "")
+    for form in ("%I:%M%p", "%I%p", "%H:%M"):
+        try:
+            return datetime.strptime(plain, form).strftime("%H:%M")
+        except ValueError:
+            pass
+    return text
+
+
+_TIME = re.compile(r"(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])(?!\s*[ap]\.?\s?m\b)", re.IGNORECASE)
+
+
+def am_pm(text: str) -> str:
+    """Times like 09:00 and 15:00 in a reply of the AI model -> 9:00 AM and 3:00 PM.
+    1:00 to 8:00 stay as they are: '3:00' may mean the afternoon, and a guess could be wrong."""
+    def change(m):
+        return clock(f"{int(m[1]):02}:{m[2]}") if 9 <= int(m[1]) <= 23 else m[0]
+    return _TIME.sub(change, text)
 
 
 def detect(text: str) -> str | None:

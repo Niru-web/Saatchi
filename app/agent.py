@@ -4,7 +4,7 @@ import json
 from google import genai
 from google.genai import types
 
-from . import address_check, bookings, config, language, storage
+from . import address_check, bookings, config, language, same_service
 from .context import ContextAssembler
 from .knowledge import KnowledgeStore
 from .memory import CustomerMemory
@@ -55,10 +55,6 @@ class SaatchiAgent:
 
     def _not_finished(self, record: dict, message: str, sender: str, runner: ToolRunner) -> str:
         """The answer when the AI model gave none."""
-        if runner.booked:
-            # Booked before the model stopped: say so, or the customer books again. On Telegram the new job alert has their message
-            return "\n\n".join(bookings.text(bookings.BOOKED, runner.lang, self.worker["name"], storage.get("calendar", j))
-                               for j in runner.booked)
         passed = False
         try:
             passed = bool(self.pass_to_worker and self.pass_to_worker(record.get("name") or "", sender, message))
@@ -72,9 +68,10 @@ class SaatchiAgent:
         phone = normalize_phone(raw_phone)
         record = self.memory.load(phone)
         bookings.sync_jobs(record)
-        answer = address_check.typed_answer(record, message)
-        if answer:
-            return self._address_answered(record, answer, message)
+        for check in (address_check, same_service):
+            answer = check.typed_answer(record, message)
+            if answer:
+                return self._answered(record, check, answer, message)
         lang = language.of_customer(record, message)
         system, recent = self.assembler.build(record, message)
 
@@ -124,7 +121,7 @@ class SaatchiAgent:
 
         by_model = bool(reply) and not runner.replies
         if by_model:
-            reply = bookings.checked_reply(reply, phone, lang)
+            reply = language.am_pm(bookings.checked_reply(reply, phone, lang))
         elif not reply:
             reply = self._not_finished(record, message, sender, runner)
 
@@ -133,34 +130,37 @@ class SaatchiAgent:
         try:
             self.memory.save(record)
         except Exception as e:
-            if by_model or (runner.question and len(runner.replies) == 1):
-                raise  # an address question that is not saved could never be answered
+            if by_model or (runner.buttons and len(runner.replies) == 1):
+                raise  # a question that is not saved could never be answered
             print("Saving the chat failed:", type(e).__name__)  # sync_jobs() corrects the memory next time
-        if runner.question:
-            self.buttons = address_check.buttons(runner.question, lang)
+        self.buttons = runner.buttons
         return reply
 
-    def address_tap(self, raw_phone: str, answer: str, check_id: str) -> tuple[bool, str]:
-        """A tap on 'Same address' or 'Different address'. (False, short note) when that question is closed."""
+    def booking_tap(self, raw_phone: str, check, answer: str, check_id: str) -> tuple[bool, str]:
+        """A tap on a button of address_check or same_service (check). (False, short note) when that question is closed."""
         self.new_jobs, self.buttons = [], ""
         record = self.memory.load(normalize_phone(raw_phone))
         bookings.sync_jobs(record)
-        texts = address_check.TEXTS[language.of_customer(record)]
-        check = address_check.current(record)
-        if not check or check["id"] != check_id or check["status"] == address_check.CONFIRMED:
-            return False, texts["old"]
-        return True, self._address_answered(record, answer, texts[answer])
+        lang = language.of_customer(record)
+        asked = check.current(record)
+        closed = address_check.CONFIRMED if check is address_check else same_service.ADD
+        known = check is address_check or answer == same_service.ADD or answer in (asked or {}).get("jobs", [])
+        if not asked or asked["id"] != check_id or asked["status"] == closed or not known:
+            return False, address_check.TEXTS[lang]["old"]
+        texts = check.TEXTS[lang]
+        return True, self._answered(record, check, answer, texts.get(answer) or f"{texts[same_service.MOVE]}: {answer}")
 
-    def _address_answered(self, record: dict, answer: str, message: str) -> str:
+    def _answered(self, record: dict, check, answer: str, message: str) -> str:
         runner = ToolRunner(self.worker, record, language.of_customer(record, message))
-        reply = runner.answer_address(answer)
+        reply = (runner.answer_address if check is address_check else runner.answer_service)(answer)
         self.new_jobs = runner.booked
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)
         try:
             self.memory.save(record)
         except Exception as e:
-            if not runner.booked:
+            if not runner.booked and not runner.changed:
                 raise
             print("Saving the chat failed:", type(e).__name__)
+        self.buttons = runner.buttons
         return reply
