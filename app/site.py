@@ -248,7 +248,7 @@ def _header(worker: dict, t: dict, lang: str, here: str) -> str:
         who = f'<a class="who" href="{page}?lang={lang}"><strong>{escape(worker["business"])}</strong></a>'
     else:
         who = f'<a class="who" href="{HOME}?lang={lang}">{MARK}<strong{" data-t=demo" * (here == CHAT)}>{escape(t["demo"] if here == CHAT else "Saatchi")}</strong></a>'
-    button = f'<a class="go cta" href="{chat}?lang={lang}">{escape(t["cta"] if here == WORKER else t["try"])}</a>' if here != CHAT else ""
+    button = f'<a class="go cta" href="{chat}?lang={lang}">{escape(t["cta"] if here == WORKER else t["try"])}</a>' if here in (HOME, WORKER) else ""
     note = f'<p class="for" data-t="demo_for">{escape(t["demo_for"])}</p>' if here == CHAT and sample else ""
     return f"""<header class="sign">
   {who}{button}{note}

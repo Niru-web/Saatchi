@@ -7,9 +7,11 @@ can reach nobody else. A change by an approved worker is saved when they confirm
 An answer is understood by code where possible. Otherwise the AI model reads it, e.g. a voice note or Tamil letters, and its result
 passes the same checks. Everything is shown again before it is saved, and a price is never suggested.
 """
+import hashlib
 import json
 import os
 import re
+import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,8 @@ STEPS = ("name", "trade", "area", "days", "hours", "services", "upi")
 DRAFT, WAITING, APPROVED, REJECTED = "draft", "waiting", "approved", "rejected"
 WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 LIMIT = 2000  # Rs. Work above it needs the worker's OK
+FORM = "form_"  # start=form_<code>: the website form of join_page.py
+FORM_VALID = timedelta(days=1)
 MAX_SERVICES, MAX_PRICE = 20, 100_000
 _ai_limit = limits.Window(25, 3600)  # questions to the AI model for one person
 
@@ -44,6 +48,8 @@ CLOSED = ("This worker is not taking messages on Saatchi now.\nIndha worker ippo
           "இந்த வேலையாள் இப்போது Saatchi-யில் இல்லை.\nयह कारीगर अभी Saatchi पर नहीं हैं।")
 NO_LINK = ("This link does not work. Please ask the worker for the right link.\nIndha link velai seiyala. Worker-kitta sariyaana link kelunga.\n"
            "இந்த லிங்க் வேலை செய்யவில்லை. சரியான லிங்கை வேலையாளிடம் கேளுங்கள்.\nयह लिंक काम नहीं करता। कारीगर से सही लिंक माँगिए।")
+OLD_FORM = ("This link is too old or was already used. Please send /join to join here.\nIndha link pazhasu illa munnadiye use pannadhu. Inga sera /join anuppunga.\n"
+            "இந்த லிங்க் பழையது அல்லது ஏற்கனவே பயன்படுத்தப்பட்டது. இங்கே சேர /join அனுப்புங்கள்.\nयह लिंक पुराना है या इस्तेमाल हो चुका है। यहाँ जुड़ने के लिए /join भेजिए।")
 WORKER_HELP = ("🛠 Neenga ippo worker account-la irukeenga.\n\n• /link - customers-ku kudukka unga link\n• /myprofile - vilai, neram, area maatha\n"
                "• /summary - jobs and payments\n• /done JOB-XXXX 700 - velai mudinjadhu\n• naalaiku leave - leave poda\n"
                "• /reject - oru booking-ku vara mudiyalana\n\nVelai mudinjadhum voice note-um anuppalaam: \"Meena veetla fan velai mudinjadhu, 700 rupees\"\n\n"
@@ -363,6 +369,39 @@ def _start(call, chat_id, ravi_chat: str) -> None:
         _next(call, doc)
 
 
+def _form_id(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()[:40]
+
+
+def keep_form(answers: dict) -> str:
+    """Keeps a form of the website until its link is opened in Telegram. Returns the code for the link."""
+    now = _now()
+    for old in storage.all_docs("join_forms"):
+        if now - datetime.fromisoformat(old["at"]) > FORM_VALID:
+            storage.delete("join_forms", old["id"])
+    code = secrets.token_urlsafe(18)
+    storage.add("join_forms", {"id": _form_id(code), "at": now.isoformat(timespec="seconds"), **answers})
+    return code
+
+
+def _open_form(call, chat_id, code: str, contact: str, ravi_chat: str) -> None:
+    """The form becomes this account's sign-up, and is shown once more. Only their own tap on "send" passes it on."""
+    form, doc = storage.get("join_forms", _form_id(code)), _get(chat_id)
+    if form and _now() - datetime.fromisoformat(form["at"]) > FORM_VALID:
+        form = None
+    if ravi_chat and str(chat_id) == ravi_chat or doc and (not form or doc["status"] == WAITING):
+        _start(call, chat_id, ravi_chat)  # also for a second tap on START
+    elif not form:
+        call("sendMessage", chat_id=chat_id, text=OLD_FORM)
+    else:
+        doc = doc or {"id": str(chat_id), "status": DRAFT, "version": 0}
+        doc.update({s: form[s] for s in STEPS}, lang=form["lang"], contact=contact, version=doc["version"] + 1)
+        if doc["status"] == REJECTED:
+            doc["status"] = DRAFT
+        _next(call, doc)
+        storage.delete("join_forms", form["id"])
+
+
 def _bot_link(call, worker_id: str) -> str:
     return f"https://t.me/{call('getMe')['result']['username']}?start={routing.LINK}{worker_id}"
 
@@ -413,6 +452,9 @@ def handle_message(call, chat_id, user_id, text: str, contact: str, ravi_chat: s
     command, rest = worker_only.command_name(text), text.split()[1:]
     if command == "/join" or command == "/start" and rest == ["join"]:
         _start(call, chat_id, ravi_chat)
+        return True
+    if command == "/start" and rest and rest[0].startswith(FORM):
+        _open_form(call, chat_id, rest[0][len(FORM):], contact, ravi_chat)
         return True
     if command == "/workers" and str(chat_id) == admin(ravi_chat):
         _list_workers(call, chat_id)

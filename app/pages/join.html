@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="{{{code}}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>{{title}}</title>
+<meta name="description" content="{{lead}}">
+<link rel="icon" href="data:,">
+<link rel="preload" href="{{{font}}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{{site.css}}}">
+<link rel="stylesheet" href="{{{page.css}}}">
+<script src="{{{page.js}}}" defer></script>
+</head>
+<body>
+{{{header}}}
+<main>
+  <div class="intro">
+    <h1>{{h1}}</h1>
+    <p>{{lead}}</p>
+  </div>
+  <noscript><p class="sheet">This form needs JavaScript. You can also join on Telegram: <a href="{{{join}}}">{{or_go}}</a></p></noscript>
+  <form id="form" class="sheet" novalidate>
+    <p class="hint">{{public}}</p>
+    <div>
+      <label for="name">{{name}}</label>
+      <p id="h-name" class="hint">{{name_h}}</p>
+      <input id="name" maxlength="60" autocomplete="organization" aria-describedby="e-name h-name">
+      <p id="e-name" class="err" role="alert"></p>
+    </div>
+    <fieldset aria-describedby="e-trade">
+      <legend>{{trade}}</legend>
+      <div class="picks">{{{trade_boxes}}}</div>
+      <p id="e-trade" class="err" role="alert"></p>
+    </fieldset>
+    <fieldset id="services" aria-describedby="e-services h-services" hidden>
+      <legend>{{services}}</legend>
+      <p id="h-services" class="hint">{{services_h}}</p>
+      <div class="line heads" aria-hidden="true"><span>{{work}}</span><span>{{price}}</span></div>
+      <div id="lines"></div>
+      <p id="e-services" class="err" role="alert"></p>
+      <button type="button" id="more" class="second">{{more}}</button>
+    </fieldset>
+    <div>
+      <label for="area">{{area}}</label>
+      <p id="h-area" class="hint">{{area_h}}</p>
+      <input id="area" maxlength="120" autocomplete="off" aria-describedby="e-area h-area">
+      <p id="e-area" class="err" role="alert"></p>
+    </div>
+    <fieldset aria-describedby="e-days">
+      <legend>{{days}}</legend>
+      <div class="picks days">{{{day_boxes}}}</div>
+      <p id="e-days" class="err" role="alert"></p>
+    </fieldset>
+    <fieldset aria-describedby="e-hours">
+      <legend>{{hours}}</legend>
+      <div class="pair">
+        <label>{{from}} <select id="start">{{{start}}}</select></label>
+        <label>{{to}} <select id="end">{{{end}}}</select></label>
+      </div>
+      <p id="e-hours" class="err" role="alert"></p>
+    </fieldset>
+    <div>
+      <label for="upi">{{upi}} <small>({{optional}})</small></label>
+      <p id="h-upi" class="hint">{{upi_h}}</p>
+      <input id="upi" maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="e-upi h-upi">
+      <p id="e-upi" class="err" role="alert"></p>
+    </div>
+    <div>
+      <button id="go" class="go">{{go}}</button>
+      <p id="note" class="err" role="status"></p>
+    </div>
+    <p class="other">{{or}} <a href="{{{join}}}">{{or_go}}</a></p>
+  </form>
+  <section id="last" class="sheet" tabindex="-1" hidden>
+    <h2>{{last}}</h2>
+    <p>{{last_p}}</p>
+    <p><a id="open" class="go" href="{{{join}}}" rel="noreferrer">{{open}}</a></p>
+    <p class="hint">{{why}}</p>
+    <p><button type="button" id="back" class="second">{{back}}</button></p>
+  </section>
+</main>
+<script id="data" type="application/json">{{{data}}}</script>
+{{{footer}}}
+</body>
+</html>

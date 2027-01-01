@@ -33,12 +33,13 @@ def worker_profile_qr(request: Request):
 import os
 import threading
 from telegram_bot import main as run_telegram_bot, pass_to_worker
-from app import home, web, whatsapp, worker_page, workers
+from app import home, join_page, web, whatsapp, worker_page, workers
 
 agent.pass_to_worker = pass_to_worker
 web.add_to(app, agent)
 home.add_to(app, workers.profile(workers.RAVI))
 worker_page.add_to(app)
+join_page.add_to(app, workers.profile(workers.RAVI), web._own_page)
 whatsapp.add_to(app, agent)
 
 @app.on_event("startup")

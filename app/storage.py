@@ -28,9 +28,10 @@ COLLECTIONS = {
     "web_chats": ("web_chats.json", "id"),  # what a website customer sees, see web_chat.py
     "workers": ("workers.json", "id"),  # everybody except Ravi, see workers.py
     "signups": ("signups.json", "id"),  # people who want to join, see signup.py
+    "join_forms": ("join_forms.json", "id"),  # the sign-up form of the website, until Telegram is connected, see join_page.py
     "people": ("people.json", "id"),  # whose customer somebody is on Telegram, see routing.py
 }
-GLOBAL = {"workers", "signups", "people"}  # not inside one worker's data
+GLOBAL = {"workers", "signups", "join_forms", "people"}  # not inside one worker's data
 RAVI = "ravi"
 
 _scope = contextvars.ContextVar("worker")
@@ -132,6 +133,10 @@ class _JsonBackend:
             if doc and doc.pop(flag, None):
                 self.update(name, doc)
 
+    def delete(self, name, key):
+        with _lock:
+            self._write(name, [d for d in self.all(name) if d.get(COLLECTIONS[name][1]) != key])
+
     def find_customer_by_job(self, job_id):
         return next((c for c in self.all("customers")
                      if any(j.get("job_id") == job_id for j in c.get("jobs", []))), None)
@@ -221,6 +226,9 @@ class _MongoBackend:
     def release(self, name, key, flag):
         self.db[name].update_one(self._one(name, key), {"$unset": {flag: ""}})
 
+    def delete(self, name, key):
+        self.db[name].delete_one(self._one(name, key))
+
     def find_customer_by_job(self, job_id):
         return self._clean("customers", self.db["customers"].find_one({"jobs.job_id": job_id, **self._mine("customers")}))
 
@@ -280,6 +288,10 @@ def change_if(name: str, key: str, expected: dict, changes: dict, remove: list[s
 def release(name: str, key: str, flag: str) -> None:
     """Remove a flag set by claim(), so it can be claimed again."""
     _backend().release(name, key, flag)
+
+
+def delete(name: str, key: str) -> None:
+    _backend().delete(name, key)
 
 
 def find_customer_by_job(job_id: str) -> dict | None:
