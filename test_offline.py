@@ -2378,12 +2378,65 @@ def test_find_a_worker():
             assert "Kumar Plumbing" in plumbers and '4.5</strong> out of 5, 2 ratings' in plumbers and "2 verified jobs" in plumbers and "Rs.\u00a0250" in plumbers
             assert "Raja &lt;b&gt;Paints" in painters and "New, no ratings yet" in painters.partition("Sample: ")[0] and "Anywhere in Madurai" in painters
             assert "<h2>Carpenter" not in text and not re.search("Stopped|Never Asked|Secret|888|kumar@bank", text)
-            assert 'href="/w/kumar?lang=english"' in text and text.index("Raja") < text.index("Ravi")
+            assert 'href="/kumar?lang=english"' in text and text.index("Raja") < text.index("Ravi")
             storage.change_if("workers", "raja", {}, {"active": False})
             assert "Raja" in http.get("/find").text and "Raja" not in page()  # the list is kept for a minute
             find_page._kept = None
             with mock.patch.object(storage, "all_docs", side_effect=PyMongoError("down")):
                 assert find_page.TEXTS["english"]["down"] in http.get("/find").text
+    finally:
+        storage.outside = workers.RAVI
+
+
+def test_work_without_a_price():
+    """Nobody makes a price up: the worker is asked, and after YES the work can be booked. Two trades, and names that Saatchi itself needs."""
+    site, doc = _Site(), {"id": "888", "lang": "english", "name": "Kumar Works", "trade": ["Electrician", "Plumber"], "area": "Salem", "listed": True,
+                          "days": signup.WEEK, "hours": ["08:00", "20:00"], "services": [{"label": "Tap repair", "price": None}, {"label": "Fan installation", "price": 300}]}
+    storage.add("workers", {"id": "kumar", "active": True, "chat_id": "888", **signup._profile(doc)})
+    storage.outside = None
+    try:
+        with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+            from app.main import app as whole
+        first = {part for route in whole.routes for part in [getattr(route, "path", "").strip("/").split("/")[0]] if part and "{" not in part}
+        assert first - workers.RESERVED <= {"ravi", "qr.png", "openapi.json"}, first  # a new page of Saatchi must be added there
+        for name in ("Join Works", "Find It", "Chat"):
+            assert signup._new_id(name)[:-1] in workers.RESERVED
+        assert site_pages.page_url({"id": "join"}) == "/w/join" and site_pages.page_url({"id": "kumar"}) == "/kumar"
+        with site:
+            a = site.browser()
+            for lang in language.ALL:
+                for path in ("/kumar", "/find"):
+                    page = a.http.get(path, params={"lang": lang}).text
+                    assert site_pages.TEXTS[lang]["no_price"] in page and "None" not in page and "Rs.\u00a0300" in page.replace("Rs. ", "Rs.\u00a0"), (path, lang)
+            text = a.http.get("/find").text
+            assert text.count("Kumar Works</a>") == 2 and "Electrician, Plumber" in a.http.get("/kumar").text
+
+            def book(time, total=0, status=200):
+                a.n += 1
+                res = a.http.post("/kumar/chat/book", json={"cid": f"no-price-{a.n}", "lang": "english", "agreed": True, "service": "tap_repair", "quantity": 2, "date": site.day,
+                                  "time": time, "total": total, "place": {"door": "1", "street": "Main Road", "area": "Salem"}})
+                assert res.status_code == status, res.text
+                return status == 200 and res.json()["messages"][-1]["text"]
+            book("10:00", 500, 409)
+            assert "no fixed price for this work" in book("10:00") and "has not answered" in book("10:00")
+            asked = [t for c, t in site.sent if c == "888"]
+            assert len(asked) == 1 and "Tap repair x2: vilai podala" in asked[0] and "None" not in asked[0] and "/prices" in asked[0], asked
+            with workers.acting_for("kumar"):
+                assert not storage.all_docs("calendar")
+                ticket = storage.all_docs("worker_inbox")[-1]
+                said = approvals.customer_text(ticket, "yes", "Kumar Works", "english")
+                assert "The labour price is confirmed on site" in said and "None" not in said
+                record = storage.get("customers", ticket["customer_phone"])
+                record["open_tickets"][-1].update(status="approved", answered_at=datetime.now(timezone.utc).isoformat())
+                record["contact"] = {"phone": "+919876543210", "verified": False}
+                storage.update("customers", record)
+                system, _ = context.ContextAssembler(workers.current(), knowledge.for_worker(workers.current())).build(record, "tap price")
+                assert "tap_repair (Tap repair, no price set)" in system and "never name or guess a price" in system and "Rs None" not in system
+                quote = ToolRunner(workers.current(), record).run("get_quote", {"items": [{"service_key": "tap_repair", "quantity": 1}, {"service_key": "fan_installation", "quantity": 1}]})
+                assert quote["labour_total"] is None and quote["needs_worker_approval"] and "Never name a price" in quote["note"]
+            assert "labour price is confirmed on site" in book("10:00").lower()
+            with workers.acting_for("kumar"):
+                assert storage.all_docs("calendar")[-1]["labour_total"] is None
     finally:
         storage.outside = workers.RAVI
 
@@ -2400,23 +2453,30 @@ def test_joining_on_the_website():
                 page = http.get("/join", params={"lang": lang})
                 assert page.status_code == 200 and "{{" not in page.text and "form-action 'none'" in page.headers["content-security-policy"], lang
                 assert "start=join" in page.text and not re.search(r"Ravi|Rs\. ?\d", page.text)  # no price is suggested
-            form = {"lang": "tamil", "name": " Kumar  Plumbing ", "trade": "Plumber", "area": "Tambaram, Chromepet", "days": ["Sun", "Mon"],
+            form = {"lang": "tamil", "name": " Kumar  Plumbing ", "trade": ["Plumber"], "area": "Tambaram, Chromepet", "days": ["Sun", "Mon"],
                     "hours": ["08:00", "20:00"], "services": [{"label": "tap repair", "price": 250}], "upi": ""}
 
             def send(status=200, **changes):
                 res = http.post("/join", json={**form, **changes})
                 assert res.status_code == status, res.text
                 return res.json()
-            for changes, wrong in (({"name": "குமார்"}, ["name"]), ({"trade": "King", "area": "-"}, ["trade", "area"]), ({"days": ["Xyz"]}, ["days"]),
-                                   ({"hours": ["10:00", "09:00"]}, ["hours"]), ({"services": []}, ["services"]), ({"upi": "my upi"}, ["upi"]),
-                                   ({"services": [{"label": "Tap repair", "price": None}]}, ["services"]), ({"services": [{"label": "Tap", "price": 0}]}, ["services"])):
+            for changes, wrong in (({"name": "குமார்"}, ["name"]), ({"trade": ["King"], "area": "-"}, ["trade", "area"]), ({"days": ["Xyz"]}, ["days"]),
+                                   ({"hours": ["10:00", "09:00"]}, ["hours"]), ({"upi": "my upi"}, ["upi"]),
+                                   ({"services": [{"label": "", "price": None}]}, ["services"]), ({"services": [{"label": "Tap", "price": 0}]}, ["services"])):
                 assert send(**changes) == {"wrong": wrong}, changes
             send(422, services=[{"label": "Tap", "price": 2.5}])
             assert http.post("/join", json=form, headers={"Origin": "https://other.test"}).status_code == 403
             assert not storage.all_docs("join_forms")
-            code, second, late = (send(**c)["link"].partition("?start=")[2] for c in ({}, {"name": "Lekha Works"}, {"name": "Late"}))
+            code, second, late = (send(**c)["link"].partition("?start=")[2] for c in ({"trade": "Plumber"}, {"name": "Lekha Works"}, {"name": "Late"}))
             assert re.fullmatch(r"form_[A-Za-z0-9_-]{24}", code) and code[5:] not in str(storage.all_docs("join_forms"))
             assert not storage.all_docs("signups") and not site.sent
+            # Name, work and area are enough
+            form = {"lang": "english", "name": "Short Form", "trade": ["Painter", "Plumber"], "area": "Salem"}
+            send()
+            short = storage.all_docs("join_forms")[-1]
+            assert short["trade"] == ["Plumber", "Painter"] and len(short["services"]) == 6 and {s["price"] for s in short["services"]} == {None}
+            assert short["days"] == signup.WEEK[:6] and short["hours"] == ["09:00", "18:00"] and short["upi"] == ""
+            storage.delete("join_forms", short["id"])
             with mock.patch.object(limits.Window, "take", return_value=False):
                 send(429)
 
@@ -2468,7 +2528,11 @@ def test_pages_of_other_workers():
                 assert not any(t[k] in page.text for k in ("warranty", "pay_p", "sunday", "where_p", "example"))  # he never said these
                 assert '<details class="danger" hidden>' in chat.text
             assert a.http.get("/w/kumar/qr.png").headers["content-type"] == "image/png"
-            for path in ("/w/waiting", "/w/nobody", "/w/kumar/webhook/whatsapp", "/w/kumar/health/db", "/w/", "/w/KUMAR/chat"):
+            # The short address is the same page, also with a large first letter
+            for path in ("", "/chat"):
+                assert a.http.get(f"/kumar{path}").text == a.http.get(f"/w/kumar{path}").text == a.http.get(f"/Kumar{path}").text
+            assert 'href="/kumar/chat?lang=english"' in a.http.get("/kumar").text
+            for path in ("/w/waiting", "/w/nobody", "/w/kumar/webhook/whatsapp", "/w/kumar/health/db", "/w/", "/waiting", "/nobody", "/kumar/health/db", "/kumar/join"):
                 assert a.http.get(path).status_code == 404, path
 
             at, ravis = a.http, site.browser()
@@ -3456,11 +3520,10 @@ class _Everybody(_Bot):
         self.press(user, "English")
         self.say(user, name)
         self.press(user, "Plumber")
+        self.press(user, "Done")
         self.say(user, "Tambaram, Chromepet")
-        self.press(user, "Every day")
-        self.press(user, "8:00 AM")
-        self.say(user, services)
-        return self.say(user, "kumar@okaxis")
+        self.press(user, "Prices")
+        return self.say(user, services)
 
 
 KUMAR_ID, LEKHA, MEENA = 88000001, 88000002, 99000001
@@ -3472,7 +3535,11 @@ def test_sign_up_answers():
     assert u("hours", "6 PM to 9 AM") is u("hours", "kaalaila irundhu") is None
     assert u("days", "Mon, tuesday and Fri") == ["Mon", "Tue", "Fri"] and u("days", "Mon to Fri") is u("days", "not Sunday") is None
     assert u("services", "Tap repair 250, Pipe fitting - Rs. 1,200/-") == [{"label": "Tap repair", "price": 250}, {"label": "Pipe fitting", "price": 1200}]
-    for bad in ("Tap repair", "Tap repair 0", "Tap repair 250\nPipe", "250", "tap 1/2 inch 300", "குழாய் 250", "Tap 9999999"):
+    assert u("services", "tap repair\nDoor lock - <your price>\nGas refill 900") == [{"label": "Tap repair", "price": None}, {"label": "Door lock", "price": None}, {"label": "Gas refill", "price": 900}]
+    assert u("trade", "plumber and Electrician") == ["Electrician", "Plumber"] and u("trade", "Plumber, Driver") is None
+    both = signup.usual_services(["Plumber", "Painter"], [{"label": "Tap repair", "price": 250}, {"label": "Fan installation", "price": None}, {"label": "Tank cleaning", "price": None}])
+    assert [s["label"] for s in both] == ["Tap repair", "Tank cleaning", "Pipe leak repair", "Toilet flush repair", "Room painting", "Door painting", "Wall patch work"]
+    for bad in ("Tap repair 0", "Tap repair 250\nPipe", "250", "tap 1/2 inch 300", "குழாய் 250", "Tap 9999999"):
         assert u("services", bad) is None, bad
     assert u("name", "குமார்") is u("name", "x" * 50) is None and u("upi", "no bank") is None and u("trade", "Driver") is None
     for lang in language.ALL:  # every text exists and its places can be filled
@@ -3480,12 +3547,14 @@ def test_sign_up_answers():
 
     def ai(step, answer, text):
         return signup._ask_ai(lambda _: answer, step, "test", text)
-    assert ai("name", '{"value": "Kumar"}', "குமார்") == ("Kumar", [])
-    assert ai("services", '{"value": [{"label": "Tap repair", "price": 250}]}', "tap repair irunoothi ambadhu rooba")[0]
-    assert ai("services", '{"value": [{"label": "Tap repair", "price": 300}]}', "tap repair 250 rooba") == (None, [])  # made up
-    assert ai("services", '{"value": [{"label": "Tap repair", "price": null}]}', "tap repair") == (None, ["Tap repair"])
+    assert ai("name", '{"value": "Kumar"}', "குமார்") == "Kumar"
+    assert ai("services", '{"value": [{"label": "Tap repair", "price": 250}]}', "tap repair irunoothi ambadhu rooba")
+    assert ai("services", '{"value": [{"label": "Tap repair", "price": 300}]}', "tap repair 250 rooba") is None  # made up
+    assert ai("services", '{"value": [{"label": "Tap repair", "price": null}]}', "tap repair fixed vilai illa") == [{"label": "Tap repair", "price": None}]
+    assert ai("services", '{"value": [{"label": "Tap repair", "price": null}]}', "tap repair 250") is None  # the price was lost
+    assert ai("trade", '{"value": ["Plumber", "Electrician"]}', "x") == ["Electrician", "Plumber"] and ai("trade", '{"value": ["Driver"]}', "x") is None
     for bad in ("", "[]", '{"value": null}', '{"value": "x"}', '{"value": [{"price": -5}]}'):
-        assert all(ai(step, bad, "text")[0] is None for step in ("services", "hours", "trade")), bad
+        assert all(ai(step, bad, "text") is None for step in ("services", "hours", "trade")), bad
 
 
 def _check_joining():
@@ -3499,14 +3568,28 @@ def _check_joining():
     assert "name" in bot.press(KUMAR_ID, "English")[0][1]
     bot.voice, bot.answers = "குமார் பிளம்பிங்", ['{"value": "Kumar Plumbing"}']
     assert "✅ Kumar Plumbing" in bot.say(KUMAR_ID)[0][1]
-    bot.press(KUMAR_ID, "Plumber")
-    bot.say(KUMAR_ID, "Tambaram, Chromepet")
+    done = bot.data(KUMAR_ID, "Done")
+    bot.tap(done, KUMAR_ID)
+    assert bot.note() == signup._T["english"]["pick"]
+    bot.calls = [("x", str(KUMAR_ID), {"reply_markup": signup._rows(*signup._trade_rows(signup._get(KUMAR_ID)))})]
+    for trade in ("Plumber", "Painter", "Electrician", "Painter"):  # the second tap takes it off again
+        bot.press(KUMAR_ID, trade)
+    assert bot.data(KUMAR_ID, "✅ Plumber") and "✅ Painter" not in str(bot.calls)
+    assert "✅ Electrician, Plumber" in bot.tap(done, KUMAR_ID)[0][1]
+    # Three answers are enough: the rest is usual, without any price
+    shown = bot.say(KUMAR_ID, "Tambaram, Chromepet")[0][1]
+    assert all(w in shown for w in ("Mon, Tue, Wed, Thu, Fri, Sat\n", "9:00 AM - 6:00 PM", "Tap repair: no fixed price", "Fan installation: no fixed price", "/prices")), shown
+    bot.press(KUMAR_ID, "Work")
+    bot.press(KUMAR_ID, "Electrician")
+    assert "Fan installation" not in bot.press(KUMAR_ID, "Done")[0][1]
+    bot.press(KUMAR_ID, "Days")
     bot.press(KUMAR_ID, "Every day")
-    asked = bot.press(KUMAR_ID, "8:00 AM")[0][1]
+    bot.press(KUMAR_ID, "Hours")
+    bot.press(KUMAR_ID, "8:00 AM")
+    asked = bot.press(KUMAR_ID, "Prices")[0][1]
     assert "Tap repair - <your price>" in asked and not re.search(r"\d{2,}", asked.split("\n\n", 1)[1])  # no price is suggested
-    bot.answers = ['{"value": [{"label": "Tap repair", "price": null}]}']
-    assert "price is missing for: Tap repair" in bot.say(KUMAR_ID, "Tap repair")[0][1]
     bot.say(KUMAR_ID, "Tap repair - 250\nPipe leak repair: Rs 400")
+    bot.press(KUMAR_ID, "UPI ID")
     assert "could not understand" in bot.say(KUMAR_ID, "my upi")[0][1]
     done = bot.say(KUMAR_ID, "kumar@okaxis")[0][1]
     assert all(w in done for w in ("Kumar Plumbing", "Plumber", "Tambaram", "8:00 AM - 8:00 PM", "Tap repair: Rs. 250", "kumar@okaxis", "2000")), done
@@ -3585,8 +3668,7 @@ def _check_joining():
         assert not [r for r in post_job.load_records() if r["job_id"] == "JOB-K"]
 
     # A change by Kumar counts at once and the admin hears it. A second Kumar gets another link
-    bot.say(KUMAR_ID, "/myprofile")
-    bot.press(KUMAR_ID, "Prices")
+    assert "Tap repair - 250" in bot.say(KUMAR_ID, "/prices")[0][1]
     bot.say(KUMAR_ID, "Tap repair 300")
     assert any(c == "777" and "MAATHIRUKKAANGA" in t and "Rs. 300" in t for c, t in bot.press(KUMAR_ID, "save"))
     with workers.acting_for("kumar"):
@@ -4167,7 +4249,7 @@ if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
-    test_find_a_worker(); test_joining_on_the_website(); test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
+    test_find_a_worker(); test_work_without_a_price(); test_joining_on_the_website(); test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
     test_address_form(); test_missing_part_of_a_typed_address_is_asked_once()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_worker_rejects_a_booking(); test_worker_reminders(); test_summary_inquiries_and_payments()

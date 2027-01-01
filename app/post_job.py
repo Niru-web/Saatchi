@@ -84,7 +84,10 @@ def load_records() -> list[dict]:
 
 def _some_work() -> str:
     """For a job without a name."""
-    trade = workers.current()["trade"]
+    trades = workers.trades(workers.current())
+    if len(trades) > 1:
+        return "Service"
+    trade = trades[0]
     return "Electrical Service" if trade == "Electrician" else f"{trade} work"
 
 

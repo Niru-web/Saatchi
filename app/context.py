@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import address_check, address_form, bookings, channels, config, contact_check, language, same_service
+from . import address_check, address_form, bookings, channels, config, contact_check, language, same_service, workers
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -36,9 +36,16 @@ def _site_visit(worker: dict) -> str:
     return "Work that is not on the rate card needs the worker's answer before quoting."
 
 
+def _no_price(worker: dict) -> str:
+    if all(v["price"] is not None for v in worker["rate_card"].values()):
+        return ""
+    return (f"\n  Work marked \"no price set\": never name or guess a price, also not a range. Ask how many, then call escalate_to_worker with kind \"job\" and the items.\n"
+            f"  Tell the customer that {worker['name']} tells the price, and that the answer will come in this chat.")
+
+
 def _duration(worker: dict) -> str:
-    if worker["trade"] == "Electrician":
-        return "Allow 1 hour per fan and pass that as duration_hours."
+    if "Electrician" in workers.trades(worker):
+        return "Allow 1 hour per fan and pass that as duration_hours." + " For other work use 1." * (len(workers.trades(worker)) > 1)
     return "Use duration_hours 1, unless the customer or the worker said how long the work takes."
 
 
@@ -58,7 +65,7 @@ def _system_rules(worker: dict, lang: str | None = None) -> str:
         for n, words in enumerate(["innaiku / indru", "naalaiku / naalai", "naalai marunaal / naalannaiku"])
     )
     wh = worker["working_hours"]
-    rate_keys = ", ".join(f"{k} ({v['label']}, Rs {v['price']}/{v['unit']})" for k, v in worker["rate_card"].items())
+    rate_keys = ", ".join(f"{k} ({v['label']}, " + ("no price set" if v['price'] is None else f"Rs {v['price']}/{v['unit']}") + ")" for k, v in worker["rate_card"].items())
     return f"""You are Saatchi, the WhatsApp assistant of {worker['name']} ({worker['business']}, {worker['trade']}).
 Your name has one spelling in every language: Saatchi, in English letters, with no other form before or after it.
 In an English reply: "I am Saatchi, {worker['name']}'s assistant." Only in a Hindi reply: "मैं {worker['name']} का सहायक Saatchi हूँ।"
@@ -81,7 +88,7 @@ How to behave:
 - Tool arguments are read by {worker['name']} and printed on the invoice: always write them in English letters, also names and addresses.
 - Use the customer memory: greet repeat customers by name and refer to past jobs instead of asking again.
 - Answer only from the knowledge documents and tool results. If something is not there, say you will check with {worker['name']}.
-- Prices: always use get_quote. Say it is labour only and confirmed on site. Never invent a price.
+- Prices: always use get_quote. Say it is labour only and confirmed on site. Never invent a price.{_no_price(worker)}
   If the job is on the site-visit list or the quote needs worker approval, call escalate_to_worker with kind "job"
   (and the quote items, if there is a quote) and tell the customer the answer will come in this chat. Do not book that work before {worker['name']} says YES.
 - The customer memory shows what {worker['name']} answered. After a YES, book that work without asking again. A YES is only for that work.
@@ -147,7 +154,7 @@ def _memory_block(record: dict) -> str:
     oldest = datetime.now(ZoneInfo(config.TIMEZONE)) - timedelta(days=ANSWER_DAYS)
     for t in tickets:
         if t.get("answered_at") and datetime.fromisoformat(t["answered_at"]) > oldest:
-            quote = f", labour quote Rs {t['quote']['labour_total']}" if t.get("quote") else ""
+            quote = f", labour quote Rs {t['quote']['labour_total']}" if (t.get("quote") or {}).get("labour_total") is not None else ""
             answer = "YES" if t["status"] == "approved" else "NO"
             lines.append(f"The worker said {answer} on {t['answered_at'][:10]} to: {t['summary']}{quote}")
     for r in record.get("worker_replies", []):

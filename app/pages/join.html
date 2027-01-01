@@ -28,11 +28,21 @@
       <input id="name" maxlength="60" autocomplete="organization" aria-describedby="e-name h-name">
       <p id="e-name" class="err" role="alert"></p>
     </div>
-    <fieldset aria-describedby="e-trade">
+    <fieldset aria-describedby="e-trade h-trade">
       <legend>{{trade}}</legend>
+      <p id="h-trade" class="hint">{{trade_h}}</p>
       <div class="picks">{{{trade_boxes}}}</div>
       <p id="e-trade" class="err" role="alert"></p>
     </fieldset>
+    <div>
+      <label for="area">{{area}}</label>
+      <p id="h-area" class="hint">{{area_h}}</p>
+      <input id="area" maxlength="120" autocomplete="off" aria-describedby="e-area h-area">
+      <p id="e-area" class="err" role="alert"></p>
+    </div>
+    <details id="extra">
+      <summary>{{extra}}<span class="hint">{{extra_h}}</span></summary>
+      <div class="extra">
     <fieldset id="services" aria-describedby="e-services h-services" hidden>
       <legend>{{services}}</legend>
       <p id="h-services" class="hint">{{services_h}}</p>
@@ -41,12 +51,6 @@
       <p id="e-services" class="err" role="alert"></p>
       <button type="button" id="more" class="second">{{more}}</button>
     </fieldset>
-    <div>
-      <label for="area">{{area}}</label>
-      <p id="h-area" class="hint">{{area_h}}</p>
-      <input id="area" maxlength="120" autocomplete="off" aria-describedby="e-area h-area">
-      <p id="e-area" class="err" role="alert"></p>
-    </div>
     <fieldset aria-describedby="e-days">
       <legend>{{days}}</legend>
       <div class="picks days">{{{day_boxes}}}</div>
@@ -66,6 +70,8 @@
       <input id="upi" maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="e-upi h-upi">
       <p id="e-upi" class="err" role="alert"></p>
     </div>
+      </div>
+    </details>
     <div>
       <button id="go" class="go">{{go}}</button>
       <p id="note" class="err" role="status"></p>

@@ -67,6 +67,7 @@ TEXTS = {
         "languages": "Language", "cta": "Chat and book", "footer_safe": "Sparks or a burning smell? Switch off the main switch first and stay away from the board.",
         "footer_ai": "Replies in the chat are written by {first}'s AI assistant, Saatchi.", "hours": "{days}, {open} to {close}",
         "title": "Saatchi demo: price and booking",
+        "no_price": "Ask for the price", "no_price_h": "{first} has no fixed price for this. Choose a time and send it: {first} answers in this chat. Nothing is booked before that.",
         "panel": "Price and booking", "service": "Choose the work you need", "quantity": "How many?", "total": "Rs. {n}", "total_h": "Total labour",
         "parts": "Parts are extra. Final price confirmed on site.", "choose": "Choose a time", "day": "Day", "time": "Time",
         "none": "No free time on this day. Please choose another day.", "address": "Address where the work is", "book": "Book this visit",
@@ -89,6 +90,7 @@ TEXTS = {
         "languages": "Mozhi", "cta": "Chat and book", "footer_safe": "Spark illa burning smell varudha? Mudhalla main switch off pannunga, board pakkam pogaadheenga.",
         "footer_ai": "Chat-la badhil ezhudhuradhu {first}-oda AI assistant, Saatchi.", "hours": "{days}, {open} - {close}",
         "title": "Saatchi demo: vilai and booking",
+        "no_price": "Vilai kelunga", "no_price_h": "Idhukku {first} fixed vilai podala. Neram select panni anuppunga, {first} badhil indha chat-la varum. Adhu varai edhuvum book aagaadhu.",
         "panel": "Vilai and booking", "service": "Venum-gra velaiya select pannunga", "quantity": "Ethana?", "total": "Rs. {n}", "total_h": "Motha labour",
         "parts": "Parts extra. Final price nerla confirm aagum.", "choose": "Neram select pannunga", "day": "Naal", "time": "Neram",
         "none": "Indha naal free neram illa. Vera naal select pannunga.", "address": "Velai nadakkura address", "book": "Book pannunga",
@@ -111,6 +113,7 @@ TEXTS = {
         "languages": "மொழி", "cta": "சாட் செய்து புக் செய்ய", "footer_safe": "தீப்பொறி அல்லது எரியும் வாசனையா? முதலில் மெயின் ஸ்விட்சை அணைத்துவிட்டு, போர்டிலிருந்து விலகி இருங்கள்.",
         "footer_ai": "சாட்டில் பதில் எழுதுவது {first} அவர்களின் AI உதவியாளர் Saatchi.", "hours": "{days}, {open} - {close}",
         "title": "Saatchi டெமோ: விலை மற்றும் புக்கிங்",
+        "no_price": "விலை கேளுங்கள்", "no_price_h": "இதற்கு {first} நிலையான விலை சொல்லவில்லை. நேரத்தைத் தேர்ந்தெடுத்து அனுப்புங்கள், {first} அவர்களின் பதில் இந்தச் சாட்டில் வரும். அதுவரை எதுவும் புக் ஆகாது.",
         "panel": "விலை மற்றும் புக்கிங்", "service": "வேண்டிய வேலையைத் தேர்ந்தெடுங்கள்", "quantity": "எத்தனை?", "total": "Rs. {n}", "total_h": "மொத்த கூலி",
         "parts": "பொருட்களுக்கு தனி விலை. இறுதி விலை நேரில் உறுதி செய்யப்படும்.", "choose": "நேரத்தைத் தேர்ந்தெடு", "day": "நாள்", "time": "நேரம்",
         "none": "இந்த நாளில் காலி நேரம் இல்லை. வேறு நாளைத் தேர்ந்தெடுங்கள்.", "address": "வேலை நடக்கும் முகவரி", "book": "புக் செய்",
@@ -133,6 +136,7 @@ TEXTS = {
         "languages": "भाषा", "cta": "चैट करके बुक कीजिए", "footer_safe": "चिंगारी या जलने की बदबू? पहले मेन स्विच बंद कीजिए और बोर्ड से दूर रहिए।",
         "footer_ai": "चैट में जवाब {first} का AI सहायक Saatchi लिखता है।", "hours": "{days}, {open} से {close}",
         "title": "Saatchi डेमो: कीमत और बुकिंग",
+        "no_price": "कीमत पूछिए", "no_price_h": "इसके लिए {first} ने तय कीमत नहीं बताई है। समय चुनकर भेजिए, {first} का जवाब इसी चैट में आएगा। उससे पहले कुछ बुक नहीं होगा।",
         "panel": "कीमत और बुकिंग", "service": "जो काम चाहिए उसे चुनिए", "quantity": "कितने?", "total": "Rs. {n}", "total_h": "कुल मज़दूरी",
         "parts": "सामान अलग से। अंतिम कीमत मौके पर तय होगी।", "choose": "समय चुनिए", "day": "दिन", "time": "समय",
         "none": "इस दिन कोई समय खाली नहीं है। दूसरा दिन चुनिए।", "address": "काम की जगह का पता", "book": "बुक कीजिए",
@@ -168,11 +172,14 @@ def is_sample(worker: dict) -> bool:
 
 
 def page_url(worker: dict) -> str:
-    return WORKER if is_sample(worker) else f"/w/{worker['id']}"
+    """/kumar, or /w/kumar when the name belongs to a page of Saatchi. /w/kumar always works: it is on printed QR codes."""
+    if is_sample(worker):
+        return WORKER
+    return f"/w/{worker['id']}" if worker["id"] in workers.RESERVED else f"/{worker['id']}"
 
 
 def chat_url(worker: dict) -> str:
-    return CHAT if is_sample(worker) else f"/w/{worker['id']}{CHAT}"
+    return CHAT if is_sample(worker) else page_url(worker) + CHAT
 
 
 def bot_url(worker: dict) -> str:
@@ -212,7 +219,7 @@ def fill(worker: dict, lang: str, table: dict) -> dict:
         for fact, value in facts.items():
             text = text.replace("{" + fact + "}", str(value))
         out[key] = text.replace("Rs. ", "Rs.\u00a0")  # never a line break before the number
-    return {**out, "areas": facts["areas"], "trade": word(worker["trade"], lang)}
+    return {**out, "areas": facts["areas"], "trade": ", ".join(word(trade, lang) for trade in workers.trades(worker))}
 
 
 def texts(worker: dict, lang: str) -> dict:
@@ -277,7 +284,7 @@ def render(name: str, worker: dict, lang: str, here: str, more: dict | None = No
     page = (PAGES / f"{name}.html").read_text(encoding="utf-8")
     ready = {**html, "header": _header(worker, t, lang, here), "footer": _footer(worker, t, lang, here), "site.css": file_url("site.css"),
              "page.css": file_url(f"{name}.css"), "font": "/static/fonts/anek-latin-text.woff2", "bot": bot_url(worker), "chat": chat_url(worker), "join": f"{BOT}?start=join",
-             "danger_off": "" if worker["trade"] == "Electrician" else " hidden", "code": CODES[lang], "lang": lang}
+             "danger_off": "" if "Electrician" in workers.trades(worker) else " hidden", "code": CODES[lang], "lang": lang}
     if f"{name}.js" in FILES:
         ready["page.js"] = file_url(f"{name}.js")
     # <!--sample-->...<!--end--> is only on the sample worker's page, <!--real-->...<!--end--> only on the others

@@ -52,7 +52,12 @@ let booked = false;
 function showTotal() {
   const service = chosen(), time = document.querySelector("[name=time]:checked");
   $("price").hidden = !service;
-  if (service) $("total").textContent = t("total", {n: service.price * quantity()});
+  if (service) {
+    const open = service.price === null;  // the worker is asked for the price
+    $("total").textContent = open ? t("no_price") : t("total", {n: service.price * quantity()});
+    $("total").classList.toggle("words", open);
+    $("parts").textContent = t(open ? "no_price_h" : "parts");
+  }
   const ready = booked || $("when").hidden ? [] : [time, !addressProblems().length];
   const done = booked ? [true, true, true, true] : [service, ready[0], ready[1], false];
   [...$("wire").children].forEach((li, i) => li.classList.toggle("done", !!done[i]));
@@ -73,10 +78,11 @@ function translate() {
 }
 
 $("services").append(...card.map(s => {
-  const label = el("label"), radio = el("input"), words = el("span"), name = el("span"), price = el("span", "Rs. " + s.price), tick = el("span");
+  const label = el("label"), radio = el("input"), words = el("span"), name = el("span"), price = el("span", s.price === null ? "" : "Rs. " + s.price), tick = el("span");
   radio.type = "radio"; radio.name = "service"; radio.value = s.key;
   name.id = "s-" + s.key;
-  price.className = "big"; tick.className = "tick";
+  if (s.price === null) price.dataset.t = "no_price";
+  price.className = s.price === null ? "big words" : "big"; tick.className = "tick";
   words.append(name, price);
   label.append(radio, words, tick);
   return label;

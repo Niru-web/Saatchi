@@ -1,4 +1,4 @@
-"""/w/<worker>, the page of a worker, and /ravi, an example with the sample worker. Facts come from the worker's profile and the verified jobs.
+"""/<worker>, the page of a worker, and /ravi, an example with the sample worker. Facts come from the worker's profile and the verified jobs.
 Rules like the warranty come from data/knowledge/policies.md and faq.md and are only the sample's: the others never said them, so their page leaves them out.
 Nothing else may be claimed here: no reviews, numbers or promises that are not in the project."""
 import io
@@ -100,8 +100,9 @@ TEXTS = {
 
 
 def _rates(worker: dict, t: dict, lang: str) -> str:
+    no_price = site.TEXTS[lang]["no_price"]
     return "".join(f'<li><span>{escape(site.word(v["label"], lang))}<small>{escape(t.get("u_" + v["unit"], v["unit"]))}</small></span>'
-                   f'<strong class="big">Rs. {v["price"]}</strong></li>' for v in worker["rate_card"].values())
+                   f'<strong class="big">{escape(no_price) if v["price"] is None else "Rs. " + str(v["price"])}</strong></li>' for v in worker["rate_card"].values())
 
 
 def _week(worker: dict, t: dict, lang: str) -> str:
@@ -151,7 +152,7 @@ def add_to(app) -> None:
 
     @app.get("/qr.png")
     def page_qr(request: Request):
-        """/w/<worker>/qr.png, to print or to send. It opens the worker's page."""
+        """/<worker>/qr.png, to print or to send. It opens the worker's page."""
         host = str(request.base_url).replace("http://", "https://", 1).rstrip("/")
         picture = io.BytesIO()
         qrcode.make(host + site.page_url(workers.current())).save(picture, format="PNG")

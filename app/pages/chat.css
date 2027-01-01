@@ -32,6 +32,7 @@ input:checked~.tick::after{content:"";position:absolute;left:7px;top:1px;width:7
 .count button:first-child{border-radius:0}.count button:last-child{border-radius:0}
 .sum{text-align:right;line-height:1.2}
 .sum .big{display:block;font-size:38px}
+.sum .words,.switches .words{font:600 17px/1.3 Anek,system-ui,sans-serif;letter-spacing:0}.switches .words{font-size:15px;color:var(--soft)}
 .small{font-size:15px}
 .price .small{grid-column:1/-1}
 .price .go,#when .go{width:100%}

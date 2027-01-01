@@ -29,3 +29,10 @@ input:not([type=checkbox],[type=radio]),select{display:block;width:100%;min-heig
 #last>*+*{padding-top:16px}#last h2{font-size:clamp(29px,7vw,44px)}#last:focus{outline:0}
 @media(min-width:700px){.sheet{padding:44px 36px 32px}}
 @media(max-width:420px){.line{grid-template-columns:minmax(0,1fr) 76px 32px;gap:6px}.line input{padding-inline:8px;font-size:16px}.line button{width:32px}}
+#extra{border-block:1px solid var(--ink)}
+#extra summary{position:relative;min-height:56px;padding:12px 40px 12px 0;font-weight:600;font-size:18px;cursor:pointer;list-style:none}
+#extra summary::-webkit-details-marker{display:none}
+#extra summary::after{content:"";position:absolute;right:8px;top:20px;width:10px;height:10px;border:solid;border-width:0 3px 3px 0;transform:rotate(45deg)}
+#extra[open] summary::after{top:26px;transform:rotate(225deg)}
+#extra .hint{display:block;font-weight:400}
+.extra{display:grid;gap:28px;padding:12px 0 24px}

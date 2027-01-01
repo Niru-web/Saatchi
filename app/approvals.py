@@ -29,8 +29,11 @@ def worker_text(ticket: dict) -> str:
     quote = ticket.get("quote")
     if quote:
         lines.append("")
-        lines += [f"• {q['item']} x{q['qty']}: ₹{q['amount']}" for q in quote["lines"]]
-        lines.append(f"Labour quote: ₹{quote['labour_total']}")
+        lines += [f"• {q['item']} x{q['qty']}: " + ("vilai podala" if q["amount"] is None else f"₹{q['amount']}") for q in quote["lines"]]
+        if quote["labour_total"] is None:
+            lines.append("Indha velaikku neenga vilai podala. Customer-ku vilai solla \"Reply\" tap pannunga. Vilai poda: /prices")
+        else:
+            lines.append(f"Labour quote: ₹{quote['labour_total']}")
     if ticket["kind"] == "change":
         lines += ["", "YES tap pannina naan booking-a " + ("maathi" if ticket["change"]["new_start"] else "cancel panni")
                   + ", customer-kitta solliduven. NO-na booking appadiye irukkum."]
@@ -117,10 +120,13 @@ def customer_text(ticket: dict, answer: str, worker_name: str, lang: str = langu
         return bookings.asked_text(bookings.REFUSED, lang, worker_name, storage.get("calendar", ticket["change"]["job_id"]))
     texts = _CUSTOMER_TEXT[lang]
     kind = "emergency" if ticket["kind"] == "emergency" else "job"
-    if kind == "emergency" and workers.current()["trade"] != "Electrician":
+    if kind == "emergency" and workers.trades(workers.current()) != ["Electrician"]:
         return _EMERGENCY[lang][answer].format(worker=worker_name)
     quote = ticket.get("quote")
-    price = texts["price"].format(total=quote["labour_total"]) if quote else ""
+    price = ""
+    if quote:
+        price = (texts["price"].format(total=quote["labour_total"]) if quote["labour_total"] is not None
+                 else bookings.price_text({"items": quote["lines"], "labour_total": None}, lang).splitlines()[-1] + "\n")
     return texts[f"{kind}_{answer}"].format(worker=worker_name, summary=ticket["summary"], price=price)
 
 

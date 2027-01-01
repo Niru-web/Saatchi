@@ -45,6 +45,7 @@ TEXTS = {
         "passed": "{worker} has received your message.",
         "not_passed": "This message did not reach {worker}. Please send it again in a few minutes.",
         "number": "Give your name and mobile number in the form below, and I will send your message to {worker}.",
+        "no_price": "{worker} has no fixed price for this work, so I have asked. The answer will come in this chat. Nothing is booked yet.",
         "approval": "This job is above Rs. {limit}, so {worker} must say OK first. I have asked. The answer will come in this chat. Nothing is booked yet.",
         "waiting": "{worker} has not answered yet. The answer will come in this chat. Nothing is booked yet.",
         "wait": "Please wait for the answer to your last message.", "visitors": "Too many new visitors at the moment. Please try again in a few minutes.",
@@ -55,6 +56,7 @@ TEXTS = {
         "passed": "Unga message {worker}-kitta poiduchu.",
         "not_passed": "Indha message {worker}-kitta pogala. Konjam neram kazhichu thirumba anuppunga.",
         "number": "Keezha irukka form-la unga peyar and mobile number kudunga, unga message-a {worker}-kitta anuppuren.",
+        "no_price": "Indha velaikku {worker} fixed vilai podala, so kettuten. Badhil indha chat-la varum. Innum book aagala.",
         "approval": "Indha velai Rs. {limit}-ku mela, so {worker} OK sollanum. Kettuten. Badhil indha chat-la varum. Innum book aagala.",
         "waiting": "{worker} innum badhil sollala. Badhil indha chat-la varum. Innum book aagala.",
         "wait": "Munnadi anuppina message-ku badhil varum varai wait pannunga.", "visitors": "Ippo romba per varaanga. Konjam neram kazhichu try pannunga.",
@@ -65,6 +67,7 @@ TEXTS = {
         "passed": "உங்கள் செய்தி {worker} அவர்களிடம் சென்றுவிட்டது.",
         "not_passed": "இந்தச் செய்தி {worker} அவர்களிடம் செல்லவில்லை. சில நிமிடங்கள் கழித்து மீண்டும் அனுப்புங்கள்.",
         "number": "கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள், உங்கள் செய்தியை {worker} அவர்களிடம் அனுப்புகிறேன்.",
+        "no_price": "இந்த வேலைக்கு {worker} நிலையான விலை சொல்லவில்லை, அதனால் கேட்டுவிட்டேன். பதில் இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
         "approval": "இந்த வேலை Rs. {limit}-க்கு மேல், அதனால் முதலில் {worker} சரி சொல்ல வேண்டும். கேட்டுவிட்டேன். பதில் இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
         "waiting": "{worker} இன்னும் பதில் சொல்லவில்லை. பதில் இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
         "wait": "முந்தைய செய்திக்கு பதில் வரும் வரை காத்திருங்கள்.", "visitors": "இப்போது அதிகமானோர் வருகிறார்கள். சில நிமிடங்கள் கழித்து முயற்சி செய்யுங்கள்.",
@@ -75,6 +78,7 @@ TEXTS = {
         "passed": "आपका संदेश {worker} को मिल गया है।",
         "not_passed": "यह संदेश {worker} तक नहीं पहुँचा। कुछ मिनट बाद फिर से भेजिए।",
         "number": "नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, मैं आपका संदेश {worker} को भेज दूँगा।",
+        "no_price": "इस काम के लिए {worker} ने तय कीमत नहीं बताई है, इसलिए मैंने पूछ लिया है। जवाब इसी चैट में आएगा। अभी बुकिंग नहीं हुई है।",
         "approval": "यह काम Rs. {limit} से ऊपर है, इसलिए पहले {worker} की मंज़ूरी चाहिए। मैंने पूछ लिया है। जवाब इसी चैट में आएगा। अभी बुकिंग नहीं हुई है।",
         "waiting": "{worker} ने अभी जवाब नहीं दिया है। जवाब इसी चैट में आएगा। अभी बुकिंग नहीं हुई है।",
         "wait": "पिछले संदेश के जवाब का इंतज़ार कीजिए।", "visitors": "अभी बहुत से लोग आ रहे हैं। कुछ मिनट बाद कोशिश कीजिए।",
@@ -414,7 +418,7 @@ def add_to(app, agent) -> None:
     def book(body: _Booking, request: Request, response: Response, tasks: BackgroundTasks):
         """Price, time and address chosen on the page. No AI, so this works when the Gemini limit is reached."""
         service = me()["rate_card"].get(body.service)
-        if not service or service["price"] * body.quantity != body.total:
+        if not service or (service["price"] or 0) * body.quantity != body.total:
             raise _refuse(409, body.lang, "price")
         try:
             day = datetime.strptime(f"{body.date} {body.time}", "%Y-%m-%d %H:%M")
@@ -435,14 +439,14 @@ def add_to(app, agent) -> None:
         check_buttons(customer, body.lang)
         use_page_language(customer, body.lang)
         lang = language.of_customer(storage.get("customers", customer))
-        shown = f"{service['label']} x{body.quantity}, Rs. {body.total}\n{language.day_text(day, lang)}, {language.clock(body.time)}\n{address}"
+        shown = f"{service['label']} x{body.quantity}{f', Rs. {body.total}' if service["price"] else ''}\n{language.day_text(day, lang)}, {language.clock(body.time)}\n{address}"
 
         def act():
             texts = TEXTS[lang]
             reply = agent.book_items(customer, shown, [{"service_key": body.service, "quantity": body.quantity}], body.date, body.time,
                                      _hours(body.service, body.quantity), address,
                                      {k: texts[k].format(worker=me()["name"], limit=me().get("auto_approve_limit", 2000))
-                                      for k in ("approval", "waiting")})
+                                      for k in ("approval", "no_price", "waiting")})
             return reply, agent.buttons, contact_form()
         return turn(customer, body, shown, tasks, act)
 
@@ -544,11 +548,14 @@ def add_to(app, agent) -> None:
 
     @app.middleware("http")
     async def whose(request: Request, call_next):
-        """Whose page this is: /w/<worker>, /w/<worker>/chat and everything below it, otherwise Ravi's. The rest of the code sees
-        the address without /w/<worker>, and only this worker's data. Added last, so it is around everything else."""
+        """Whose page this is: /<worker>, /<worker>/chat and everything below it, otherwise Ravi's. /w/<worker> is the same page, for
+        links given out earlier. The rest of the code sees the address without the worker, and only this worker's data. Added last, so it is around everything else."""
         worker_id, path = workers.RAVI, request.url.path
-        if path.startswith("/w/"):
-            worker_id, slash, rest = path[3:].partition("/")
+        first = path[1:].partition("/")[0].lower()
+        named = first not in workers.RESERVED and first != site.WORKER[1:] and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,39}", first)
+        if path.startswith("/w/") or named:
+            worker_id, slash, rest = path[1 if named else 3:].partition("/")
+            worker_id = worker_id.lower()  # a phone writes the first letter large
             path = slash + rest if rest else site.WORKER
             try:
                 found = (path in (site.WORKER, "/qr.png", site.CHAT) or path.startswith(site.CHAT + "/")) \
