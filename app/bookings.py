@@ -21,6 +21,12 @@ SLOT_NOT_FREE, SAME_TIME = "slot_not_free", "same_time"
 
 _TEXTS = {
     language.TANGLISH: {
+        "list": "Unga varapora bookings:\n{jobs}",
+        "no_bookings": "Ungalukku varapora booking edhuvum illa.",
+        "all_header": "Unga ella bookings-um paathen:",
+        "all_cancelled": "✅ {job}: cancel aagiduchu.",
+        "all_too_late": "⚠️ {job}: 2 hours-kum kammiya irukku, so innum booked-aa dhaan irukku. {worker}-kitta solren, avar mudivu pannuvaar.",
+        "all_failed": "❌ {job}: cancel panna mudiyala, innum booked-aa irukkalaam. Thirumba try pannunga.",
         BOOKED: "✅ Unga booking confirm aagiduchu.\n\nVelai: {service}\nNeram: {when}\nAddress: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ Unga booking cancel aagiduchu.\n\nVelai: {service}\nNeram: {when}\nJob ID: {job_id}\n\n"
                    "Thirumba book pannanumna sollunga.",
@@ -34,6 +40,12 @@ _TEXTS = {
         "none": "Ippo booking-la endha maatramum pannala. Ungalukku varapora booking edhuvum illa.",
     },
     language.ENGLISH: {
+        "list": "Your upcoming bookings:\n{jobs}",
+        "no_bookings": "You have no upcoming bookings.",
+        "all_header": "I went through all your bookings:",
+        "all_cancelled": "✅ {job}: cancelled.",
+        "all_too_late": "⚠️ {job}: less than 2 hours away, so it is still booked. I am passing your request to {worker}, who will decide.",
+        "all_failed": "❌ {job}: I could not cancel it, so it may still be booked. Please try again.",
         BOOKED: "✅ Your booking is confirmed.\n\nWork: {service}\nTime: {when}\nAddress: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ Your booking is cancelled.\n\nWork: {service}\nTime: {when}\nJob ID: {job_id}\n\n"
                    "Tell me if you want to book again.",
@@ -46,6 +58,12 @@ _TEXTS = {
         "none": "I have not changed any booking just now. You have no upcoming bookings.",
     },
     language.TAMIL: {
+        "list": "உங்கள் வரவிருக்கும் புக்கிங்குகள்:\n{jobs}",
+        "no_bookings": "உங்களுக்கு வரவிருக்கும் புக்கிங் எதுவும் இல்லை.",
+        "all_header": "உங்கள் எல்லா புக்கிங்குகளையும் பார்த்தேன்:",
+        "all_cancelled": "✅ {job}: ரத்து செய்யப்பட்டது.",
+        "all_too_late": "⚠️ {job}: 2 மணி நேரத்திற்கும் குறைவாக உள்ளதால் இன்னும் புக்கிங்கில்தான் உள்ளது. {worker} அவர்களிடம் சொல்கிறேன், அவர் முடிவு செய்வார்.",
+        "all_failed": "❌ {job}: ரத்து செய்ய முடியவில்லை, இன்னும் புக்கிங்கில் இருக்கலாம். மீண்டும் முயற்சி செய்யுங்கள்.",
         BOOKED: "✅ உங்கள் புக்கிங் உறுதி செய்யப்பட்டது.\n\nவேலை: {service}\nநேரம்: {when}\nமுகவரி: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ உங்கள் புக்கிங் ரத்து செய்யப்பட்டது.\n\nவேலை: {service}\nநேரம்: {when}\nJob ID: {job_id}\n\n"
                    "மீண்டும் புக் செய்ய வேண்டுமென்றால் சொல்லுங்கள்.",
@@ -59,6 +77,12 @@ _TEXTS = {
         "none": "இப்போது எந்த புக்கிங்கையும் மாற்றவில்லை. உங்களுக்கு வரவிருக்கும் புக்கிங் எதுவும் இல்லை.",
     },
     language.HINDI: {
+        "list": "आपकी आने वाली बुकिंग:\n{jobs}",
+        "no_bookings": "आपकी कोई आने वाली बुकिंग नहीं है।",
+        "all_header": "मैंने आपकी सभी बुकिंग देखीं:",
+        "all_cancelled": "✅ {job}: रद्द हो गई।",
+        "all_too_late": "⚠️ {job}: 2 घंटे से कम समय बचा है, इसलिए अभी भी बुक है। मैं आपकी बात {worker} तक पहुँचा रहा हूँ, फ़ैसला वही करेंगे।",
+        "all_failed": "❌ {job}: रद्द नहीं हो सकी, शायद अभी भी बुक है। कृपया फिर से कोशिश कीजिए।",
         BOOKED: "✅ आपकी बुकिंग पक्की हो गई है।\n\nकाम: {service}\nसमय: {when}\nपता: {address}{price}\nJob ID: {job_id}",
         CANCELLED: "✅ आपकी बुकिंग रद्द हो गई है।\n\nकाम: {service}\nसमय: {when}\nJob ID: {job_id}\n\n"
                    "फिर से बुक करना हो तो बताइए।",
@@ -260,10 +284,29 @@ def checked_reply(reply: str, phone: str, lang: str) -> str:
     return status_text(phone, lang)
 
 
+def _line(event: dict, lang: str) -> str:
+    return f"{event['id']}: {event['service']}, {when(event['start'], lang)}"
+
+
+def list_text(phone: str, lang: str) -> str:
+    """Every upcoming booking, straight from the calendar."""
+    events = upcoming(phone)
+    if not events:
+        return _TEXTS[lang]["no_bookings"]
+    return _TEXTS[lang]["list"].format(jobs="\n".join(f"• {_line(e, lang)}" for e in events))
+
+
+def all_text(results: list[tuple[str, dict]], lang: str, worker_name: str) -> str:
+    """After "cancel all": one line with the real result for each booking."""
+    kinds = {CANCELLED: "all_cancelled", ALREADY_CANCELLED: "all_cancelled", TOO_LATE: "all_too_late"}
+    return "\n\n".join([_TEXTS[lang]["all_header"]] + [
+        _TEXTS[lang][kinds.get(result, "all_failed")].format(job=_line(e, lang), worker=worker_name) for result, e in results])
+
+
 def status_text(phone: str, lang: str) -> str:
     """Nothing was changed, and the bookings as they really are."""
     events = upcoming(phone)
     if not events:
         return _TEXTS[lang]["none"]
-    jobs = "\n".join(f"• {e['id']}: {e['service']}, {when(e['start'], lang)}" for e in events)
+    jobs = "\n".join(f"• {_line(e, lang)}" for e in events)
     return _TEXTS[lang]["status"].format(jobs=jobs)

@@ -4,7 +4,7 @@ import json
 from google import genai
 from google.genai import types
 
-from . import address_check, bookings, config, language, same_service
+from . import address_check, booking_requests, bookings, config, language, same_service
 from .context import ContextAssembler
 from .knowledge import KnowledgeStore
 from .memory import CustomerMemory
@@ -71,7 +71,10 @@ class SaatchiAgent:
         for check in (address_check, same_service):
             answer = check.typed_answer(record, message)
             if answer:
-                return self._answered(record, check, answer, message)
+                return self._by_code(record, message, lambda runner: self._answer(runner, check, answer))
+        request = booking_requests.parse(message)
+        if request:
+            return self._by_code(record, message, lambda runner: runner.run(request, {}) and runner.replies[-1])
         lang = language.of_customer(record, message)
         system, recent = self.assembler.build(record, message)
 
@@ -89,7 +92,7 @@ class SaatchiAgent:
         )
         runner = ToolRunner(self.worker, record, lang)
         self.new_jobs = runner.booked
-        reply = ""
+        reply, failed = "", False
         for _ in range(MAX_TOOL_ROUNDS):
             try:
                 resp = self.client.models.generate_content(model=config.GEMINI_MODEL, contents=contents, config=cfg)
@@ -110,14 +113,17 @@ class SaatchiAgent:
                         raise
                     # An earlier call in this turn did change a booking, and the customer must hear that
                     print("Tool failed:", call.name, type(e).__name__)
+                    failed = True
                     break
                 print(f"  [tool] {call.name}({dict(call.args or {})}) -> {result}")
                 parts.append(types.Part.from_function_response(name=call.name, response={"result": result}))
-            if runner.replies:
-                # A booking was changed: the answer comes from the calendar, not from the model
-                reply = "\n\n".join(runner.replies)
+            # After one cancel or move the model is asked again: it may send them one by one ("cancel both")
+            if failed or runner.finished or runner.buttons or runner.booked:
                 break
             contents.append(types.Content(role="user", parts=parts))
+        if runner.replies:
+            # A booking was changed or shown: the answer comes from the calendar, not from the model
+            reply = "\n\n".join(runner.replies)
 
         by_model = bool(reply) and not runner.replies
         if by_model:
@@ -148,11 +154,17 @@ class SaatchiAgent:
         if not asked or asked["id"] != check_id or asked["status"] == closed or not known:
             return False, address_check.TEXTS[lang]["old"]
         texts = check.TEXTS[lang]
-        return True, self._answered(record, check, answer, texts.get(answer) or f"{texts[same_service.MOVE]}: {answer}")
+        return True, self._by_code(record, texts.get(answer) or f"{texts[same_service.MOVE]}: {answer}",
+                                   lambda runner: self._answer(runner, check, answer))
 
-    def _answered(self, record: dict, check, answer: str, message: str) -> str:
+    @staticmethod
+    def _answer(runner: ToolRunner, check, answer: str) -> str:
+        return (runner.answer_address if check is address_check else runner.answer_service)(answer)
+
+    def _by_code(self, record: dict, message: str, act) -> str:
+        """A turn without the AI model. act(runner) does the work and returns the reply."""
         runner = ToolRunner(self.worker, record, language.of_customer(record, message))
-        reply = (runner.answer_address if check is address_check else runner.answer_service)(answer)
+        reply = act(runner)
         self.new_jobs = runner.booked
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)

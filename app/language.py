@@ -19,6 +19,8 @@ _TANGLISH_WORDS = set("""
     sollunga solunga sollu kudunga thaan dhaan romba konjam velai veetla veedu veettuku
     indha intha andha antha adhu idhu athu ithu nandri anna akka oru rendu moonu naalu
 """.split())
+# Two of these are enough for a short English message: "Show my bookings"
+_ENGLISH_WORDS = set("my what show are is have any all please the do when".split())
 # Hindi in English letters. "hai" is left out: many people write "Hai" for "Hi"
 _HINDI_WORDS = set("""
     namaste kya kyaa nahi nahin chahiye mera meri mujhe aap aapka kitna kitne kitni kab karna karo kijiye lagana lagwana
@@ -80,7 +82,7 @@ def detect(text: str) -> str | None:
         return TANGLISH
     if any(w in _HINDI_WORDS for w in words):
         return HINDI
-    return ENGLISH if len(words) >= 4 else None
+    return ENGLISH if len(words) >= 4 or len(_ENGLISH_WORDS.intersection(words)) >= 2 else None
 
 
 def chosen(record: dict | None) -> str | None:
