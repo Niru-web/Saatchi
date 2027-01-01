@@ -113,7 +113,10 @@ def transcribe_voice(client: genai.Client, file_id: str, mime_type: str) -> str:
     file_url = "https://api.telegram.org/bot" + TOKEN + "/" + file_info["file_path"]
     with urllib.request.urlopen(file_url, timeout=60) as resp:
         audio_bytes = resp.read()
+    return transcribe(client, audio_bytes, mime_type)
 
+
+def transcribe(client: genai.Client, audio_bytes: bytes, mime_type: str) -> str:
     prompt = (
         "Transcribe this voice note accurately in Tamil, English, Tanglish or Hindi "
         "exactly as spoken. Output only the spoken words."

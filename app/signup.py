@@ -372,8 +372,13 @@ def _page_link(worker_id: str) -> str:
     return f"{host}/w/{worker_id}" if host else ""
 
 
+def _whatsapp_link(worker_id: str) -> str:
+    from . import whatsapp  # here: whatsapp.py needs this file first
+    return whatsapp.link(worker_id)
+
+
 def _links(call, worker_id: str) -> str:
-    return "\n".join(link for link in (_page_link(worker_id), _bot_link(call, worker_id)) if link)
+    return "\n".join(link for link in (_page_link(worker_id), _bot_link(call, worker_id), _whatsapp_link(worker_id)) if link)
 
 
 def _send_qr(call, chat_id, worker_id: str) -> None:

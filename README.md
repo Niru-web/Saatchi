@@ -23,7 +23,7 @@ copy .env.example .env
 ```
 
 ## Customer language
-`/start` greets the customer in English and Tamil with four buttons: English, தமிழ், Tanglish and हिन्दी. The choice is saved as `language` on the customer's record, and every later message to them uses it (`app/language.py`, `app/language_menu.py`). `/language` shows the buttons again. Without a choice, the bot answers in the language the customer writes in; WhatsApp customers have no buttons, so this always applies to them. The worker's messages stay in Tanglish.
+`/start` greets the customer in English and Tamil with four buttons: English, தமிழ், Tanglish and हिन्दी. The choice is saved as `language` on the customer's record, and every later message to them uses it (`app/language.py`, `app/language_menu.py`). `/language` shows the buttons again. Without a choice, the bot answers in the language the customer writes in. The worker's messages stay in Tanglish.
 
 The invoice PDF is always in English, because ReportLab does not draw Tamil and Hindi letters correctly. A name, address or note saved in those letters is replaced with a general word on the PDF; the chat messages around it use the customer's language.
 
@@ -34,7 +34,7 @@ The Telegram bot reminds the customer between 6 PM and 10 PM the evening before 
 Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker.json`, or an emergency goes to the worker's Telegram chat (`WORKER_CHAT_ID`) with **YES** and **NO** buttons. One tap sends the answer to the customer, and the agent remembers it for 14 days (`app/approvals.py`). Complaints and questions are sent without them.
 
 ## Address of a repeat booking
-When a customer who has booked before books again, the bot shows the saved address and asks whether the work is there, with the buttons **Same address** and **Different address** (`app/address_check.py`). Nothing is booked until they answer; typing the answer works too, which is how WhatsApp customers do it. Every booking keeps its own address, and the newest one is shown the next time.
+When a customer who has booked before books again, the bot shows the saved address and asks whether the work is there, with the buttons **Same address** and **Different address** (`app/address_check.py`). Nothing is booked until they answer; typing the answer works too. Every booking keeps its own address, and the newest one is shown the next time.
 
 If a typed address seems to have no door number or no area, the bot asks for it once before booking (`app/address_form.py`). Without an answer to that, the address is used as it is.
 
@@ -50,7 +50,7 @@ If a typed address seems to have no door number or no area, the bot asks for it 
 If the AI model gives no answer, for example because the Gemini limit is reached, the customer's name and message (or voice note) are sent to the worker. The customer is told that the message was passed on only if that send worked; otherwise they are asked to send it again in a few minutes.
 
 ## The worker answers a customer
-Every customer message that reaches the worker on Telegram has a **Reply** button (`app/worker_reply.py`). After a tap, the worker's next text or voice note is shown back with the customer's name, contact and message, and goes out only after a tap on **Anuppu** (send). A voice note is sent as the text Saatchi understood, which the worker sees first. The answer is saved together with its customer before it is shown, so it cannot go to anybody else. On the website it appears in the chat under the worker's name, and the worker is told that the customer sees it when they open the page. An unused tap ends after 1 hour; commands like `/done` still work meanwhile. WhatsApp customers have no button yet.
+Every customer message that reaches the worker on Telegram has a **Reply** button (`app/worker_reply.py`). After a tap, the worker's next text or voice note is shown back with the customer's name, contact and message, and goes out only after a tap on **Anuppu** (send). A voice note is sent as the text Saatchi understood, which the worker sees first. The answer is saved together with its customer before it is shown, so it cannot go to anybody else. On the website it appears in the chat under the worker's name, and the worker is told that the customer sees it when they open the page. An unused tap ends after 1 hour; commands like `/done` still work meanwhile. On WhatsApp it arrives like any other message, within the 24 hours explained below.
 
 ## Worker-only commands
 `/done JOB-XXXX 700 notes`, `/notdone JOB-XXXX`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.
@@ -76,6 +76,15 @@ A customer's ID says where they write from: Telegram, the website or WhatsApp (`
 - **Limits** (`app/limits.py`, `app/web.py`): the website starts a Gemini request only while Telegram and the website together made fewer than 10 in the last minute, and at most 300 a day. Workers share this fairly: near the limit of a minute, a worker above their share gives way (the message goes to that worker instead), and half of the website's day is kept in equal parts for each worker. One customer can send 10 messages a minute and 100 a day. Above a limit the customer is told so, and the worker gets the message once there is a number to call.
 - **After the job:** the customer reads the worker's update, answers CONFIRM, PAID and the rating in the chat, and downloads the invoice from a link that works only in their own browser. Reminders are in the chat when they open it.
 - The worker's commands do not exist on the website.
+
+## WhatsApp
+Customers can write on WhatsApp too (`app/whatsapp.py`), through Meta's Cloud API. Workers stay on Telegram. Text, voice notes, buttons, booking, CONFIRM with the PDF invoice, PAID and ratings work as on Telegram.
+
+- **Settings:** `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN`. Without all four it is off. In Meta's app dashboard the callback URL is `https://<app>/webhook/whatsapp`, and the webhook field `messages` must be on. `/health/whatsapp` shows which setting is missing, how many messages arrived since the start, and Meta's last error number.
+- **Privacy page:** Meta delivers real messages only to a published app, which needs the address of a privacy page: `/privacy`.
+- **One number for all workers:** the link `wa.me/<number>?text=Hi w_<worker>` makes the sender that worker's customer until they open another link. Somebody without a link is asked to open one, or to try the sample worker. `/link` shows workers their WhatsApp link once `WHATSAPP_NUMBER` is set; leave it empty while Meta's test number is used, because that one answers only the phones on its list.
+- **Who is writing:** the phone number, or a user ID for people who hide it with a username. The worker sees the number, the AI model does not.
+- **24 hours:** Meta allows free texts only within 24 hours of the customer's last message. Later messages (many reminders, the update after `/done`) need an approved template, whose name goes into `WHATSAPP_TEMPLATE`. Create it as a *Utility* template in English with this body: `Hello, this is a message about your booking with {{1}}: {{2}} Reply here if you have a question.` Without it such a message is not sent; for `/done` and for answers to customers the worker is told so.
 
 ## Cancel and reschedule
 Customers can cancel or move their own booking in the chat, up to 2 hours before it starts (`app/bookings.py`). The old time becomes free, its reminders stop, and the worker gets a message. Later than that the booking stays, and the request is passed to the worker. The confirmation is written by code after the database has changed, never by the AI model.

@@ -1,11 +1,8 @@
-"""FastAPI server. Twilio calls POST /webhook/whatsapp for every WhatsApp message."""
-from fastapi import FastAPI, Form, HTTPException, Request
+"""FastAPI server: the website, WhatsApp (whatsapp.py) and the Telegram bot in the background."""
+from fastapi import FastAPI, Request
 from fastapi.responses import Response
-from pymongo.errors import PyMongoError
-from twilio.request_validator import RequestValidator
-from twilio.twiml.messaging_response import MessagingResponse
 
-from . import config, storage
+from . import storage
 from .agent import SaatchiAgent
 
 app = FastAPI(title="Saatchi agent")
@@ -22,22 +19,6 @@ def database_health():
     return storage.status()
 
 
-@app.post("/webhook/whatsapp")
-async def whatsapp_webhook(request: Request, From: str = Form(...), Body: str = Form("")):
-    if config.TWILIO_AUTH_TOKEN:
-        form = dict(await request.form())
-        signature = request.headers.get("X-Twilio-Signature", "")
-        url = str(request.url).replace("http://", "https://", 1) if request.headers.get("x-forwarded-proto") == "https" else str(request.url)
-        if not RequestValidator(config.TWILIO_AUTH_TOKEN).validate(url, form, signature):
-            raise HTTPException(status_code=403, detail="Invalid Twilio signature")
-
-    text = Body.strip() or "(empty message)"
-    reply = agent.handle_message(From, text, From.replace("whatsapp:", ""))
-
-    twiml = MessagingResponse()
-    twiml.message(reply)
-    return Response(content=str(twiml), media_type="application/xml")
-
 import io
 import qrcode
 from app import config
@@ -52,12 +33,13 @@ def worker_profile_qr(request: Request):
 import os
 import threading
 from telegram_bot import main as run_telegram_bot, pass_to_worker
-from app import home, web, worker_page, workers
+from app import home, web, whatsapp, worker_page, workers
 
 agent.pass_to_worker = pass_to_worker
 web.add_to(app, agent)
 home.add_to(app, workers.profile(workers.RAVI))
 worker_page.add_to(app)
+whatsapp.add_to(app, agent)
 
 @app.on_event("startup")
 def start_telegram_in_background():
