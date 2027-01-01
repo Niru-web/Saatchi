@@ -154,14 +154,20 @@ class ToolRunner:
             if not event:
                 return self._no_such_booking()
             length = datetime.fromisoformat(event["end"]) - datetime.fromisoformat(event["start"])
-            return calendar_tool.free_slots(self.worker, date, length.total_seconds() / 3600, ignore_job=event["id"])
-        return calendar_tool.free_slots(self.worker, date, float(duration_hours or 1.0))
+            free = calendar_tool.free_slots(self.worker, date, length.total_seconds() / 3600, ignore_job=event["id"])
+        else:
+            free = calendar_tool.free_slots(self.worker, date, float(duration_hours or 1.0))
+        if "day" in free and self.lang in (language.TAMIL, language.HINDI):
+            # So the model never has to translate a date itself
+            free["day_for_customer"] = language.day_text(datetime.strptime(date, "%Y-%m-%d"), self.lang)
+        return free
 
     def _book_job(self, date, start_time, service, address, duration_hours=1.0, details=""):
         result = calendar_tool.book(self.worker, self.phone, date, start_time,
                                     float(duration_hours or 1.0), service, address, details)
         if result.get("booked"):
             self.booked.append(result["job_id"])
+            result["day_for_customer"] = language.day_text(datetime.strptime(date, "%Y-%m-%d"), self.lang)
             self.record["jobs"].append({
                 "job_id": result["job_id"], "date": date, "time": start_time,
                 "service": service, "address": address, "status": "booked",

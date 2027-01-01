@@ -22,6 +22,11 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
+## Customer language
+`/start` greets the customer in English and Tamil with four buttons: English, தமிழ், Tanglish and हिन्दी. The choice is saved as `language` on the customer's record, and every later message to them uses it (`app/language.py`, `app/language_menu.py`). `/language` shows the buttons again. Without a choice, the bot answers in the language the customer writes in; WhatsApp customers have no buttons, so this always applies to them. The worker's messages stay in Tanglish.
+
+The invoice PDF is always in English, because ReportLab does not draw Tamil and Hindi letters correctly. A name, address or note saved in those letters is replaced with a general word on the PDF; the chat messages around it use the customer's language.
+
 ## Booking reminders
 The Telegram bot reminds the customer between 6 PM and 10 PM the evening before a job, and again 1 hour before it (`app/reminders.py`). Render stops a free service after 15 minutes without visitors, so the app visits its own public URL every 10 minutes. That uses up to 744 of the 750 free instance hours a Render workspace gets each month, so keep only one free service in the workspace.
 

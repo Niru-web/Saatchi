@@ -13,6 +13,13 @@ from .tools import DECLARATIONS, ToolRunner
 
 MAX_TOOL_ROUNDS = 5
 
+_NOT_FINISHED = {
+    language.ENGLISH: "Sorry, I could not finish that. I have passed your message to {worker}.",
+    language.TANGLISH: "Sorry, ennaala adha mudikka mudiyala. Unga message-a {worker}-kitta solliten.",
+    language.TAMIL: "மன்னிக்கவும், என்னால் அதை முடிக்க முடியவில்லை. உங்கள் செய்தியை {worker} அவர்களிடம் சொல்லிவிட்டேன்.",
+    language.HINDI: "माफ़ कीजिए, मैं यह पूरा नहीं कर सका। मैंने आपका संदेश {worker} को भेज दिया है।",
+}
+
 
 class SaatchiAgent:
     def __init__(self):
@@ -30,7 +37,7 @@ class SaatchiAgent:
         phone = normalize_phone(raw_phone)
         record = self.memory.load(phone)
         bookings.sync_jobs(record)
-        lang = language.detect(message) or language.of_customer(record)
+        lang = language.of_customer(record, message)
         system, recent = self.assembler.build(record, message)
 
         contents = [
@@ -74,7 +81,7 @@ class SaatchiAgent:
             contents.append(types.Content(role="user", parts=parts))
 
         if not reply:
-            reply = f"Sorry, I could not finish that. I have passed your message to {self.worker['name']}."
+            reply = _NOT_FINISHED[lang].format(worker=self.worker["name"])
 
         if not runner.replies:
             reply = bookings.checked_reply(reply, phone, lang)

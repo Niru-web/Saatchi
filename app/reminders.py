@@ -11,7 +11,7 @@ import urllib.request
 from datetime import datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, storage, worker_day
+from . import config, language, storage, worker_day
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -40,17 +40,37 @@ def due_reminder(event: dict, now: datetime) -> str | None:
     return None
 
 
-def reminder_text(event: dict, kind: str) -> str:
+_DETAILS = "\n\n{work}: {service}\n{place}: {address}\nJob ID: {job_id}"
+_TEXTS = {
+    language.TANGLISH: {
+        DAY_BEFORE: "⏰ Reminder: unga booking naalaiku ({day}) {at}-ku irukku.",
+        HOUR_BEFORE: "⏰ Reminder: unga booking innaiku {at}-ku irukku.",
+        "work": "Velai", "place": "Address",
+    },
+    language.ENGLISH: {
+        DAY_BEFORE: "⏰ Reminder: your booking is tomorrow ({day}) at {at}.",
+        HOUR_BEFORE: "⏰ Reminder: your booking is today at {at}.",
+        "work": "Work", "place": "Address",
+    },
+    language.TAMIL: {
+        DAY_BEFORE: "⏰ நினைவூட்டல்: உங்கள் புக்கிங் நாளை, {day}, {at} மணிக்கு உள்ளது.",
+        HOUR_BEFORE: "⏰ நினைவூட்டல்: உங்கள் புக்கிங் இன்று {at} மணிக்கு உள்ளது.",
+        "work": "வேலை", "place": "முகவரி",
+    },
+    language.HINDI: {
+        DAY_BEFORE: "⏰ रिमाइंडर: आपकी बुकिंग कल, {day}, {at} बजे है।",
+        HOUR_BEFORE: "⏰ रिमाइंडर: आपकी बुकिंग आज {at} बजे है।",
+        "work": "काम", "place": "पता",
+    },
+}
+
+
+def reminder_text(event: dict, kind: str, lang: str = language.TANGLISH) -> str:
     start = datetime.fromisoformat(event["start"])
-    at = start.strftime("%I:%M %p").lstrip("0")
-    if kind == DAY_BEFORE:
-        when = f"naalaiku ({start:%A} {start.day} {start:%B}) {at}-ku"
-    else:
-        when = f"innaiku {at}-ku"
-    return (f"⏰ Reminder: unga booking {when} irukku.\n\n"
-            f"Velai: {event['service']}\n"
-            f"Address: {event['address']}\n"
-            f"Job ID: {event['id']}")
+    texts = _TEXTS[lang]
+    return (texts[kind].format(day=language.day_text(start, lang), at=start.strftime("%I:%M %p").lstrip("0"))
+            + _DETAILS.format(work=texts["work"], place=texts["place"], service=event["service"],
+                              address=event["address"], job_id=event["id"]))
 
 
 def send_due(send, now: datetime | None = None) -> int:
@@ -69,7 +89,8 @@ def send_due(send, now: datetime | None = None) -> int:
                 storage.release("calendar", event["id"], kind)
                 continue
             try:
-                send(event["phone"].lstrip("+"), reminder_text(event, kind))
+                lang = language.of_customer(storage.get("customers", event["phone"]))
+                send(event["phone"].lstrip("+"), reminder_text(event, kind, lang))
             except Exception as e:
                 # 400/403: the customer blocked the bot or is not on Telegram, so trying again cannot help
                 if not (isinstance(e, urllib.error.HTTPError) and e.code in (400, 403)):

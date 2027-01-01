@@ -9,10 +9,75 @@ import qrcode
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from app import config, ratings, storage
+from app import config, language, ratings, storage
 
 _TZ = ZoneInfo("Asia/Kolkata")
 INVOICES_DIR = config.DATA_DIR / "invoices"
+
+# Customers must reply CONFIRM and PAID in English letters, so these words are the same in every language
+_TEXTS = {
+    language.TANGLISH: {
+        "done": "🛠️ Work Completed Update ({job_id})\n\nService: {service}\nNotes: {notes}\nTotal Amount: ₹{amount}\n\n"
+                "Velai sariya mudinjidhu na **CONFIRM** nu reply pannunga. Verified PDF invoice{qr} udane varum!",
+        "qr": " + UPI payment QR",
+        "verified": "Work Record Verified ({job_id})!\n\nUnga Verified PDF Invoice mela anuppirukken.\n"
+                    "Amount: Rs. {amount}\n{pay_to}\n\nPayment mudinjadhum PAID nu reply pannunga!",
+        "pay_worker": "Payment-a worker-kitta neradiya kudunga.",
+        "rated": "{stars}/5 rating saved to {worker} verified profile! Romba nandri.",
+    },
+    language.ENGLISH: {
+        "done": "🛠️ Work completed ({job_id})\n\nService: {service}\nNotes: {notes}\nTotal amount: ₹{amount}\n\n"
+                "If the work is done properly, please reply CONFIRM. Your verified PDF invoice{qr} will come right away!",
+        "qr": " with a UPI payment QR",
+        "verified": "Work record verified ({job_id})!\n\nYour verified PDF invoice is above.\n"
+                    "Amount: Rs. {amount}\n{pay_to}\n\nPlease reply PAID after the payment!",
+        "pay_worker": "Please pay the worker directly.",
+        "rated": "Your {stars}/5 rating is saved on {worker}'s verified profile. Thank you very much!",
+    },
+    language.TAMIL: {
+        "done": "🛠️ வேலை முடிந்தது ({job_id})\n\nவேலை: {service}\nகுறிப்பு: {notes}\nமொத்த தொகை: ₹{amount}\n\n"
+                "வேலை சரியாக முடிந்திருந்தால் CONFIRM என்று பதில் அனுப்புங்கள். சரிபார்க்கப்பட்ட PDF இன்வாய்ஸ்{qr} உடனே வரும்!",
+        "qr": " (UPI QR உடன்)",
+        "verified": "வேலை உறுதி செய்யப்பட்டது ({job_id})!\n\nஉங்கள் PDF இன்வாய்ஸ் மேலே உள்ளது.\n"
+                    "தொகை: Rs. {amount}\n{pay_to}\n\nபணம் செலுத்திய பிறகு PAID என்று பதில் அனுப்புங்கள்!",
+        "pay_worker": "பணத்தை வேலை செய்தவரிடம் நேரடியாகக் கொடுங்கள்.",
+        "rated": "உங்கள் {stars}/5 ரேட்டிங் {worker} அவர்களின் பக்கத்தில் சேமிக்கப்பட்டது. மிக்க நன்றி!",
+    },
+    language.HINDI: {
+        "done": "🛠️ काम पूरा हो गया ({job_id})\n\nकाम: {service}\nनोट: {notes}\nकुल रकम: ₹{amount}\n\n"
+                "अगर काम ठीक से हुआ है तो CONFIRM लिखकर भेजिए। आपका PDF इनवॉइस{qr} तुरंत आएगा!",
+        "qr": " (UPI QR के साथ)",
+        "verified": "काम की पुष्टि हो गई ({job_id})!\n\nआपका PDF इनवॉइस ऊपर है।\n"
+                    "रकम: Rs. {amount}\n{pay_to}\n\nपेमेंट के बाद PAID लिखकर भेजिए!",
+        "pay_worker": "पेमेंट सीधे काम करने वाले को दीजिए।",
+        "rated": "आपकी {stars}/5 रेटिंग {worker} की प्रोफ़ाइल पर सेव हो गई है। बहुत धन्यवाद!",
+    },
+}
+
+
+def _customer_texts(chat_id: str) -> dict:
+    return _TEXTS[language.of_customer(storage.get("customers", f"+{chat_id}"))]
+
+
+def done_text(record: dict) -> str:
+    """Asks the customer to confirm the finished work."""
+    texts = _customer_texts(record["customer_chat_id"])
+    return texts["done"].format(**{k: record[k] for k in ("job_id", "service", "notes", "amount")},
+                                qr=texts["qr"] if config.UPI_ID else "")
+
+
+def _worker() -> dict:
+    path = config.DATA_DIR / "worker.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _pdf_text(value: str, instead: str) -> str:
+    """The PDF is always in English: its font draws Tamil and Hindi letters as black boxes, and ReportLab puts their
+    vowel signs in the wrong place even with another font. A value in such letters is replaced as a whole."""
+    value = str(value or "").replace("₹", "Rs. ")
+    if any(c.isalpha() and not c.encode("cp1252", "ignore") for c in value):
+        return instead
+    return value.encode("cp1252", "ignore").decode("cp1252").strip() or instead  # without emoji
 
 
 def _now() -> str:
@@ -62,8 +127,7 @@ def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_
 
 def generate_pdf_invoice(record: dict) -> Path:
     INVOICES_DIR.mkdir(parents=True, exist_ok=True)
-    worker_file = config.DATA_DIR / "worker.json"
-    worker = json.loads(worker_file.read_text(encoding="utf-8")) if worker_file.exists() else {}
+    worker = _worker()
     worker_name = worker.get("name", "Ravi Kumar")
     amt = record["amount"]
     jid = record["job_id"]
@@ -83,11 +147,11 @@ def generate_pdf_invoice(record: dict) -> Path:
     trade = worker.get("trade", "Electrician")
     details = [
         ("Service Provider:", f"{worker_name} ({trade})"),
-        ("Customer Name:", record["customer_name"]),
-        ("Service Address:", record["address"] or "On-site"),
+        ("Customer Name:", _pdf_text(record["customer_name"], "Customer")),
+        ("Service Address:", _pdf_text(record["address"], "On-site")),
         ("Job ID:", f"{jid}  [VERIFIED BY CUSTOMER]"),
-        ("Work Done:", record["service"]),
-        ("Work Notes:", record["notes"]),
+        ("Work Done:", _pdf_text(record["service"], "Electrical Service")),
+        ("Work Notes:", _pdf_text(record["notes"], "Work completed")),
     ]
     for label, val in details:
         c.setFont("Helvetica-Bold", 11)
@@ -162,30 +226,26 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
     latest = _newest(user_recs, "awaiting_confirmation")
     if latest and low in {"confirm", "yes confirm", "verified", "ok confirm"}:
         jid, amt = latest["job_id"], latest["amount"]
+        texts = _customer_texts(chat_id)  # before saving: if the database fails here, CONFIRM can be sent again
         latest["status"] = "verified"
         latest["verified_at"] = _now()
         storage.update("work_records", latest)
         pdf_path = generate_pdf_invoice(latest)
-        pay_to = f"UPI ID: {config.UPI_ID}" if config.UPI_ID else "Payment-a worker-kitta neradiya kudunga."
-        msg = (
-            f"Work Record Verified ({jid})!\n\n"
-            f"Unga Verified PDF Invoice mela anuppirukken.\n"
-            f"Amount: Rs. {amt}\n"
-            f"{pay_to}\n\n"
-            "Payment mudinjadhum PAID nu reply pannunga!"
-        )
-        return True, msg, pdf_path
+        pay_to = f"UPI ID: {config.UPI_ID}" if config.UPI_ID else texts["pay_worker"]
+        return True, texts["verified"].format(job_id=jid, amount=amt, pay_to=pay_to), pdf_path
 
     latest = _newest(user_recs, "awaiting_rating")
     if latest:
         rating = ratings.parse(clean, answering_question=_bot_asked_since(latest))
         if rating:
+            texts = _customer_texts(chat_id)
             latest["rating"] = rating[0]
             latest["review"] = rating[1] or "Good work!"
             latest["status"] = "closed"
             storage.update("work_records", latest)
             stars = latest["rating"]
-            return True, f"{stars}/5 rating saved to Ravi Kumar verified profile! Romba nandri.", None
+            worker_name = _worker().get("name", "Ravi Kumar")
+            return True, texts["rated"].format(stars=stars, worker=worker_name), None
 
     return False, "", None
 

@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import bookings, config
+from . import bookings, config, language
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -13,7 +13,24 @@ from .knowledge import KnowledgeStore
 ANSWER_DAYS = 14
 
 
-def _system_rules(worker: dict) -> str:
+_LANGUAGE_NAMES = {
+    language.ENGLISH: "English",
+    language.TAMIL: "Tamil, in Tamil script",
+    language.TANGLISH: "Tanglish (Tamil written in English letters)",
+    language.HINDI: "Hindi, in Devanagari script",
+}
+
+
+def _language_rule(lang: str | None) -> str:
+    """lang: what the customer chose, or None."""
+    if lang:
+        return (f"The customer chose this language: {_LANGUAGE_NAMES[lang]}. Write every reply only in it, also when they or "
+                "older messages use another one. If they ask for another language, tell them to send /language.")
+    return ("Reply in the language the customer's new message is written in: Tamil, English, Tanglish or Hindi. "
+            "If it does not show one (\"ok\", \"11 AM\"), use the language of their earlier messages.")
+
+
+def _system_rules(worker: dict, lang: str | None = None) -> str:
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     today = now.date()
     dates = "\n".join(
@@ -36,7 +53,9 @@ Always needs a site visit before quoting: {', '.join(worker['needs_site_visit'])
 
 How to behave:
 - Introduce yourself as {worker['name']}'s assistant the first time you talk to a customer. Never pretend to be {worker['name']}.
-- Reply in the customer's language: Tamil, English or Tanglish. Keep messages short, like WhatsApp, at most 4 lines.
+- {_language_rule(lang)}
+- Keep messages short, like WhatsApp, at most 4 lines.
+- Tool arguments are read by {worker['name']} and printed on the invoice: always write them in English letters, also names and addresses.
 - Use the customer memory: greet repeat customers by name and refer to past jobs instead of asking again.
 - Answer only from the knowledge documents and tool results. If something is not there, say you will check with {worker['name']}.
 - Prices: always use get_quote. Say it is labour only and confirmed on site. Never invent a price.
@@ -44,8 +63,9 @@ How to behave:
   (and the quote items, if there is a quote) and tell the customer the answer will come in this chat. Do not book that work before {worker['name']} says YES.
 - The customer memory shows what {worker['name']} answered. After a YES, book that work without asking again. A YES is only for that work.
   Never escalate a request again while it is still waiting for an answer.
-- Dates: say the day and date exactly as "day" in the get_free_slots result. Say a day is booked only if the result says so;
-  if there are no slots, give the "reason" from the result.
+- Dates: say the day and date exactly as "day_for_customer" in the get_free_slots or book_job result, or as "day" if there is none;
+  never translate a date or work out a weekday yourself. Say a day is booked only if the result says so;
+  if there are no slots, give the "reason" from the result, in the language of your reply.
 - Booking: allow 1 hour per fan and pass that as duration_hours. collect service, address and a preferred day. Call get_free_slots, offer 2-3 times, and call book_job only
   after the customer picks a time. Confirm the job ID, date and time.
 - When the customer asks about their bookings, list only "Upcoming bookings" from the customer memory, even if an older message
@@ -119,7 +139,7 @@ class ContextAssembler:
         docs_text = "\n\n".join(f"[{d['source']}]\n{d['text']}" for d in docs) or "No matching documents."
 
         system = (
-            _system_rules(self.worker)
+            _system_rules(self.worker, language.chosen(record))
             + "\n\n### Customer memory\n" + _memory_block(record)
             + "\n\n### Knowledge documents for this message\n" + docs_text
         )

@@ -19,6 +19,7 @@ def _empty_record(phone: str) -> dict:
         "_id": phone,
         "name": None,
         "address": None,
+        "language": None,      # chosen with /start or /language, see language.py
         "first_seen": _now(),
         "last_contact": None,
         "jobs": [],            # past and upcoming bookings
