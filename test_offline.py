@@ -2306,6 +2306,54 @@ def test_website_chat():
             c.post("message", 503, text="hello")
 
 
+def test_limit_is_shared_between_workers():
+    """One busy worker does not use up the Gemini limit of the others."""
+    def new():
+        return limits.ModelBudget(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+
+    def as_worker(who, what, *args):
+        with workers.acting_for(who):
+            return what(*args)
+
+    now, everybody = [0.0], ["ravi", "kumar"]
+    with mock.patch.object(limits, "_everybody", lambda: everybody):
+        # Telegram: Ravi is busy, and Kumar's first customer still gets an answer
+        b = new()
+        assert [as_worker("ravi", b.telegram, True) for _ in range(14)] == [True] * 13 + [False]
+        assert as_worker("ravi", b.telegram)  # a started answer is finished
+        assert as_worker("kumar", b.telegram, True)
+        now[0] += 61
+        assert as_worker("ravi", b.telegram, True)
+        # The only worker is never stopped
+        everybody[:] = ["ravi"]
+        assert all(as_worker("ravi", b.telegram, True) for _ in range(30))
+        everybody[:] = ["ravi", "kumar"]
+
+        # Website, day: 20 requests, 5 kept for each
+        b = new()
+        with mock.patch.object(limits, "WEB_PER_DAY", 20), mock.patch.object(limits, "WEB_REQUESTS", 99):
+            assert sum(as_worker("ravi", b.web, True) for _ in range(17)) == 15
+            assert sum(as_worker("kumar", b.web, True) for _ in range(7)) == 5
+        # Website, minute: of two who wait, the one with fewer requests goes first
+        b = new()
+        for _ in range(3):
+            assert as_worker("ravi", b.web, True)
+        b._waiting["kumar"] = 1
+        assert not b._try_web(3, "ravi", everybody) and b._try_web(3, "kumar", everybody)
+        b._waiting.clear()
+        assert b._try_web(3, "ravi", everybody)
+
+    # A customer above the share is not lost: the message goes to the worker
+    _reset_data()
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+    passed = []
+    with mock.patch.object(limits.model, "telegram", return_value=False):
+        agent.handle_message("+555777001", "My fan is broken", pass_on=lambda *a: passed.append(a) or True)
+    assert passed and not agent.client.models.generate_content.called
+    assert ratings.parse("2 taps good price") is None and ratings.parse("5 super") == (5, "super")
+
+
 def test_website_limits():
     """Telegram is never stopped by the website, and a customer at a limit can still book and reach the worker."""
     now = [0.0]
@@ -3091,7 +3139,7 @@ if __name__ == "__main__":
     test_voice_note_goes_to_the_worker_when_it_cannot_be_read(); test_returning_customer_confirms_the_address()
     test_same_work_price_and_times(); test_all_bookings_are_listed_and_cancelled()
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
-    test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
+    test_website_booking(); test_website_chat(); test_limit_is_shared_between_workers(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
     test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()

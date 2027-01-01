@@ -73,7 +73,7 @@ A customer's ID says where they write from: Telegram, the website or WhatsApp (`
 - **Name and mobile number** go only to the worker: the AI model does not get them, and a website customer's review on `/ravi` is shown without the name.
 - **Name and mobile number** are asked before a booking, shown back to confirm, and marked "not verified" in the worker's alert (`app/contact_check.py`). They are not part of the chat history the AI reads.
 - **"Price and booking"** on the page works without the AI, so a customer can finish a booking also when the Gemini limit is reached.
-- **Limits** (`app/limits.py`, `app/web.py`): the website starts a Gemini request only while Telegram and the website together made fewer than 10 in the last minute, and at most 300 a day. One customer can send 10 messages a minute and 100 a day. Above a limit the customer is told so, and the worker gets the message once there is a number to call.
+- **Limits** (`app/limits.py`, `app/web.py`): the website starts a Gemini request only while Telegram and the website together made fewer than 10 in the last minute, and at most 300 a day. Workers share this fairly: near the limit of a minute, a worker above their share gives way (the message goes to that worker instead), and half of the website's day is kept in equal parts for each worker. One customer can send 10 messages a minute and 100 a day. Above a limit the customer is told so, and the worker gets the message once there is a number to call.
 - **After the job:** the customer reads the worker's update, answers CONFIRM, PAID and the rating in the chat, and downloads the invoice from a link that works only in their own browser. Reminders are in the chat when they open it.
 - The worker's commands do not exist on the website.
 
