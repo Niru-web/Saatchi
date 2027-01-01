@@ -1,13 +1,12 @@
 """The Saatchi agent: one turn = load memory -> assemble context -> Gemini with tools -> save memory."""
-import json
 import threading
 
 from google import genai
 from google.genai import types
 
-from . import address_check, booking_requests, bookings, channels, config, contact_check, language, limits, same_service
+from . import address_check, booking_requests, bookings, channels, config, contact_check, language, limits, same_service, workers
 from .context import ContextAssembler
-from .knowledge import KnowledgeStore
+from .knowledge import for_worker
 from .memory import CustomerMemory, customer_lock
 from .tools import DECLARATIONS, ToolRunner
 
@@ -48,11 +47,14 @@ class SaatchiAgent:
         if not config.GEMINI_API_KEY:
             raise RuntimeError("GEMINI_API_KEY is missing. Add it to the .env file.")
         self.client = genai.Client(api_key=config.GEMINI_API_KEY)
-        self.worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
         self.memory = CustomerMemory()
-        self.assembler = ContextAssembler(self.worker, KnowledgeStore())
         self._last = threading.local()
         self.tools = [types.Tool(function_declarations=DECLARATIONS)]
+
+    @property
+    def worker(self) -> dict:
+        """The one this turn belongs to, see workers.acting_for()."""
+        return workers.current()
 
     # What belongs to the last reply of this thread. Another customer's request runs in another thread and cannot change it
     @property
@@ -110,7 +112,8 @@ class SaatchiAgent:
         if request:
             return self._by_code(record, message, lambda runner: runner.run(request, {}) and runner.replies[-1])
         lang = language.of_customer(record, message)
-        system, recent = self.assembler.build(record, message)
+        worker = self.worker
+        system, recent = ContextAssembler(worker, for_worker(worker)).build(record, message)
 
         contents = [
             types.Content(role="user" if t["role"] == "user" else "model", parts=[types.Part(text=t["text"])])
@@ -124,7 +127,7 @@ class SaatchiAgent:
             temperature=0.3,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        runner = ToolRunner(self.worker, record, lang)
+        runner = ToolRunner(worker, record, lang)
         self.new_jobs = runner.booked
         reply, failed = "", False
         for n in range(MAX_TOOL_ROUNDS):

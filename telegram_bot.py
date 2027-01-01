@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, same_service, storage, worker_day, worker_only, worker_reply
+from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, same_service, storage, worker_day, worker_only, worker_reply, workers
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -50,9 +50,14 @@ _TEXTS = {
 }
 
 
+def worker_chat() -> str:
+    """The Telegram account of the worker the code is acting for."""
+    return workers.chat_id(WORKER_CHAT_ID)
+
+
 def lang_of(chat_id, text: str = "") -> str:
     """The language for an error message, also when the database is the thing that does not work."""
-    if str(chat_id) == WORKER_CHAT_ID:
+    if str(chat_id) == worker_chat():
         return language.TANGLISH
     try:
         return language.of_customer(storage.get("customers", channels.from_address(chat_id)), text)
@@ -138,11 +143,11 @@ def booked_alert(customer_msg: str, job_ids: list[str]) -> str:
 
 
 def notify_worker(customer_msg: str, job_ids: list[str]):
-    if not WORKER_CHAT_ID:
+    if not worker_chat():
         return
     try:
         alert = booked_alert(customer_msg, job_ids)
-        call("sendMessage", chat_id=WORKER_CHAT_ID, text=alert)
+        call("sendMessage", chat_id=worker_chat(), text=alert)
         print("Worker alert sent!")
     except Exception as e:
         print("Worker alert failed:", e)
@@ -150,7 +155,7 @@ def notify_worker(customer_msg: str, job_ids: list[str]):
 
 def pass_to_worker(name: str, sender: str, message: str, customer_id: str) -> bool:
     """A customer's message that the AI could not answer. True only when Telegram accepted it."""
-    if not TOKEN or not WORKER_CHAT_ID:
+    if not TOKEN or not worker_chat():
         return False
     lines = ["📩 BOT-AALA BADHIL SOLLA MUDIYALA", "", f"Customer: {name or sender or 'Pudhu customer'}"]
     if name and sender:
@@ -164,7 +169,7 @@ def pass_to_worker(name: str, sender: str, message: str, customer_id: str) -> bo
             print("Saving the passed message failed:", type(e).__name__)
     lines += ["", f"Message: {message[:3000]}", "", hint]
     try:
-        return bool(call("sendMessage", chat_id=WORKER_CHAT_ID, text="\n".join(lines), **buttons).get("ok"))
+        return bool(call("sendMessage", chat_id=worker_chat(), text="\n".join(lines), **buttons).get("ok"))
     except Exception as e:
         print("Passing the message to the worker failed:", type(e).__name__)
         return False
@@ -172,10 +177,10 @@ def pass_to_worker(name: str, sender: str, message: str, customer_id: str) -> bo
 
 def pass_voice_to_worker(chat_id, message: dict) -> bool:
     """A voice note that could not be turned into text. True only when the worker got the note and who sent it."""
-    if not WORKER_CHAT_ID or str(chat_id) == WORKER_CHAT_ID:
+    if not worker_chat() or str(chat_id) == worker_chat():
         return False
     try:
-        if not call("forwardMessage", chat_id=WORKER_CHAT_ID, from_chat_id=chat_id, message_id=message["message_id"]).get("ok"):
+        if not call("forwardMessage", chat_id=worker_chat(), from_chat_id=chat_id, message_id=message["message_id"]).get("ok"):
             return False
     except Exception as e:
         print("Passing the voice note to the worker failed:", type(e).__name__)
@@ -242,12 +247,12 @@ def customer_paid(chat_id: str, job_id: str, worker_name: str) -> str:
     """A customer says they paid. Nothing is marked as paid: the worker is asked to check it.
     Returns the answer for the customer, '' when they have nothing to pay. Also used by the website."""
     mine = [r for r in unpaid_records(chat_id) if not job_id or r["job_id"] == job_id]
-    if not mine or not WORKER_CHAT_ID:
+    if not mine or not worker_chat():
         return ""
     rec = mine[-1]
     if storage.claim("work_records", rec["job_id"], "customer_says_paid"):  # tell the worker only once
         try:
-            call("sendMessage", chat_id=WORKER_CHAT_ID, text=(
+            call("sendMessage", chat_id=worker_chat(), text=(
                 f"💰 {rec['customer_name']} {rec['job_id']}-ku ₹{rec['amount']} pay pannitten nu solraanga.\n\n"
                 f"UPI / cash check pannitu, vandhirundha idha anuppunga:\nPAID {rec['job_id']}"))
         except Exception:
@@ -260,14 +265,14 @@ def customer_paid(chat_id: str, job_id: str, worker_name: str) -> str:
 def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent_at: datetime | None = None) -> bool:
     """Every worker-only command comes through here. Returns False when the text is not a command."""
     # "naalaiku leave". From a customer it is normal conversation
-    if (worker_only.is_worker(user_id, chat_id, WORKER_CHAT_ID)
+    if (worker_only.is_worker(user_id, chat_id, worker_chat())
             and worker_day.handle_message(call, chat_id, text, sent_at)):
         return True
     is_paid, job_id = worker_only.parse_paid(text)
     is_command = worker_only.command_name(text) in worker_only.COMMANDS
     if not is_paid and not is_command:
         return False
-    if worker_only.is_worker(user_id, chat_id, WORKER_CHAT_ID):
+    if worker_only.is_worker(user_id, chat_id, worker_chat()):
         if is_paid:
             handle_paid(chat_id, job_id, worker_name)
             return True
@@ -351,7 +356,18 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
     return False
 
 
+def send_waiting() -> None:
+    """Requests and notices that the current worker has not got yet."""
+    approvals.send_pending(call, worker_chat())
+    approvals.send_notices(call, worker_chat())
+
+
 def main():
+    with workers.acting_for(workers.RAVI):  # everybody who writes to the bot is his customer so far
+        _run()
+
+
+def _run():
     if not TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing in .env")
     agent = SaatchiAgent(pass_to_worker)
@@ -359,7 +375,7 @@ def main():
     print("Saatchi Telegram bot (Full W1-W10 Loop) is running. Press Ctrl+C to stop.")
     threading.Thread(
         target=reminders.run_forever,
-        args=(send_text, WORKER_CHAT_ID),
+        args=(send_text, worker_chat),
         daemon=True,
     ).start()
     offset = 0
@@ -378,7 +394,7 @@ def main():
                 try:
                     user_id = (query.get("from") or {}).get("id")
                     tap_chat = ((query.get("message") or {}).get("chat") or {}).get("id")
-                    from_worker = worker_only.is_worker(user_id, tap_chat, WORKER_CHAT_ID)
+                    from_worker = worker_only.is_worker(user_id, tap_chat, worker_chat())
                     if language_menu.is_tap(query):
                         language_menu.handle_tap(call, query, from_worker)
                     elif address_check.parse_tap(query) or same_service.parse_tap(query):
@@ -388,7 +404,7 @@ def main():
                     elif worker_reply.is_tap(query):
                         worker_reply.handle_tap(call, query, from_worker, agent.worker["name"])
                     else:
-                        approvals.handle_tap(call, query, WORKER_CHAT_ID, agent.worker["name"])
+                        approvals.handle_tap(call, query, worker_chat(), agent.worker["name"])
                 except Exception as e:
                     print("Button error:", type(e).__name__, e)
                 continue
@@ -422,13 +438,13 @@ def main():
                 # "naalaiku" counts from when it was sent, also when the bot reads it after midnight
                 sent_at = datetime.fromtimestamp(message["date"], timezone.utc) if message.get("date") else None
                 # The worker's answer to a customer, after a tap on "Reply"
-                if (worker_only.is_worker(user_id, chat_id, WORKER_CHAT_ID)
+                if (worker_only.is_worker(user_id, chat_id, worker_chat())
                         and worker_reply.handle_message(call, chat_id, text, sent_at)):
                     continue
 
                 # /start and /language
                 if language_menu.handle_message(call, str(chat_id), text, worker_only.is_worker(
-                        user_id, chat_id, WORKER_CHAT_ID), agent.worker["name"]):
+                        user_id, chat_id, worker_chat()), agent.worker["name"]):
                     continue
 
                 # 1. Worker-only commands (/done, /notdone, /summary, PAID, leave): customers are refused
@@ -470,8 +486,7 @@ def main():
 
         # Runs at least every 30 seconds, so a request that could not be sent is tried again
         try:
-            approvals.send_pending(call, WORKER_CHAT_ID)
-            approvals.send_notices(call, WORKER_CHAT_ID)
+            workers.for_each(send_waiting)
         except Exception as e:
             print("Worker requests check failed:", type(e).__name__)
 

@@ -10,7 +10,7 @@ import urllib.request
 from datetime import datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from . import channels, config, language, storage, worker_day
+from . import channels, config, language, storage, worker_day, workers
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -108,17 +108,26 @@ def _keep_awake():
             resp.read()
 
 
-def run_forever(send, worker_chat_id: str = ""):
+def _check_one(send, worker_chat) -> None:
+    """Reminders and morning summary of the current worker."""
+    try:
+        send_due(send)
+    except Exception as e:  # e.g. database not reachable: try again in a minute
+        print("Reminder check failed:", type(e).__name__)
+    try:
+        worker_day.send_summary(send, worker_chat())
+    except Exception as e:
+        print("Morning summary failed:", type(e).__name__)
+
+
+def run_forever(send, worker_chat):
+    """worker_chat() gives the Telegram account of the worker the code is acting for."""
     last_visit = time.monotonic()
     while True:
         try:
-            send_due(send)
-        except Exception as e:  # e.g. database not reachable: try again in a minute
-            print("Reminder check failed:", type(e).__name__)
-        try:
-            worker_day.send_summary(send, worker_chat_id)
+            workers.for_each(lambda: _check_one(send, worker_chat))
         except Exception as e:
-            print("Morning summary failed:", type(e).__name__)
+            print("Reading the workers failed:", type(e).__name__)
         if time.monotonic() - last_visit >= KEEP_AWAKE_SECONDS:
             last_visit = time.monotonic()
             try:

@@ -21,7 +21,7 @@ import telegram_bot
 from app import address_form, bookings, ticket
 
 from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
-from . import post_job, same_service, site, storage, web_chat, worker_only, worker_reply
+from . import post_job, same_service, site, storage, web_chat, worker_only, worker_reply, workers
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
 COOKIE_DAYS = 365
@@ -155,7 +155,7 @@ def _own_page(request: Request) -> None:
 
 
 def add_to(app, agent) -> None:
-    router, worker = APIRouter(), agent.worker
+    router, worker = APIRouter(), workers.profile(workers.RAVI)
     per_minute = limits.Window(10, 60)
     buttons_per_minute = limits.Window(30, 60)
     per_address = limits.Window(60, 60)  # many phones of one mobile network can share an address
@@ -256,8 +256,7 @@ def add_to(app, agent) -> None:
         if jobs:
             telegram_bot.notify_worker(shown, jobs)
         try:
-            approvals.send_pending(telegram_bot.call, telegram_bot.WORKER_CHAT_ID)
-            approvals.send_notices(telegram_bot.call, telegram_bot.WORKER_CHAT_ID)
+            telegram_bot.send_waiting()
         except Exception as e:
             print("Worker requests check failed:", type(e).__name__)
 
@@ -514,5 +513,11 @@ def add_to(app, agent) -> None:
         for key, value in _HEADERS.items():
             response.headers[key] = value
         return response
+
+    @app.middleware("http")
+    async def whose(request: Request, call_next):
+        """Every page is about Ravi so far. Added last, so it is around everything else, also the WhatsApp address."""
+        with workers.acting_for(workers.RAVI):
+            return await call_next(request)
 
     app.include_router(router)
