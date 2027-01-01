@@ -12,10 +12,11 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import approvals, config, reminders, storage, worker_day, worker_only
+from app import approvals, bookings, language, language_menu, reminders, storage, worker_day, worker_only
 from app.agent import SaatchiAgent  # also loads .env
 from app.post_job import (
     create_work_record,
+    done_text,
     handle_customer_post_job_reply,
     load_records,
     mark_paid,
@@ -26,6 +27,37 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 WORKER_CHAT_ID = os.getenv("WORKER_CHAT_ID", "").strip()
+
+PROBLEM, VOICE = "problem", "voice"
+_TEXTS = {
+    language.ENGLISH: {
+        PROBLEM: "Sorry, a small problem. Please try again.",
+        VOICE: "I could not hear the voice note clearly. Could you send it again?",
+    },
+    language.TANGLISH: {
+        PROBLEM: "Sorry, oru chinna problem. Thirumba try pannunga.",
+        VOICE: "Voice note clear-a kekkala, konjam thirumba anuppureengala?",
+    },
+    language.TAMIL: {
+        PROBLEM: "மன்னிக்கவும், ஒரு சிறிய பிரச்சனை. மீண்டும் முயற்சி செய்யுங்கள்.",
+        VOICE: "வாய்ஸ் நோட் தெளிவாகக் கேட்கவில்லை, மீண்டும் அனுப்ப முடியுமா?",
+    },
+    language.HINDI: {
+        PROBLEM: "माफ़ कीजिए, एक छोटी समस्या हुई। कृपया फिर से कोशिश कीजिए।",
+        VOICE: "वॉइस नोट साफ़ सुनाई नहीं दिया। क्या आप फिर से भेज सकते हैं?",
+    },
+}
+
+
+def error_text(kind: str, chat_id, text: str = "") -> str:
+    """In the customer's language, also when the database is the thing that does not work."""
+    if str(chat_id) == WORKER_CHAT_ID:
+        return _TEXTS[language.TANGLISH][kind]
+    try:
+        lang = language.of_customer(storage.get("customers", f"+{chat_id}"), text)
+    except Exception:
+        lang = language.detect(text) or language.ENGLISH
+    return _TEXTS[lang][kind]
 
 
 def call(method: str, **params) -> dict:
@@ -66,7 +98,7 @@ def transcribe_voice(client: genai.Client, file_id: str, mime_type: str) -> str:
         audio_bytes = resp.read()
 
     prompt = (
-        "Transcribe this voice note accurately in Tamil, English, or Tanglish "
+        "Transcribe this voice note accurately in Tamil, English, Tanglish or Hindi "
         "exactly as spoken. Output only the spoken words."
     )
     res = client.models.generate_content(
@@ -76,15 +108,24 @@ def transcribe_voice(client: genai.Client, file_id: str, mime_type: str) -> str:
     return (res.text or "").strip()
 
 
-def notify_worker(customer_msg: str, agent_reply: str):
+def booked_alert(customer_msg: str, job_ids: list[str]) -> str:
+    """For the worker, so always Tanglish: written from the calendar, not from the reply in the customer's language."""
+    lines = ["🔔 NEW JOB BOOKED (Saatchi Alert)", "", f"Customer sonnadhu: {customer_msg[:1000]}"]
+    for job_id in job_ids:
+        event = storage.get("calendar", job_id)
+        name = (storage.get("customers", event["phone"]) or {}).get("name") or "Customer"
+        lines += ["", f"Customer: {name}", f"Velai: {event['service']}", f"Neram: {bookings.when(event['start'])}",
+                  f"Address: {event['address']}", f"Job ID: {job_id}"]
+        if event.get("details"):
+            lines.append(f"Note: {event['details'][:500]}")
+    return "\n".join(lines)[:4000]
+
+
+def notify_worker(customer_msg: str, job_ids: list[str]):
     if not WORKER_CHAT_ID:
         return
-    alert = (
-        "🔔 NEW JOB BOOKED (Saatchi Alert)\n\n"
-        f"Customer said: {customer_msg}\n\n"
-        f"Details:\n{agent_reply}"
-    )
     try:
+        alert = booked_alert(customer_msg, job_ids)
         call("sendMessage", chat_id=WORKER_CHAT_ID, text=alert)
         print("Worker alert sent!")
     except Exception as e:
@@ -200,16 +241,8 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
             call("sendMessage", chat_id=chat_id, text=status)
             return True
 
-        cust_msg = (
-            f"🛠️ Work Completed Update ({rec['job_id']})\n\n"
-            f"Service: {rec['service']}\n"
-            f"Notes: {rec['notes']}\n"
-            f"Total Amount: ₹{rec['amount']}\n\n"
-            "Velai sariya mudinjidhu na **CONFIRM** nu reply pannunga. "
-            f"Verified PDF invoice{' + UPI payment QR' if config.UPI_ID else ''} udane varum!"
-        )
         try:
-            call("sendMessage", chat_id=rec["customer_chat_id"], text=cust_msg)
+            call("sendMessage", chat_id=rec["customer_chat_id"], text=done_text(rec))
         except Exception as e:
             print("Customer message failed:", e)
             call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
@@ -246,10 +279,13 @@ def main():
             if update.get("callback_query"):
                 query = update["callback_query"]
                 try:
-                    if worker_day.is_leave_tap(query):
-                        user_id = (query.get("from") or {}).get("id")
-                        tap_chat = ((query.get("message") or {}).get("chat") or {}).get("id")
-                        worker_day.handle_tap(call, query, worker_only.is_worker(user_id, tap_chat, WORKER_CHAT_ID))
+                    user_id = (query.get("from") or {}).get("id")
+                    tap_chat = ((query.get("message") or {}).get("chat") or {}).get("id")
+                    from_worker = worker_only.is_worker(user_id, tap_chat, WORKER_CHAT_ID)
+                    if language_menu.is_tap(query):
+                        language_menu.handle_tap(call, query, from_worker)
+                    elif worker_day.is_leave_tap(query):
+                        worker_day.handle_tap(call, query, from_worker)
                     else:
                         approvals.handle_tap(call, query, WORKER_CHAT_ID, agent.worker["name"])
                 except Exception as e:
@@ -270,7 +306,7 @@ def main():
                     print("Voice:", text)
                 except Exception as e:
                     print("Voice error:", e)
-                    call("sendMessage", chat_id=chat_id, text="Voice note clear-a kekkala, konjam thirumba anuppureengala?")
+                    call("sendMessage", chat_id=chat_id, text=error_text(VOICE, chat_id))
                     continue
             elif text:
                 print("Message:", text)
@@ -279,8 +315,13 @@ def main():
                 continue
 
             try:
-                # 1. Worker-only commands (/done, /notdone, /summary, PAID, leave): customers are refused
                 user_id = str((message.get("from") or {}).get("id") or "")
+                # /start and /language
+                if language_menu.handle_message(call, str(chat_id), text, worker_only.is_worker(
+                        user_id, chat_id, WORKER_CHAT_ID), agent.worker["name"]):
+                    continue
+
+                # 1. Worker-only commands (/done, /notdone, /summary, PAID, leave): customers are refused
                 # "naalaiku" counts from when it was sent, also when the bot reads it after midnight
                 sent_at = datetime.fromtimestamp(message["date"], timezone.utc) if message.get("date") else None
                 if handle_command(str(chat_id), user_id, text, agent.worker["name"], sent_at):
@@ -290,7 +331,7 @@ def main():
                 handled, post_reply, pdf_path = handle_customer_post_job_reply(str(chat_id), text)
                 if handled:
                     if pdf_path and pdf_path.exists():
-                        send_pdf(chat_id, pdf_path, caption=f"Verified Invoice {pdf_path.stem}")
+                        send_pdf(chat_id, pdf_path, caption=f"📄 {pdf_path.stem}")
                     call("sendMessage", chat_id=chat_id, text=post_reply)
                     print("Saatchi (Post-Job):", post_reply)
                     continue
@@ -298,7 +339,7 @@ def main():
                 # e.g. database not reachable: tell the user and keep the bot running
                 print("Command error:", type(e).__name__, e)
                 try:
-                    call("sendMessage", chat_id=chat_id, text="Sorry, a small problem. Please try again.")
+                    call("sendMessage", chat_id=chat_id, text=error_text(PROBLEM, chat_id, text))
                 except Exception as e2:
                     print("Send failed:", e2)
                 continue
@@ -308,13 +349,13 @@ def main():
                 reply = agent.handle_message(f"+{chat_id}", text)
             except Exception as e:
                 print("Agent error:", e)
-                reply = "Sorry, a small problem. Please try again."
+                reply = error_text(PROBLEM, chat_id, text)
 
             try:
                 call("sendMessage", chat_id=chat_id, text=reply)
                 print("Saatchi:", reply)
                 if agent.new_jobs:  # not for every reply with a job ID: that may be a cancelled one
-                    notify_worker(text, reply)
+                    notify_worker(text, agent.new_jobs)
             except Exception as e:
                 print("Send failed:", e)
 

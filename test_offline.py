@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from app import agent as agent_module, approvals, bookings, calendar_tool, config, context, language, post_job, ratings, reminders, storage, worker_day
+from app import agent as agent_module, approvals, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, storage, worker_day, worker_only
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -837,6 +837,7 @@ def _check_storage():
     assert storage.claim("calendar", job["job_id"], "flag")
     _check_bookings(worker)
     _check_leave(worker)
+    _check_language_choice()
 
 
 def test_reminders():
@@ -882,6 +883,265 @@ def test_reminders():
     assert reminders.send_due(send, at(4, 18, 1)) == 0
 
 
+def _check_language_choice():
+    """/start, a tap and /language, on whichever storage is in use."""
+    sent, broken = [], set()
+
+    def call(method, **params):
+        if method in broken:
+            raise TimeoutError()
+        sent.append((method, params))
+
+    def say(text, chat="5551", is_worker=False):
+        sent.clear()
+        return language_menu.handle_message(call, chat, text, is_worker, "Ravi")
+
+    def tap(data, chat=5551, is_worker=False):
+        sent.clear()
+        query = {"id": "q", "data": data, "from": {"id": chat}, "message": {"message_id": 5, "chat": {"id": chat}}}
+        assert language_menu.is_tap(query)
+        language_menu.handle_tap(call, query, is_worker)
+        return [m for m, _ in sent]
+
+    def saved(phone="+5551"):
+        return (storage.get("customers", phone) or {}).get("language")
+
+    assert say("/start") and "Hello" in sent[0][1]["text"] and "வணக்கம்" in sent[0][1]["text"]
+    buttons = [b for row in json.loads(sent[0][1]["reply_markup"])["inline_keyboard"] for b in row]
+    assert [b["text"] for b in buttons] == ["English", "தமிழ்", "Tanglish", "हिन्दी"]
+    assert say("/start@SaatchiBot hello") and not say("start") and not say("naalaiku venum") and not sent
+    assert saved() is None
+
+    # A new customer, then a change. Every button works, and the answer is in the new language
+    for button, lang, word in zip(buttons, language.ALL, ("English", "தமிழில்", "Tanglish-la", "हिन्दी")):
+        assert tap(button["callback_data"]) == ["answerCallbackQuery", "sendMessage"]
+        assert saved() == lang and word in sent[1][1]["text"] and sent[1][1]["chat_id"] == "5551"
+    assert say("/LANGUAGE") and "reply_markup" in sent[0][1] and "Hello" not in sent[0][1]["text"]
+
+    # Nothing else on the record changes, and no other customer's
+    storage.add("customers", {**CustomerMemory().load("+5552"), "name": "Meena", "jobs": [{"job_id": "JOB-LANG"}]})
+    before = storage.get("customers", "+5552")
+    tap("lang:tamil", chat=5552)
+    assert storage.get("customers", "+5552") == {**before, "language": "tamil"} and saved() == "hindi"
+    # Saving the chat afterwards keeps the choice
+    record = CustomerMemory().load("+5552")
+    CustomerMemory.add_turn(record, "user", "Please talk to me in English now")
+    CustomerMemory().save(record)
+    assert saved("+5552") == "tamil" and language.of_customer(CustomerMemory().load("+5552")) == "tamil"
+
+    # Not a language, a database problem, and an old tap that Telegram does not accept any more
+    assert tap("lang:french") == ["answerCallbackQuery"] and saved() == "hindi"
+    with mock.patch.object(storage, "change_if", side_effect=TimeoutError()):
+        assert tap("lang:english") == ["answerCallbackQuery"] and "again" in sent[0][1]["text"]
+    assert saved() == "hindi"
+    broken.add("answerCallbackQuery")
+    assert tap("lang:english") == ["sendMessage"] and saved() == "english"
+    broken.clear()
+
+    # The worker gets no buttons and no language: his messages stay in Tanglish
+    assert say("/start", "777", True) and "reply_markup" not in sent[0][1] and "Tanglish" in sent[0][1]["text"]
+    assert tap("lang:hindi", 777, True) == ["answerCallbackQuery"] and storage.get("customers", "+777") is None
+
+
+def test_chosen_language_in_every_message():
+    """From the reminder to the rating. The customer always writes English, so only the choice can decide.
+    Job IDs, prices and times are the same in every language, and the worker always reads Tanglish."""
+    worker = json.loads((_real_data / "worker.json").read_text(encoding="utf-8"))
+    tz = calendar_tool._TZ
+    for lang in language.ALL:
+        _reset_data()
+        storage.add("customers", {**CustomerMemory().load("+555"), "language": lang, "jobs": [{"job_id": "JOB-A", "service": "Fan"}],
+                                  "turns": [{"role": "user", "text": "Can you come and fix my fan?"}]})
+        event = {"id": "JOB-A", "date": "2027-01-05", "start": "2027-01-05T11:00:00+05:30", "end": "2027-01-05T12:00:00+05:30",
+                 "phone": "+555", "service": "Fan", "address": "Adyar", "status": "booked"}
+        storage.add("calendar", event)
+        customer, to_worker = [], []
+
+        def check(text, *parts):
+            assert language.detect(text) == lang and all(p in text for p in parts), (lang, text)
+
+        def call(method, **p):
+            (to_worker if p["chat_id"] == "777" else customer).append(p["text"])
+
+        # Reminders
+        def send(chat_id, text):
+            assert chat_id == "555"
+            customer.append(text)
+        assert reminders.send_due(send, datetime(2027, 1, 4, 19, tzinfo=tz)) == 1
+        assert reminders.send_due(send, datetime(2027, 1, 5, 10, 30, tzinfo=tz)) == 1
+        check(customer[0], "11:00 AM", "JOB-A", "Adyar", "5")
+        check(customer[1], "11:00 AM", "JOB-A", "Adyar")
+
+        # Cancel, move and the list of bookings
+        for kind in (bookings.CANCELLED, bookings.MOVED, bookings.TOO_LATE):
+            check(bookings.text(kind, lang, "Ravi", event, "2027-01-04T09:00:00+05:30"), "JOB-A", "11:00 AM")
+        assert "9:00 AM" in bookings.text(bookings.MOVED, lang, "Ravi", event, "2027-01-04T09:00:00+05:30")
+        assert "JOB-A" in bookings.text(bookings.ALREADY_CANCELLED, lang, "Ravi", event)
+        future = {**event, "id": "JOB-B", "start": "2099-01-05T11:00:00+05:30"}
+        check(bookings.checked_reply("Your booking is cancelled", "+556", lang))
+        storage.add("calendar", future)
+        check(bookings.checked_reply("Your booking is cancelled", "+555", lang), "JOB-B", "11:00 AM")
+
+        # The worker's YES and NO, with the quote
+        quote = ToolRunner(worker, CustomerMemory().load("+555"), lang).run(
+            "get_quote", {"items": [{"service_key": "fan_install", "quantity": 15}]})
+        assert quote["labour_total"] == 5250
+        for kind in ("job", "emergency"):
+            for answer in (approvals.YES, approvals.NO):
+                text = approvals.customer_text({"kind": kind, "summary": "15 fans", "quote": quote}, answer, "Ravi", lang)
+                check(text, "Ravi", *(["₹5250"] if (kind, answer) == ("job", "yes") else []))
+
+        # Done, CONFIRM, PAID and the rating
+        customer.clear()
+        with mock.patch.object(telegram_bot, "call", call), mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"):
+            for upi_id in ("", "ravi@okaxis"):
+                with mock.patch.object(config, "UPI_ID", upi_id):
+                    assert telegram_bot.handle_command("777", "777", "/done JOB-A 700 ok", "Ravi")
+                    check(customer[-1], "JOB-A", "₹700", "CONFIRM")
+                    handled, text, pdf = post_job.handle_customer_post_job_reply("555", "CONFIRM")
+                check(text, "JOB-A", "700", "PAID", *([upi_id] if upi_id else []))
+            assert telegram_bot.handle_command("555", "555", "/summary", "Ravi")
+            check(customer[-1], "Ravi")
+            assert telegram_bot.handle_command("555", "555", "PAID", "Ravi")
+            check(customer[-1], "JOB-A", "₹700")
+            assert telegram_bot.handle_command("777", "777", "PAID JOB-A", "Ravi")
+            check(customer[-1], "JOB-A", "₹700", "Ravi")
+            handled, text, _ = post_job.handle_customer_post_job_reply("555", "5 Super work")
+            assert handled and storage.get("work_records", "JOB-A")["rating"] == 5
+            check(text, "5/5", "Ravi Kumar")
+
+            # Errors: also when the database cannot say which language was chosen
+            for kind in (telegram_bot.PROBLEM, telegram_bot.VOICE):
+                check(telegram_bot.error_text(kind, 555))
+                assert language.detect(telegram_bot.error_text(kind, 777)) == "tanglish"
+            with mock.patch.object(storage, "get", side_effect=TimeoutError()):
+                assert "small problem" in telegram_bot.error_text(telegram_bot.PROBLEM, 555)
+
+            # The worker hears about a booking from the calendar, not in the customer's language
+            telegram_bot.notify_worker("फ़ैन लगवाना है", ["JOB-B"])
+        alert = to_worker[-1].split("\n\n", 2)[2]
+        assert all(w in alert for w in ("Velai: Fan", "Neram: Monday 5 January, 11:00 AM", "Adyar", "JOB-B")), alert
+        assert not any(language.detect(t.split("\n\n", 2)[-1]) in ("tamil", "hindi") for t in to_worker), to_worker
+
+    assert all(set(t) == set(language.ALL) for t in (
+        approvals._CUSTOMER_TEXT, bookings._TEXTS, reminders._TEXTS, worker_only._TEXTS, post_job._TEXTS,
+        telegram_bot._TEXTS, agent_module._NOT_FINISHED, language_menu._SAVED, context._LANGUAGE_NAMES))
+
+
+def test_ai_language():
+    """What the AI model is told, and the texts around its replies."""
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+
+    def turn(message, answer):
+        """Returns (reply, system rules the model got)."""
+        agent.client.models.generate_content = mock.Mock(return_value=mock.Mock(function_calls=[], text=answer))
+        reply = agent.handle_message(PHONE, message)
+        return reply, agent.client.models.generate_content.call_args.kwargs["config"].system_instruction
+
+    # Not chosen: the language of the new message
+    for message, lang in (("Please come tomorrow morning", "english"), ("मुझे दो पंखे लगवाने हैं", "hindi"), ("ok", "hindi"),
+                          ("Mujhe do fan lagwana hai", "hindi"), ("நாளைக்கு வாங்க", "tamil"), ("naalaiku vaanga", "tanglish")):
+        reply, rules = turn(message, "")
+        assert reply == agent_module._NOT_FINISHED[lang].format(worker="Ravi Kumar"), (message, reply)
+        assert "new message is written in" in rules and "chose this language" not in rules
+
+    # Chosen: that one, whatever the customer writes
+    storage.change_if("customers", PHONE, {}, {"language": "hindi"})
+    reply, rules = turn("Please come tomorrow morning", "")
+    assert language.detect(reply) == "hindi" and "chose this language: Hindi, in Devanagari" in rules
+    assert "new message is written in" not in rules and "/language" in rules
+    assert turn("Hello there my friend", "नमस्ते!")[0] == "नमस्ते!" and CustomerMemory().load(PHONE)["language"] == "hindi"
+
+    # A Hindi reply that claims a change that did not happen is replaced too
+    for claim in ("आपकी बुकिंग रद्द कर दी गई है।", "बुकिंग कैंसिल हो गई", "मैंने रद्द कर दिया है", "Booking cancel kar di hai",
+                  "Aapki booking cancel ho gayi", "आपकी बुकिंग का समय बदल दिया गया है", "बुकिंग रीशेड्यूल कर दी है"):
+        assert "कोई बुकिंग नहीं बदली" in turn("cancel", claim)[0], claim
+    for text in ("2 घंटे पहले तक रद्द कर सकते हैं।", "बुकिंग रद्द नहीं हुई है।", "कौन सी बुकिंग रद्द करनी है?", "क्या मैं रद्द कर दूँ?"):
+        assert turn("cancel", text)[0] == text
+    for lang in language.ALL:  # the bot's own texts are true, and must not look like a false claim
+        assert bookings.checked_reply(bookings._TEXTS[lang]["none"], PHONE, lang) == bookings._TEXTS[lang]["none"]
+
+    # Dates for the model are already in the customer's language, and the real date does not change
+    day = _future_day(worker)
+    for lang in language.ALL:
+        free = ToolRunner(worker, CustomerMemory().load(PHONE), lang).run("get_free_slots", {"date": day.isoformat()})
+        assert free["date"] == day.isoformat() and free["slots"] == calendar_tool.free_slots(worker, day.isoformat())["slots"]
+        assert free.get("day_for_customer") == (language.day_text(day, lang) if lang in ("tamil", "hindi") else None)
+        booked = ToolRunner(worker, CustomerMemory().load(PHONE), lang).run("book_job", {
+            "date": day.isoformat(), "start_time": free["slots"][0], "service": "Fan", "address": "Adyar"})
+        assert booked["day_for_customer"] == language.day_text(day, lang) and booked["date"] == day.isoformat()
+    assert language.day_text(date(2027, 1, 5), "hindi") == "5 जनवरी (मंगलवार)"
+    assert language.day_text(date(2027, 1, 5), "tamil") == "5 ஜனவரி (செவ்வாய்)"
+
+
+def test_hindi_ratings():
+    for text, expected in (("5 बहुत अच्छा काम", (5, "बहुत अच्छा काम")), ("4 बढ़िया", (4, "बढ़िया")), ("1 बेकार", (1, "बेकार")),
+                           ("5 bahut accha kaam", (5, "bahut accha kaam"))):
+        assert ratings.parse(text) == expected, text
+    for text in ("2 पंखे ठीक करने हैं", "2 पंखे खराब हैं", "3 अच्छे पंखे चाहिए", "4 बजे आइए", "2 fan lagana hai", "3 स्विच बदलना है"):
+        assert ratings.parse(text) is None, text
+
+
+def test_invoice_pdf_stays_in_english():
+    """The PDF cannot draw Tamil and Hindi letters correctly, so none may reach it."""
+    for value, expected in (("Meena", "Meena"), ("மீனா", "X"), ("12, காந்தி Street", "X"), ("मीना", "X"), ("", "X"), (None, "X"),
+                            ("2 fans ₹700 👍", "2 fans Rs. 700")):
+        assert post_job._pdf_text(value, "X") == expected, value
+    _reset_data()
+    drawn = []
+
+    class Canvas(post_job.canvas.Canvas):
+        def drawString(self, x, y, text, *args, **kwargs):
+            drawn.append(text)
+            return super().drawString(x, y, text, *args, **kwargs)
+    storage.add("customers", {**CustomerMemory().load("+555"), "name": "மீனா", "language": "hindi", "jobs": [
+        {"job_id": "JOB-A", "service": "पंखा", "address": "காந்தி தெரு"}]})
+    post_job.create_work_record("JOB-A", 700, "வேலை முடிந்தது")
+    with mock.patch.object(post_job.canvas, "Canvas", Canvas):
+        handled, message, pdf = post_job.handle_customer_post_job_reply("555", "CONFIRM")
+    page = " ".join(drawn)
+    assert handled and page.isascii() and "JOB-A" in page and "Rs. 700" in page and "Electrical Service" in page, page
+    assert language.detect(message) == "hindi"
+    assert storage.get("work_records", "JOB-A")["customer_name"] == "மீனா"  # only the PDF is different
+
+
+def test_language_through_the_bot_loop():
+    """/start -> tap -> a message the agent cannot answer, in one real run of the bot."""
+    _reset_data()
+    sent, polls = [], []
+    chat = {"chat": {"id": 555}, "from": {"id": 555}}
+    updates = [{"update_id": 1, "message": {**chat, "text": "/start"}},
+               {"update_id": 2, "callback_query": {"id": "q", "from": {"id": 555}, "data": "lang:hindi",
+                                                   "message": {"message_id": 5, "chat": {"id": 555}}}},
+               {"update_id": 3, "message": {**chat, "text": "Please come tomorrow morning"}},
+               {"update_id": 4, "message": {**chat, "text": "/language"}}]
+
+    def call(method, **params):
+        if method == "getUpdates":
+            polls.append(1)
+            if len(polls) > 1:
+                raise KeyboardInterrupt
+            return {"result": updates}
+        if method == "sendMessage":
+            sent.append(params)
+        return {"result": {}}
+    fake = mock.MagicMock()
+    fake.return_value.worker, fake.return_value.new_jobs = {"name": "Ravi"}, []
+    fake.return_value.handle_message.side_effect = TimeoutError()
+    with mock.patch.multiple(telegram_bot, call=call, TOKEN="x", WORKER_CHAT_ID="777", SaatchiAgent=fake,
+                             genai=mock.MagicMock()), mock.patch.object(reminders, "run_forever"):
+        try:
+            telegram_bot.main()
+        except KeyboardInterrupt:
+            pass
+    assert [language.detect(p["text"]) for p in sent] == ["tamil", "hindi", "hindi", "tamil"], sent
+    assert "reply_markup" in sent[0] and "reply_markup" in sent[3]
+    fake.return_value.handle_message.assert_called_once()  # /start and /language do not reach the AI
+
+
 def test_storage_json():
     _reset_data()
     _check_storage()
@@ -914,4 +1174,6 @@ if __name__ == "__main__":
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()
+    test_chosen_language_in_every_message(); test_ai_language(); test_hindi_ratings(); test_invoice_pdf_stays_in_english()
+    test_language_through_the_bot_loop()
     print("All offline tests passed")

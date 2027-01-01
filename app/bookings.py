@@ -19,10 +19,6 @@ CANCELLED, MOVED = "cancelled", "moved"
 ALREADY_CANCELLED, TOO_LATE, NOT_FOUND = "already_cancelled", "too_late", "not_found"
 SLOT_NOT_FREE, SAME_TIME = "slot_not_free", "same_time"
 
-_TA_DAYS = ["திங்கள்", "செவ்வாய்", "புதன்", "வியாழன்", "வெள்ளி", "சனி", "ஞாயிறு"]
-_TA_MONTHS = ["ஜனவரி", "பிப்ரவரி", "மார்ச்", "ஏப்ரல்", "மே", "ஜூன்", "ஜூலை", "ஆகஸ்ட்", "செப்டம்பர்", "அக்டோபர்",
-              "நவம்பர்", "டிசம்பர்"]
-
 _TEXTS = {
     language.TANGLISH: {
         CANCELLED: "✅ Unga booking cancel aagiduchu.\n\nVelai: {service}\nNeram: {when}\nJob ID: {job_id}\n\n"
@@ -59,16 +55,25 @@ _TEXTS = {
                   "எதை ரத்து செய்ய அல்லது மாற்ற வேண்டும் என்று சொல்லுங்கள்.",
         "none": "இப்போது எந்த புக்கிங்கையும் மாற்றவில்லை. உங்களுக்கு வரவிருக்கும் புக்கிங் எதுவும் இல்லை.",
     },
+    language.HINDI: {
+        CANCELLED: "✅ आपकी बुकिंग रद्द हो गई है।\n\nकाम: {service}\nसमय: {when}\nJob ID: {job_id}\n\n"
+                   "फिर से बुक करना हो तो बताइए।",
+        MOVED: "✅ आपकी बुकिंग का समय बदल गया है।\n\nकाम: {service}\nपुराना समय: {old_when}\nनया समय: {when}\n"
+               "Job ID: {job_id}",
+        ALREADY_CANCELLED: "{job_id} पहले ही रद्द हो चुकी है।",
+        TOO_LATE: "आपकी बुकिंग में 2 घंटे से कम समय बचा है, इसलिए मैं इसे नहीं बदल सकता। {job_id} ({when}) अभी भी "
+                  "बुक है। मैं आपकी बात {worker} तक पहुँचा रहा हूँ, फ़ैसला वही करेंगे।",
+        "status": "मैंने अभी कोई बुकिंग नहीं बदली है। आपकी बुकिंग:\n{jobs}\n\n"
+                  "किसे रद्द करना या बदलना है, बताइए।",
+        "none": "मैंने अभी कोई बुकिंग नहीं बदली है। आपकी कोई आने वाली बुकिंग नहीं है।",
+    },
 }
 
 
 def when(start: str, lang: str = language.ENGLISH) -> str:
     """'2027-01-05T11:00:00+05:30' -> 'Tuesday 5 January, 11:00 AM'"""
     t = datetime.fromisoformat(start)
-    at = t.strftime("%I:%M %p").lstrip("0")
-    if lang == language.TAMIL:
-        return f"{t.day} {_TA_MONTHS[t.month - 1]} ({_TA_DAYS[t.weekday()]}), {at}"
-    return f"{t:%A} {t.day} {t:%B}, {at}"
+    return f"{language.day_text(t, lang)}, {t.strftime('%I:%M %p').lstrip('0')}"
 
 
 def text(kind: str, lang: str, worker_name: str, event: dict, old_start: str = "") -> str:
@@ -183,11 +188,19 @@ def update_job(job: dict, event: dict) -> None:
 
 _DONE = (r"(?:pann?i(?:t+(?:en|ean|om|aen|aar|aaru|aanga)|yachu|yaachu)|pann?(?:achu|aachu)|pann?id(?:a)?r+(?:en|om)"
          r"|a+(?:gi|yi)(?:d|t)+(?:u|i)?ch+u|a+ch+u|a+yach+u|sei(?:thu|dhu)\w*)")
+# Hindi: "(रद्द) कर दी", "हो गई", "की गई", but not "कर दीजिए" (please do) or "कर दूँ?" (shall I?)
+_HI_DONE = (r"(?:कर\s*(?:दी|दिया|दिए|दूँगा|दूंगा|दूँगी|दूंगी|देता|देती)|हो\s*(?:गई|गयी|गया|गए|चुकी|चुका)|की\s*(?:गई|गयी)"
+            r"|किया\s*गया|कर\s*(?:चुका|चुकी))(?![\u0900-\u097F])")
+_HINGLISH_DONE = r"(?:kar\s+(?:di|diya|dunga|doonga|deta)|ho\s+(?:gayi|gai|gaya|chuki|chuka)|ki\s+(?:gayi|gai)|kiya\s+gaya)\b"
 _CANCEL_CLAIM = re.compile(rf"\bcancel[\s-]+{_DONE}|ரத்து\s*(?:செய்யப்பட்ட|செய்து\s*விட்ட|செய்துட்ட|செய்தாச்சு|ஆகிவிட்ட|ஆகிடுச்சு|ஆயிடுச்சு)"
-                           r"|கேன்சல்\s*(?:செய்யப்பட்ட|செய்து\s*விட்ட|செய்துட்ட|பண்ணிட்ட|பண்ணியாச்சு|ஆகிவிட்ட|ஆகிடுச்சு|ஆயிடுச்சு|ஆச்சு)",
+                           r"|கேன்சல்\s*(?:செய்யப்பட்ட|செய்து\s*விட்ட|செய்துட்ட|பண்ணிட்ட|பண்ணியாச்சு|ஆகிவிட்ட|ஆகிடுச்சு|ஆயிடுச்சு|ஆச்சு)"
+                           rf"|(?:रद्द|कैंसिल|कैंसल)\s*{_HI_DONE}|\b(?:cancel|radd)\s+{_HINGLISH_DONE}",
                            re.IGNORECASE)
 _MOVE_CLAIM = re.compile(rf"\breschedule[\s-]+{_DONE}|\bma+t+hi(?:t+(?:en|ean|om|aen)|yachu|yaachu|d(?:u|i)ch+u)\b"
-                         r"|மாற்றி\s*விட்ட|மாற்றப்பட்ட|மாத்திட்ட|மாத்தியாச்சு", re.IGNORECASE)
+                         r"|மாற்றி\s*விட்ட|மாற்றப்பட்ட|மாத்திட்ட|மாத்தியாச்சு"
+                         rf"|(?:शिफ्ट|शिफ़्ट|रीशेड्यूल|रिशेड्यूल)\s*{_HI_DONE}|\b(?:reschedule|shift)\s+{_HINGLISH_DONE}"
+                         r"|बदल\s*(?:दी|दिया|गई|गयी|गया|दूँगा|दूंगा)(?![\u0900-\u097F])|बदल[ाी]\s*(?:गई|गयी|गया)"
+                         r"|\bbadal\s+(?:di|diya|gayi|gai|gaya)\b", re.IGNORECASE)
 _ENGLISH_CLAIM = re.compile(r"\b(cancell?ed|rescheduled|moved)\b", re.IGNORECASE)
 # "can be cancelled up to 2 hours before", "has not been cancelled": no claim that it was done
 _NOT_DONE = {"can", "could", "may", "cannot", "not", "never", "if", "be", "once", "until", "unless", "hasn", "isn", "wasn"}

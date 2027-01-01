@@ -20,6 +20,7 @@ _REQUEST = set("""
     evlo evalo evvalavu how much price rate cost quote when eppo enna venum venam vendum need want please book booking
     pannanum pannunga pannuga panna pannalama mudiyuma varanum varuveengala varamudiyuma vaanga can could cancel
     reschedule naalaiku nalaiku naalaikku tomorrow maathanum maatanum podanum
+    chahiye kitna kitne kab baje lagana lagwana karna
 """.split())
 _REVIEW = set("""
     super superb good great nice excellent best better perfect awesome amazing wonderful fantastic neat clean quick fast
@@ -27,8 +28,12 @@ _REVIEW = set("""
     okay fine average decent well bad poor worst worse late slow rude dirty disappointed unhappy
     nalla nallaa nallaya nallarundhuchu nallarukku romba semma sema sirappu arumai nandri paravala paravalla mosam
     sariyilla pudichirukku thirupthi
+    accha acha achha achchha badhiya shandar dhanyavad dhanyawad shukriya
 """.split())
 _TAMIL_REQUEST = ("எவ்வளவு", "வேண்டும்", "வேணும்", "முடியுமா", "எப்போ", "மணி", "நாளைக்கு", "ணும்", "ுங்க")
+# Things and wishes that make a Hindi message a request. "ठीक" and "खराब" are not reviews: "2 पंखे ठीक करने हैं"
+_HINDI_REQUEST = ("कितन", "चाहिए", "कब", "बजे", "लगान", "लगवान", "लगाने", "करना", "करने", "करवा", "सकते", "पंख", "स्विच", "लाइट", "बल्ब")
+_HINDI_REVIEW = ("अच्छ", "बढ़िया", "बढ\u093cिया", "शानदार", "सुपर", "धन्यवाद", "शुक्रिया", "बेकार", "घटिया", "संतुष्ट")
 _TAMIL_REVIEW = ("நல்ல", "சூப்பர்", "அருமை", "சிறப்பு", "நன்றி", "மோசம்", "பரவாயில்லை", "ரொம்ப", "திருப்தி")
 
 
@@ -46,12 +51,12 @@ def parse(message: str, answering_question: bool = False) -> tuple[int, str] | N
         return (stars, "") if marked or not answering_question else None
     words = _WORD.findall(text.lower())
     if ("?" in text or text[0].isdigit() or _REQUEST.intersection(words)
-            or any(w in text for w in _TAMIL_REQUEST)):
+            or any(w in text for w in _TAMIL_REQUEST + _HINDI_REQUEST)):
         return None
     if marked:
         return stars, text
     if words and words[0] in _COUNTED and text[0].isascii():
         return None
-    if _REVIEW.intersection(words) or any(w in text for w in _TAMIL_REVIEW):
+    if _REVIEW.intersection(words) or any(w in text for w in _TAMIL_REVIEW + _HINDI_REVIEW):
         return stars, text
     return None
