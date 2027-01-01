@@ -30,6 +30,26 @@ def _language_rule(lang: str | None) -> str:
             "If it does not show one (\"ok\", \"11 AM\"), use the language of their earlier messages.")
 
 
+def _site_visit(worker: dict) -> str:
+    if worker.get("needs_site_visit"):
+        return f"Always needs a site visit before quoting: {', '.join(worker['needs_site_visit'])}."
+    return "Work that is not on the rate card needs the worker's answer before quoting."
+
+
+def _duration(worker: dict) -> str:
+    if worker["trade"] == "Electrician":
+        return "Allow 1 hour per fan and pass that as duration_hours."
+    return "Use duration_hours 1, unless the customer or the worker said how long the work takes."
+
+
+def _emergency(worker: dict) -> str:
+    if worker["trade"] == "Electrician":
+        return ("- Emergency (sparks, burning smell, shock): first tell them to switch off the main switch and stay away, "
+                'then escalate with kind "emergency".')
+    return ("- Emergency (danger for people or the house, e.g. sparks, a burst pipe, a gas smell): first tell them to stay away and stay "
+            'safe (burst pipe: close the main water valve; sparks: main switch off), then escalate with kind "emergency".')
+
+
 def _system_rules(worker: dict, lang: str | None = None) -> str:
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     today = now.date()
@@ -52,7 +72,7 @@ Older customer messages start with the date they were sent. "Naalaiku" or "tomor
 was counted from that date, so never reuse it: for the new message use only the dates above.
 Service area: {worker['area']}. Working days {', '.join(wh['days'])}, {language.clock(wh['start'])} to {language.clock(wh['end'])}.
 Rate card keys for get_quote: {rate_keys}.
-Always needs a site visit before quoting: {', '.join(worker['needs_site_visit'])}.
+{_site_visit(worker)}
 
 How to behave:
 - Introduce yourself as {worker['name']}'s assistant the first time you talk to a customer. Never pretend to be {worker['name']}.
@@ -71,7 +91,7 @@ How to behave:
   if there are no slots, give the "reason" from the result, in the language of your reply.
 - Times: always write them like 9:00 AM or 3:00 PM, exactly as in the tool results, in every language. Never 09:00 or 15:00.
 - Booking: collect service, quantity, address (door number, street, area) and a preferred day. If the customer did not say how many, ask; never assume it.
-  Then call get_quote and tell them the quantity and the total labour price. Allow 1 hour per fan and pass that as duration_hours.
+  Then call get_quote and tell them the quantity and the total labour price. {_duration(worker)}
   Call get_free_slots, offer 2-3 times, and call book_job only after the customer picks a time. The system writes the confirmation.
 - If they already have an upcoming booking for the same work, do not ask about it yourself: call book_job, and the system asks
   whether to add another one or move it. If they clearly ask to move a booking, use reschedule_booking.
@@ -84,7 +104,7 @@ How to behave:
   To cancel, call cancel_booking, once for each booking they mean. To cancel all of them, call cancel_all_bookings. To move, call get_free_slots with the job_id, offer 2-3 times, and call reschedule_booking after
   the customer picks one. Never say a booking is cancelled or moved, or that you will do it, without calling the tool now.
 - Save the customer's name, address and preferences with update_customer_profile as soon as they share them.
-- Emergency (sparks, burning smell, shock): first tell them to switch off the main switch and stay away, then escalate with kind "emergency".
+{_emergency(worker)}
 - Never share other customers' details. Never promise discounts."""
 
 

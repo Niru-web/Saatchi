@@ -82,6 +82,12 @@ def load_records() -> list[dict]:
     return storage.all_docs("work_records")
 
 
+def _some_work() -> str:
+    """For a job without a name."""
+    trade = workers.current()["trade"]
+    return "Electrical Service" if trade == "Electrician" else f"{trade} work"
+
+
 def find_job_owner(job_id: str) -> tuple[str | None, dict | None]:
     job_id = job_id.strip().upper()
     customer = storage.find_customer_by_job(job_id)
@@ -98,13 +104,13 @@ def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_
         if not fallback_chat_id:
             return None, f"Job ID {job_id} kedaikala. Correct ID podunga (e.g. /done JOB-4E094E 200)."
         cust_id = str(fallback_chat_id)
-        job = {"job_id": job_id, "service": "Electrical Service", "address": "Chennai", "customer_name": "Customer"}
+        job = {"job_id": job_id, "service": _some_work(), "address": "", "customer_name": "Customer"}
 
     record = {
         "job_id": job_id,
         "customer_chat_id": cust_id,
         "customer_name": job.get("customer_name", "Customer"),
-        "service": job.get("service", "Electrical Service"),
+        "service": job.get("service") or _some_work(),
         "address": job.get("address", ""),
         "amount": int(amount),
         "notes": notes or "Completed as requested",
@@ -145,7 +151,7 @@ def generate_pdf_invoice(record: dict) -> Path:
         ("Customer Name:", _pdf_text(record["customer_name"], "Customer")),
         ("Service Address:", _pdf_text(record["address"], "On-site")),
         ("Job ID:", f"{jid}  [VERIFIED BY CUSTOMER]"),
-        ("Work Done:", _pdf_text(record["service"], "Electrical Service")),
+        ("Work Done:", _pdf_text(record["service"], _some_work())),
         ("Work Notes:", _pdf_text(record["notes"], "Work completed")),
     ]
     for label, val in details:
@@ -209,6 +215,20 @@ def _newest(records: list[dict], status: str) -> dict | None:
     return next((r for r in reversed(records) if r.get("status") == status), None)
 
 
+CONFIRM_WORDS = {"confirm", "yes confirm", "verified", "ok confirm"}
+
+
+def waits_for(chat_id: str, text: str, is_paid: bool, job_id: str, sure: bool) -> bool:
+    """Does the current worker wait for this answer about a finished job? sure: only a rating that cannot be anything else."""
+    if is_paid:
+        return any(not job_id or r["job_id"] == job_id for r in unpaid_records(chat_id))
+    mine = [r for r in load_records() if str(r["customer_chat_id"]) == str(chat_id)]
+    if text.strip().lower() in CONFIRM_WORDS:
+        return _newest(mine, "awaiting_confirmation") is not None
+    rated = _newest(mine, "awaiting_rating")
+    return bool(rated and ratings.parse(text.strip(), answering_question=sure or _bot_asked_since(rated)))
+
+
 def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, Path | None]:
     clean = text.strip()
     low = clean.lower()
@@ -219,7 +239,7 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
 
     # By status, not simply the last job: the worker may record a payment for an older one
     latest = _newest(user_recs, "awaiting_confirmation")
-    if latest and low in {"confirm", "yes confirm", "verified", "ok confirm"}:
+    if latest and low in CONFIRM_WORDS:
         jid, amt = latest["job_id"], latest["amount"]
         texts = _customer_texts(chat_id)  # before saving: if the database fails here, CONFIRM can be sent again
         latest["status"] = "verified"

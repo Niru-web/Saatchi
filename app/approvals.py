@@ -7,7 +7,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import channels, config, language, storage, worker_reply
+from . import channels, config, language, storage, worker_reply, workers
 from .channels import cannot_deliver as _cannot_deliver
 from .memory import CustomerMemory, customer_lock
 
@@ -87,9 +87,32 @@ _CUSTOMER_TEXT = {
 }
 
 
+# For every trade except electricians, where a switch has nothing to do with the danger
+_EMERGENCY = {
+    language.TANGLISH: {
+        "yes": "✅ {worker} unga emergency request-a paathu OK sollitaaru.\n\nPaadhukaappa irunga, problem irukka edathukku pakkam pogaadheenga. Unga address and phone number inga anuppunga.",
+        "no": "❌ Sorry, {worker}-aala ippo vara mudiyala.\n\nPaadhukaappa irunga, vera aala udane koopidunga.",
+    },
+    language.ENGLISH: {
+        "yes": "✅ {worker} has seen your emergency request and said OK.\n\nStay safe and keep away from the problem. Please send your address and phone number here.",
+        "no": "❌ Sorry, {worker} cannot come right now.\n\nStay safe and call somebody else immediately.",
+    },
+    language.TAMIL: {
+        "yes": "✅ {worker} உங்கள் அவசர கோரிக்கையைப் பார்த்து OK சொல்லிவிட்டார்.\n\nபாதுகாப்பாக இருங்கள், பிரச்சனை உள்ள இடத்திற்கு அருகில் போகாதீர்கள். உங்கள் முகவரியையும் போன் நம்பரையும் இங்கே அனுப்புங்கள்.",
+        "no": "❌ மன்னிக்கவும், {worker} இப்போது வர முடியாது.\n\nபாதுகாப்பாக இருங்கள், வேறு ஒருவரை உடனே கூப்பிடுங்கள்.",
+    },
+    language.HINDI: {
+        "yes": "✅ {worker} ने आपका इमरजेंसी अनुरोध देखकर OK कहा है।\n\nसुरक्षित रहिए और खराबी वाली जगह से दूर रहिए। अपना पता और फ़ोन नंबर यहाँ भेजिए।",
+        "no": "❌ माफ़ कीजिए, {worker} अभी नहीं आ सकते।\n\nसुरक्षित रहिए और तुरंत किसी और को बुलाइए।",
+    },
+}
+
+
 def customer_text(ticket: dict, answer: str, worker_name: str, lang: str = language.TANGLISH) -> str:
     texts = _CUSTOMER_TEXT[lang]
     kind = "emergency" if ticket["kind"] == "emergency" else "job"
+    if kind == "emergency" and workers.current()["trade"] != "Electrician":
+        return _EMERGENCY[lang][answer].format(worker=worker_name)
     quote = ticket.get("quote")
     price = texts["price"].format(total=quote["labour_total"]) if quote else ""
     return texts[f"{kind}_{answer}"].format(worker=worker_name, summary=ticket["summary"], price=price)
