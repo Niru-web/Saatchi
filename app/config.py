@@ -27,6 +27,9 @@ def valid_upi_id(value: str) -> str:
 # Where customers pay the worker. Without it, invoices have no UPI ID and no QR
 UPI_ID = valid_upi_id(os.getenv("UPI_ID", ""))
 
+# The Telegram account that approves new workers. Without it, the sample worker's account (WORKER_CHAT_ID) does
+ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
+
 TIMEZONE = os.getenv("TIMEZONE", "Asia/Kolkata")
 
 # How many past messages the agent sees in each turn

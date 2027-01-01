@@ -26,8 +26,10 @@ COLLECTIONS = {
     "worker_replies": ("worker_replies.json", "id"),  # the worker's answers to customers, see worker_reply.py
     "web_chats": ("web_chats.json", "id"),  # what a website customer sees, see web_chat.py
     "workers": ("workers.json", "id"),  # everybody except Ravi, see workers.py
+    "signups": ("signups.json", "id"),  # people who want to join, see signup.py
+    "people": ("people.json", "id"),  # whose customer somebody is on Telegram, see routing.py
 }
-GLOBAL = {"workers"}  # not inside one worker's data
+GLOBAL = {"workers", "signups", "people"}  # not inside one worker's data
 RAVI = "ravi"
 
 _scope = contextvars.ContextVar("worker")

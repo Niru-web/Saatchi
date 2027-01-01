@@ -17,7 +17,7 @@ import contextlib
 import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only, worker_reply, workers
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, worker_day, worker_only, worker_reply, workers
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
@@ -27,7 +27,7 @@ from app import address_form, ticket
 import make_story
 import telegram_bot
 
-config.MONGODB_URI = config.UPI_ID = ""  # ignore the real database and UPI ID from .env
+config.MONGODB_URI = config.UPI_ID = config.ADMIN_CHAT_ID = ""  # ignore the real database and UPI ID from .env
 telegram_bot.TOKEN = telegram_bot.WORKER_CHAT_ID = ""  # and the real bot
 storage.outside = workers.RAVI  # most tests are about him. test_workers_* run without this, like the real server
 _real_data = config.DATA_DIR
@@ -2747,6 +2747,203 @@ def _check_workers():
     assert jobs["ravi"] and len(jobs) == 2
 
 
+class _Everybody(_Bot):
+    """The bot loop with several people. What is recorded is what really goes to Telegram, after routing.prepare()."""
+
+    def __init__(self):
+        super().__init__()
+        self.answers = []  # of the AI model to sign-up questions
+
+    def run(self, **update):
+        self.calls, self.updates = [], [update]
+        ai = mock.MagicMock()
+        ai.Client.return_value.models.generate_content.side_effect = lambda **_: mock.Mock(text=self.answers.pop(0))
+        with mock.patch.multiple(telegram_bot, _post=self.post, TOKEN="x", WORKER_CHAT_ID="777", SaatchiAgent=lambda *_: self.agent,
+                                 genai=ai, transcribe_voice=lambda *_: self.voice), mock.patch.object(reminders, "run_forever"):
+            try:
+                telegram_bot.main()
+            except KeyboardInterrupt:
+                pass
+        for _, _, p in self.calls:
+            for row in json.loads(p.get("reply_markup") or '{"inline_keyboard": []}')["inline_keyboard"]:
+                assert all(len(b["callback_data"].encode()) <= 64 for b in row), row
+        return [(chat, p["text"]) for method, chat, p in self.calls if method == "sendMessage"]
+
+    def post(self, method, **p):
+        return {"ok": True, "result": {"username": "test_bot"}} if method == "getMe" else self.call(method, **p)
+
+    def data(self, chat, label) -> str:
+        """The data of the newest button with this text in a chat."""
+        return [b["callback_data"] for _, c, p in self.calls if c == str(chat) and p.get("reply_markup")
+                for row in json.loads(p["reply_markup"])["inline_keyboard"] for b in row if label in b["text"]][-1]
+
+    def press(self, chat, label):
+        return self.tap(self.data(chat, label), chat)
+
+    def join(self, user, name="Kumar Plumbing", services="Tap repair - 250\nPipe leak repair: Rs 400"):
+        """Everything up to the summary."""
+        self.say(user, "/join")
+        self.press(user, "English")
+        self.say(user, name)
+        self.press(user, "Plumber")
+        self.say(user, "Tambaram, Chromepet")
+        self.press(user, "Every day")
+        self.press(user, "8:00 AM")
+        self.say(user, services)
+        return self.say(user, "kumar@okaxis")
+
+
+KUMAR_ID, LEKHA, MEENA = 88000001, 88000002, 99000001
+
+
+def test_sign_up_answers():
+    u = signup.understand
+    assert u("hours", "7 AM to 5 PM") == ["07:00", "17:00"] and u("hours", "9.30am - 6pm") == ["09:30", "18:00"]
+    assert u("hours", "6 PM to 9 AM") is u("hours", "kaalaila irundhu") is None
+    assert u("days", "Mon, tuesday and Fri") == ["Mon", "Tue", "Fri"] and u("days", "Mon to Fri") is u("days", "not Sunday") is None
+    assert u("services", "Tap repair 250, Pipe fitting - Rs. 1,200/-") == [{"label": "Tap repair", "price": 250}, {"label": "Pipe fitting", "price": 1200}]
+    for bad in ("Tap repair", "Tap repair 0", "Tap repair 250\nPipe", "250", "tap 1/2 inch 300", "குழாய் 250", "Tap 9999999"):
+        assert u("services", bad) is None, bad
+    assert u("name", "குமார்") is u("name", "x" * 50) is None and u("upi", "no bank") is None and u("trade", "Driver") is None
+    for lang in language.ALL:  # every text exists and its places can be filled
+        assert set(signup._T[lang]) == set(signup._T["english"]) and all(lang in signup._Q[s] for s in signup.STEPS)
+
+    def ai(step, answer, text):
+        return signup._ask_ai(lambda _: answer, step, "test", text)
+    assert ai("name", '{"value": "Kumar"}', "குமார்") == ("Kumar", [])
+    assert ai("services", '{"value": [{"label": "Tap repair", "price": 250}]}', "tap repair irunoothi ambadhu rooba")[0]
+    assert ai("services", '{"value": [{"label": "Tap repair", "price": 300}]}', "tap repair 250 rooba") == (None, [])  # made up
+    assert ai("services", '{"value": [{"label": "Tap repair", "price": null}]}', "tap repair") == (None, ["Tap repair"])
+    for bad in ("", "[]", '{"value": null}', '{"value": "x"}', '{"value": [{"price": -5}]}'):
+        assert all(ai(step, bad, "text")[0] is None for step in ("services", "hours", "trade")), bad
+
+
+def _check_joining():
+    storage.outside = None
+    bot = _Everybody()
+    role = bot.say(MEENA, "/start")
+    assert "I am a worker" in str(bot.calls) and len(role) == 1
+
+    # Kumar answers by button, text and voice. Nobody can write to him before the admin says yes
+    assert "choose your language" in bot.say(KUMAR_ID, "/join")[0][1]
+    assert "name" in bot.press(KUMAR_ID, "English")[0][1]
+    bot.voice, bot.answers = "குமார் பிளம்பிங்", ['{"value": "Kumar Plumbing"}']
+    assert "✅ Kumar Plumbing" in bot.say(KUMAR_ID)[0][1]
+    bot.press(KUMAR_ID, "Plumber")
+    bot.say(KUMAR_ID, "Tambaram, Chromepet")
+    bot.press(KUMAR_ID, "Every day")
+    asked = bot.press(KUMAR_ID, "8:00 AM")[0][1]
+    assert "Tap repair - <your price>" in asked and not re.search(r"\d{2,}", asked.split("\n\n", 1)[1])  # no price is suggested
+    bot.answers = ['{"value": [{"label": "Tap repair", "price": null}]}']
+    assert "price is missing for: Tap repair" in bot.say(KUMAR_ID, "Tap repair")[0][1]
+    bot.say(KUMAR_ID, "Tap repair - 250\nPipe leak repair: Rs 400")
+    assert "could not understand" in bot.say(KUMAR_ID, "my upi")[0][1]
+    done = bot.say(KUMAR_ID, "kumar@okaxis")[0][1]
+    assert all(w in done for w in ("Kumar Plumbing", "Plumber", "Tambaram", "8:00 AM - 8:00 PM", "Tap repair: Rs. 250", "kumar@okaxis", "2000")), done
+    assert not storage.all_docs("workers")
+    first = bot.data(KUMAR_ID, "All correct")
+    bot.press(KUMAR_ID, "Area")
+    bot.say(KUMAR_ID, "Tambaram")
+    newest = bot.data(KUMAR_ID, "All correct")
+    assert not any(c == "777" for c, _ in bot.tap(first, KUMAR_ID))  # the button of the old summary
+    sent = bot.tap(newest, KUMAR_ID)
+    assert [c for c, _ in sent] == [str(KUMAR_ID), "777"] and "PUDHU WORKER" in sent[1][1] and not storage.all_docs("workers")
+    yes, no = bot.data(777, "Serthuko"), bot.data(777, "Vendaam")
+    assert bot.say(MEENA, "/start w_kumar")[0][1] == signup.NO_LINK
+    for data in (yes, no):  # only the admin, and not from another chat
+        bot.tap(data, KUMAR_ID); bot.tap(data, KUMAR_ID, 777); bot.tap(data, 777, KUMAR_ID)
+    assert not storage.all_docs("workers")
+    welcome = bot.tap(yes)
+    assert welcome[0][0] == str(KUMAR_ID) and "https://t.me/test_bot?start=w_kumar" in welcome[0][1]
+    bot.tap(yes); bot.tap(no)
+    assert [(w["id"], w["active"], w["chat_id"]) for w in storage.all_docs("workers")] == [("kumar", True, str(KUMAR_ID))]
+    with workers.acting_for("kumar"):
+        system, _ = context.ContextAssembler(workers.current(), knowledge.for_worker(workers.current())).build(CustomerMemory().load("+91"), "tap repair price")
+        assert "Rs 250 labour" in system and not re.search(r"Ravi|[Ff]an\b|30-day", system), system
+        assert "switch" not in approvals.customer_text({"kind": "emergency", "summary": "x"}, "yes", "Kumar", "english").lower()
+        assert workers.upi_id() == "kumar@okaxis" and workers.current()["rate_card"]["tap_repair"]["price"] == 250
+
+    # Meena opens his link: her message goes to him, not to Ravi. His answer reaches her
+    assert "Kumar Plumbing" in bot.say(MEENA, "/start w_kumar")[0][1]
+    assert bot.data(MEENA, "English") == "kumar~lang:english"
+    bot.press(MEENA, "English")
+    sent = bot.say(MEENA, "My tap is broken, please help me")
+    assert [c for c, _ in sent] == [str(KUMAR_ID), str(MEENA)] and "passed your message to Kumar Plumbing" in sent[1][1], sent
+    reply = bot.data(KUMAR_ID, "Reply")
+    assert reply.startswith("kumar~reply:")
+    with workers.acting_for("ravi"):
+        assert storage.get("customers", f"+{MEENA}") is None
+
+    # Kumar is also a customer of Ravi. What he does as a worker still works, and he always sees who he is
+    assert "Ravi Kumar" in bot.say(KUMAR_ID, "/start w_ravi")[0][1] and bot.calls[-1][2]["text"].startswith("👤 Customer ➜ Ravi Kumar")
+    sent = bot.say(KUMAR_ID, "My fan is broken, please help me")
+    assert sent[0][0] == "777" and sent[1][1].startswith("👤 Customer ➜ Ravi Kumar")
+    assert "Only" not in str(sent) and bot.say(KUMAR_ID, "/summary")[0][1].startswith("🛠 Kumar Plumbing")
+    sent = bot.say(MEENA, "Are you coming today? Please tell me")
+    assert sent[0][0] == str(KUMAR_ID) and sent[0][1].startswith("🛠 Kumar Plumbing")
+    bot.tap(reply, KUMAR_ID)
+    shown = bot.say(KUMAR_ID, "I come at 5")
+    assert [c for c, _ in shown] == [str(KUMAR_ID)] and "I come at 5" in shown[0][1]
+    assert (str(MEENA), "💬 Message from Kumar Plumbing:\n\nI come at 5") in bot.press(KUMAR_ID, "Anuppu")
+    assert "worker account" in bot.say(KUMAR_ID, "hello there")[0][1]  # a worker's small talk is no customer request
+    assert "leave" in bot.say(KUMAR_ID, "naalaiku leave")[0][1]
+    for who, name in ((MEENA, "Kumar Plumbing"), (55500501, "Ravi Kumar")):  # customers are refused, with the right name
+        refused = bot.say(who, "/summary")
+        assert len(refused) == 1 and name in refused[0][1] and "SUMMARY" not in refused[0][1]
+
+    # Meena now writes to Ravi. CONFIRM, PAID and a clear rating still go to Kumar, who asked for them
+    with workers.acting_for("kumar"):
+        storage.add("calendar", {"id": "JOB-K", "phone": f"+{MEENA}", "service": "Tap repair", "address": "1 Main Road, Tambaram", "status": "booked",
+                                 "date": "2026-12-30", "start": "2026-12-30T10:00:00+05:30", "end": "2026-12-30T11:00:00+05:30"})
+        record = storage.get("customers", f"+{MEENA}")
+        bookings.sync_jobs(record)
+        storage.update("customers", record)
+    bot.say(MEENA, "/start w_ravi")
+    sent = dict(bot.say(KUMAR_ID, "/done JOB-K 250 tap changed"))
+    assert sent[str(MEENA)].startswith("👤 Customer ➜ Kumar Plumbing") and bot.data(MEENA, "💬") == "kumar~talk"
+    with mock.patch.object(telegram_bot, "send_pdf") as pdf:
+        assert "kumar@okaxis" in bot.say(MEENA, "CONFIRM")[0][1] and pdf.called
+    assert any(c == str(KUMAR_ID) and "PAID JOB-K" in t for c, t in bot.say(MEENA, "PAID"))
+    bot.say(KUMAR_ID, "PAID JOB-K")
+    bot.say(MEENA, "2")  # may answer a question of Ravi's assistant
+    with workers.acting_for("kumar"):
+        assert storage.get("work_records", "JOB-K")["rating"] is None
+    bot.say(MEENA, "5 Super work")
+    with workers.acting_for("kumar"):
+        assert storage.get("work_records", "JOB-K")["rating"] == 5
+    with workers.acting_for("ravi"):
+        assert not [r for r in post_job.load_records() if r["job_id"] == "JOB-K"]
+
+    # A change by Kumar counts at once and the admin hears it. A second Kumar gets another link
+    bot.say(KUMAR_ID, "/myprofile")
+    bot.press(KUMAR_ID, "Prices")
+    bot.say(KUMAR_ID, "Tap repair 300")
+    assert any(c == "777" and "MAATHIRUKKAANGA" in t and "Rs. 300" in t for c, t in bot.press(KUMAR_ID, "save"))
+    with workers.acting_for("kumar"):
+        assert list(workers.current()["rate_card"]) == ["tap_repair"] and workers.current()["rate_card"]["tap_repair"]["price"] == 300
+    bot.join(LEKHA, "Kumar Water Works")
+    bot.press(LEKHA, "All correct")
+    assert "w_kumar2" in bot.press(777, "Serthuko")[0][1]
+
+    # The admin can stop a worker: then nobody reaches them, also with an old button. And only the admin sees the list
+    assert "kumar2" not in str(bot.say(KUMAR_ID, "/workers"))
+    assert "kumar2" in bot.say(777, "/workers")[0][1]
+    pause = bot.data(777, "Niruthu: kumar")
+    bot.tap("admin:pause:kumar")
+    assert bot.say(MEENA, "/start w_kumar")[0][1] == signup.NO_LINK
+    assert bot.tap("kumar~talk", MEENA) == [] and "kumar" in pause
+    assert workers.active_ids() == ["ravi", "kumar2"]
+    assert "sample worker" in bot.say(777, "/join")[0][1]
+
+
+def test_joining_through_the_bot_loop():
+    _reset_data()
+    try:
+        _check_joining()
+    finally:
+        storage.outside = workers.RAVI
+
+
 def test_workers_keep_their_data_apart():
     _reset_data()
     try:
@@ -2844,6 +3041,7 @@ if __name__ == "__main__":
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
+    test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
     test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     print("All offline tests passed")

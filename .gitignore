@@ -11,4 +11,6 @@ venv/
 data/web_chats.json
 data/worker_replies.json
 data/workers.json
+data/signups.json
+data/people.json
 data/workers/

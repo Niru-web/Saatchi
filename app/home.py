@@ -32,7 +32,7 @@ TEXTS = {
         "change": "Customers cancel and move on their own", "change_p": "Up to 2 hours before the job. You get a message, and the time is free again.",
         "tanglish": "Messages to the worker are in Tanglish.",
         "where": "Where it works", "web": "Website chat", "now": "Works today", "next": "Coming next", "langs": "Customers choose English, Tamil, Tanglish or Hindi.",
-        "state": "What you can see today", "state_p": "Saatchi runs as a live demo for one sample electrician. There is no sign-up yet.", "example": "Example: a worker's page made by Saatchi",
+        "state": "What you can see today", "state_p": "Saatchi runs as a live demo for one sample electrician. Workers can join on Telegram: send /join to the bot.", "example": "Example: a worker's page made by Saatchi",
     },
     language.TANGLISH: {
         "title": "Saatchi: 24/7 assistant",
@@ -54,7 +54,7 @@ TEXTS = {
         "change": "Cancel, neram maathuradhu ellaam customer pannuvaanga", "change_p": "Velaikku 2 mani neram munnaadi varai. Ungalukku message varum, andha neram thirumba free.",
         "tanglish": "Worker-ku varra messages Tanglish-la irukkum.",
         "where": "Enga velai seiyum", "web": "Website chat", "now": "Ippo velai seiyudhu", "next": "Adutha varudhu", "langs": "Customers English, Tamil, Tanglish illa Hindi select pannalaam.",
-        "state": "Innaiku enna paakkalaam", "state_p": "Saatchi ippo oru sample electrician-kaaga live demo-va odudhu. Sign-up innum illa.", "example": "Example: Saatchi senja oru worker page",
+        "state": "Innaiku enna paakkalaam", "state_p": "Saatchi ippo oru sample electrician-kaaga live demo-va odudhu. Workers Telegram-la seralaam: bot-ku /join anuppunga.", "example": "Example: Saatchi senja oru worker page",
     },
     language.TAMIL: {
         "title": "Saatchi: தொழிலாளர்களுக்கான 24 மணி நேர உதவியாளர்",
@@ -76,7 +76,7 @@ TEXTS = {
         "change": "ரத்து, நேர மாற்றம் வாடிக்கையாளரே செய்யலாம்", "change_p": "வேலைக்கு 2 மணி நேரம் முன்பு வரை. உங்களுக்குச் செய்தி வரும், அந்த நேரம் மீண்டும் காலி.",
         "tanglish": "உங்களுக்கு வரும் செய்திகள் Tanglish-இல் இருக்கும்.",
         "where": "எங்கே வேலை செய்கிறது", "web": "வெப்சைட் சாட்", "now": "இன்று வேலை செய்கிறது", "next": "அடுத்து வருகிறது", "langs": "வாடிக்கையாளர்கள் ஆங்கிலம், தமிழ், Tanglish அல்லது இந்தி தேர்ந்தெடுக்கலாம்.",
-        "state": "இன்று என்ன பார்க்கலாம்", "state_p": "Saatchi இப்போது ஒரு மாதிரி எலக்ட்ரீஷியனுக்கான நேரடி டெமோவாக இயங்குகிறது. பதிவு செய்யும் வசதி இன்னும் இல்லை.", "example": "உதாரணம்: Saatchi உருவாக்கிய பக்கம்",
+        "state": "இன்று என்ன பார்க்கலாம்", "state_p": "Saatchi இப்போது ஒரு மாதிரி எலக்ட்ரீஷியனுக்கான நேரடி டெமோவாக இயங்குகிறது. வேலையாட்கள் Telegram-ல் சேரலாம்: பாட்டிற்கு /join அனுப்புங்கள்.", "example": "உதாரணம்: Saatchi உருவாக்கிய பக்கம்",
     },
     language.HINDI: {
         "title": "Saatchi: कारीगरों के लिए 24 घंटे का सहायक",
@@ -98,7 +98,7 @@ TEXTS = {
         "change": "ग्राहक खुद रद्द कर या समय बदल सकता है", "change_p": "काम से 2 घंटे पहले तक। आपको संदेश मिलता है और वह समय फिर खाली हो जाता है।",
         "tanglish": "कारीगर को संदेश Tanglish (अंग्रेज़ी अक्षरों में तमिल) में आते हैं।",
         "where": "कहाँ काम करता है", "web": "वेबसाइट चैट", "now": "आज काम करता है", "next": "आगे आएगा", "langs": "ग्राहक अंग्रेज़ी, तमिल, Tanglish या हिन्दी चुन सकते हैं।",
-        "state": "आज क्या देख सकते हैं", "state_p": "Saatchi अभी एक नमूने के इलेक्ट्रीशियन के लिए लाइव डेमो के रूप में चलता है। साइन-अप अभी नहीं है।", "example": "उदाहरण: Saatchi का बनाया एक पेज",
+        "state": "आज क्या देख सकते हैं", "state_p": "Saatchi अभी एक नमूने के इलेक्ट्रीशियन के लिए लाइव डेमो के रूप में चलता है। कारीगर Telegram पर जुड़ सकते हैं: बॉट को /join भेजिए।", "example": "उदाहरण: Saatchi का बनाया एक पेज",
     },
 }
 STORY = json.loads((site.PAGES / "story.json").read_text(encoding="utf-8"))
