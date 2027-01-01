@@ -45,7 +45,8 @@ CLOSED = ("This worker is not taking messages on Saatchi now.\nIndha worker ippo
 NO_LINK = ("This link does not work. Please ask the worker for the right link.\nIndha link velai seiyala. Worker-kitta sariyaana link kelunga.\n"
            "இந்த லிங்க் வேலை செய்யவில்லை. சரியான லிங்கை வேலையாளிடம் கேளுங்கள்.\nयह लिंक काम नहीं करता। कारीगर से सही लिंक माँगिए।")
 WORKER_HELP = ("🛠 Neenga ippo worker account-la irukeenga.\n\n• /link - customers-ku kudukka unga link\n• /myprofile - vilai, neram, area maatha\n"
-               "• /summary - jobs and payments\n• /done JOB-XXXX 700 - velai mudinjadhu\n• naalaiku leave - leave poda\n\n"
+               "• /summary - jobs and payments\n• /done JOB-XXXX 700 - velai mudinjadhu\n• naalaiku leave - leave poda\n"
+               "• /reject - oru booking-ku vara mudiyalana\n\nVelai mudinjadhum voice note-um anuppalaam: \"Meena veetla fan velai mudinjadhu, 700 rupees\"\n\n"
                "Customer-aa test panna, unga link-a neengale open pannunga. Thirumba vara /work.")
 
 _Q = {
