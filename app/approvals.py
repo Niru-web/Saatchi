@@ -7,7 +7,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import channels, config, language, storage
+from . import channels, config, language, storage, worker_reply
 from .channels import cannot_deliver as _cannot_deliver
 from .memory import CustomerMemory, customer_lock
 
@@ -101,15 +101,16 @@ def send_pending(call, worker_chat_id: str) -> int:
         return 0
     sent = 0
     for ticket in storage.all_docs("worker_inbox"):
-        # Tickets without a kind were saved before this feature existed: too old to ask about now
+        # Without a kind: saved before this feature existed, or already sent, see worker_reply.save_message()
         if not ticket.get("kind") or ticket.get("sent") or not storage.claim("worker_inbox", ticket["id"], "sent"):
             continue
-        params = {}
+        rows = []
         if ticket["kind"] != "other":
-            params["reply_markup"] = json.dumps({"inline_keyboard": [[
-                {"text": "✅ YES", "callback_data": f"{YES}:{ticket['id']}"},
-                {"text": "❌ NO", "callback_data": f"{NO}:{ticket['id']}"},
-            ]]})
+            rows.append([{"text": "✅ YES", "callback_data": f"{YES}:{ticket['id']}"},
+                         {"text": "❌ NO", "callback_data": f"{NO}:{ticket['id']}"}])
+        if worker_reply.can_reach(ticket.get("customer_phone") or ""):
+            rows.append([worker_reply.button(ticket["id"])])
+        params = {"reply_markup": json.dumps({"inline_keyboard": rows})} if rows else {}
         try:
             call("sendMessage", chat_id=worker_chat_id, text=worker_text(ticket), **params)
             sent += 1

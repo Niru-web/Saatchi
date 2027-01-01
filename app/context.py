@@ -128,6 +128,10 @@ def _memory_block(record: dict) -> str:
             quote = f", labour quote Rs {t['quote']['labour_total']}" if t.get("quote") else ""
             answer = "YES" if t["status"] == "approved" else "NO"
             lines.append(f"The worker said {answer} on {t['answered_at'][:10]} to: {t['summary']}{quote}")
+    for r in record.get("worker_replies", []):
+        if datetime.fromisoformat(r["at"]) > oldest:
+            sent = datetime.fromisoformat(r["at"]).strftime("%A %d %B %Y, %I:%M %p")
+            lines.append(f"The worker personally wrote to the customer in this chat on {sent}: {r['text']}")
     return "\n".join(lines)
 
 

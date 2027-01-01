@@ -43,7 +43,7 @@ class SaatchiAgent:
     """One agent can serve many customers at the same time, each request in its own thread."""
 
     def __init__(self, pass_to_worker=None):
-        """pass_to_worker(name, sender, message) sends a message to the worker and returns True only if that worked."""
+        """pass_to_worker(name, sender, message, customer_id) sends a message to the worker and returns True only if that worked."""
         self.pass_to_worker = pass_to_worker
         if not config.GEMINI_API_KEY:
             raise RuntimeError("GEMINI_API_KEY is missing. Add it to the .env file.")
@@ -87,7 +87,7 @@ class SaatchiAgent:
         passed = False
         try:
             pass_on = pass_on or self.pass_to_worker
-            passed = bool(pass_on and pass_on(record.get("name") or "", sender, message))
+            passed = bool(pass_on and pass_on(record.get("name") or "", sender, message, record["_id"]))
         except Exception as e:
             print("Passing the message to the worker failed:", type(e).__name__)
         return not_finished_text(runner.lang, passed, self.worker["name"])

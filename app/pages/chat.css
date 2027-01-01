@@ -66,7 +66,9 @@ select,textarea,#contact input,.place input{display:block;width:100%;min-height:
 .talk{padding:18px var(--side) 0;display:flex;flex-direction:column}
 #hello{font-size:19px;padding-bottom:16px;max-width:34em}
 #log>div{padding:12px 0;max-width:44em}
-#log>.you{background:var(--pink);margin-inline:calc(var(--side)*-1);padding-inline:var(--side);max-width:none}
+#log>.you{background:var(--pink)}
+#log>.worker{background:var(--yellow)}
+#log>.you,#log>.worker{margin-inline:calc(var(--side)*-1);padding-inline:var(--side);max-width:none}
 #log b,#log time{font-size:14px;margin-right:8px}
 #log time{color:var(--soft)}
 #log p{white-space:pre-wrap}

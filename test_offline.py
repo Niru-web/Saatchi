@@ -17,7 +17,7 @@ import contextlib
 import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only, worker_reply
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
@@ -1099,7 +1099,7 @@ def test_chosen_language_in_every_message():
 
     assert all(set(t) == set(language.ALL) for t in (
         approvals._CUSTOMER_TEXT, bookings._TEXTS, reminders._TEXTS, worker_only._TEXTS, post_job._TEXTS,
-        telegram_bot._TEXTS, agent_module._NOT_FINISHED, language_menu._SAVED, context._LANGUAGE_NAMES))
+        worker_reply.FROM_WORKER, telegram_bot._TEXTS, agent_module._NOT_FINISHED, language_menu._SAVED, context._LANGUAGE_NAMES))
 
 
 def test_ai_language():
@@ -2462,6 +2462,170 @@ def test_language_through_the_bot_loop():
     fake.return_value.handle_message.assert_called_once()  # /start and /language do not reach the AI
 
 
+class _Bot:
+    """The real bot loop with real storage. The AI model never answers, so every message goes to the worker, 777."""
+
+    def __init__(self):
+        with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+            self.agent = agent_module.SaatchiAgent(telegram_bot.pass_to_worker)
+        self.agent.client.models.generate_content = mock.Mock(side_effect=TimeoutError())
+        self.calls, self.errors, self.voice = [], {}, "voice words"
+
+    def call(self, method, **p):
+        if method == "getUpdates":
+            if not self.updates:
+                raise KeyboardInterrupt
+            return {"result": [{"update_id": 1, **self.updates.pop(0)}]}
+        if str(p.get("chat_id")) in self.errors:
+            raise self.errors[str(p["chat_id"])]
+        self.calls.append((method, str(p.get("chat_id")), p))
+        return {"ok": True, "result": {}}
+
+    def run(self, **update) -> list:
+        """One update. Returns [(chat, text)] of the messages that were sent."""
+        self.calls, self.updates = [], [update]
+        with mock.patch.multiple(telegram_bot, call=self.call, TOKEN="x", WORKER_CHAT_ID="777", SaatchiAgent=lambda *_: self.agent,
+                                 genai=mock.MagicMock(), transcribe_voice=lambda *_: self.voice), \
+                mock.patch.object(reminders, "run_forever"):
+            try:
+                telegram_bot.main()
+            except KeyboardInterrupt:
+                pass
+        return [(chat, p["text"]) for method, chat, p in self.calls if method == "sendMessage"]
+
+    def say(self, user, text="", **more):
+        content = {"text": text} if text else {"voice": {"file_id": "f"}}
+        return self.run(message={"message_id": 5, "chat": {"id": user}, "from": {"id": user, "first_name": f"User{user}"}, **content, **more})
+
+    def buttons(self) -> dict:
+        """{text: data} of the worker's newest buttons."""
+        found = [p["reply_markup"] for _, chat, p in self.calls if chat == "777" and "reply_markup" in p]
+        return {b["text"]: b["callback_data"] for row in json.loads(found[-1])["inline_keyboard"] for b in row} if found else {}
+
+    def tap(self, data, user=777, chat=None):
+        return self.run(callback_query={"id": "q", "data": data, "from": {"id": user}, "message": {"message_id": 9, "chat": {"id": chat or user}}})
+
+    def note(self):
+        return [p["text"] for method, _, p in self.calls if method == "answerCallbackQuery"][-1]
+
+
+def test_worker_replies_on_telegram():
+    _reset_data()
+    (config.DATA_DIR / "work_records.json").unlink()
+    bot = _Bot()
+    for user, lang in ((55500501, "english"), (55500502, "tamil")):  # the same name, to be told apart by their message
+        storage.add("customers", {**CustomerMemory().load(f"+{user}"), "name": "Kumar", "language": lang})
+    bot.say(55500501, "Is my fan ready?")
+    first = bot.buttons()["💬 Reply"]
+    bot.say(55500502, "Switch broken")
+    second = bot.buttons()["💬 Reply"]
+    assert first != second
+
+    # Nobody waits for an answer: normal chat, also for the worker. Only the worker can use the button
+    assert not any(c in ("55500501", "55500502") for c, _ in bot.say(777, "hello"))
+    for user, chat in ((55500501, 55500501), (55500501, 777), (777, 55500501)):
+        assert not bot.tap(first, user, chat) and "Worker mattum" in bot.note()
+    assert not storage.get("worker_replies", "waiting")
+
+    # Ask, write, see it, send it. Another customer's message in between changes nothing
+    (to, ask), = bot.tap(first)
+    assert to == "777" and "Customer: Kumar" in ask and "Is my fan ready?" in ask and "website" not in ask
+    assert "SAATCHI WORKER SUMMARY" in bot.say(777, "/summary")[0][1]  # commands still work
+    bot.say(55500502, "Please come fast")
+    (to, shown), = bot.say(777, "Yes, ready. Come at 5")
+    assert to == "777" and "Is my fan ready?" in shown and "Yes, ready. Come at 5" in shown and "Please come" not in shown
+    send = bot.buttons()
+    # The worker taps Reply on the other customer before sending: the first answer still goes to the first customer
+    bot.tap(second)
+    tomorrow = "Tomorrow I will come"
+    bot.say(777, tomorrow)
+    other = bot.buttons()
+    for user, chat in ((55500501, 55500501), (55500501, 777), (777, 55500501)):
+        assert not bot.tap(send["✅ Anuppu"], user, chat)
+    assert bot.tap(send["✅ Anuppu"]) == [("55500501", "💬 Message from Ravi Kumar:\n\nYes, ready. Come at 5")]
+    assert any(m == "editMessageText" and "✅ Anuppiten" in p["text"] and "Is my fan ready?" in p["text"] for m, _, p in bot.calls)
+    assert not bot.tap(send["✅ Anuppu"]) and "already" in bot.note()  # once only
+    assert not bot.tap(send["❌ Vendaam"]) and "already" in bot.note()
+    assert bot.tap(other["✅ Anuppu"]) == [("55500502", f"💬 Ravi Kumar அனுப்பிய செய்தி:\n\n{tomorrow}")]
+
+    # The AI knows what the worker wrote, for that customer only
+    memory = {u: context._memory_block(CustomerMemory().load(f"+{u}")) for u in (55500501, 55500502)}
+    assert "Yes, ready. Come at 5" in memory[55500501] and tomorrow not in memory[55500501] and tomorrow in memory[55500502]
+    assert not any("Come at 5" in t["text"] for t in CustomerMemory().load("+55500501")["turns"])
+
+    # A voice note, and "no". The next message is normal again
+    bot.tap(first)
+    assert "Unga badhil:\nvoice words" in bot.say(777)[0][1]
+    assert not bot.tap(bot.buttons()["❌ Vendaam"]) and bot.note() == "Anuppala."
+    assert "anuppalaama" not in str(bot.say(777, "hello"))
+
+    # "naalaiku leave" after Reply is an answer, not a leave day. Too long is not cut but refused
+    bot.tap(first)
+    assert "2500" in bot.say(777, "x" * 2501)[0][1]
+    assert "anuppalaama" in bot.say(777, "naalaiku leave")[0][1] and not any(d.get("leave") for d in storage.all_docs("worker_days"))
+
+    # No connection: said so, and the same button works later. Blocked bot: said so
+    send = bot.buttons()["✅ Anuppu"]
+    for error, note in ((TimeoutError(), "pogala"), (None, "Anuppiten.")):
+        bot.errors = {"55500501": error} if error else {}
+        sent = bot.tap(send)
+        assert note in bot.note() and len(sent) == (not error), (sent, bot.note())
+    bot.tap(first)
+    bot.say(777, "one more")
+    bot.errors = {"55500501": urllib.error.HTTPError("", 403, "", None, None)}
+    assert not bot.tap(bot.buttons()["✅ Anuppu"]) and "Poga mudiyala" in bot.note()
+    bot.errors = {}
+
+    # Forgotten for more than an hour: nothing is prepared, and the worker is told
+    bot.tap(first)
+    late = bot.say(777, "naalaiku varen", date=int(datetime.now().timestamp()) + 3700)
+    assert "edhuvum anuppala" in late[0][1] and not any("anuppalaama" in t for _, t in late)
+    assert "edhuvum anuppala" not in str(bot.say(777, "hello"))
+
+    # A voice note that could not be read, and requests with YES / NO, have the button too
+    with mock.patch.multiple(telegram_bot, call=bot.call, TOKEN="x", WORKER_CHAT_ID="777"):
+        bot.calls = []
+        assert telegram_bot.pass_voice_to_worker(55500501, {"message_id": 5}) and "💬 Reply" in bot.buttons()
+    ToolRunner(bot.agent.worker, CustomerMemory().load("+55500502")).run("escalate_to_worker", {"kind": "job", "reason": "r", "summary": "Rewiring"})
+    bot.say(55500501, "hi")
+    job = [json.loads(p["reply_markup"]) for _, _, p in bot.calls if "UNGA OK" in p.get("text", "")][0]["inline_keyboard"]
+    assert [[b["text"] for b in row] for row in job] == [["✅ YES", "❌ NO"], ["💬 Reply"]]
+    assert "Rewiring" in bot.tap(job[1][0]["callback_data"])[0][1]
+    assert bot.tap(job[0][0]["callback_data"])[0][0] == "55500502"  # YES still works
+
+    # WhatsApp cannot be written to yet, and without the database there is no button. The message arrives anyway
+    with mock.patch.multiple(telegram_bot, call=bot.call, TOKEN="x", WORKER_CHAT_ID="777"):
+        bot.calls = []
+        assert telegram_bot.pass_to_worker("Meena", "", "hi", "whatsapp:+919876543210") and not bot.buttons()
+        with mock.patch.object(storage, "add", side_effect=TimeoutError()):
+            assert telegram_bot.pass_to_worker("Meena", "", "hi", "+55500501") and not bot.buttons()
+        assert all("neradiya" in p["text"] for _, _, p in bot.calls) and len(bot.calls) == 2
+
+
+def test_worker_replies_on_the_website():
+    with _Site() as site:
+        a, b = site.browser(), site.browser()
+        site.model.side_effect = TimeoutError()
+        for browser, name in ((a, "Meena"), (b, "Kumar")):
+            browser.say(f"Question of {name}")
+            browser.contact(name=name)
+        before = {x: len(x.state()["messages"]) for x in (a, b)}
+        bot = _Bot()
+        doc = next(d for d in storage.all_docs("worker_inbox") if d["summary"] == "Question of Meena")
+        assert doc["customer_phone"] == a.id
+        ask = bot.tap(f"reply:{doc['id']}")[0][1]
+        assert "Meena" in ask and "98765 43210" in ask and "chat page-a open pannumbodhu" in ask
+        assert "chat page-a open pannumbodhu" in bot.say(777, "I will come <b>today</b>")[0][1]
+        assert len(a.state()["messages"]) == before[a]  # not before the tap
+        assert not bot.tap(bot.buttons()["✅ Anuppu"])  # nothing goes to a Telegram chat
+        new = a.state()["messages"][before[a]:]
+        assert [(m["kind"], m["text"]) for m in new] == [("worker", "I will come <b>today</b>")]
+        assert len(b.state()["messages"]) == before[b]
+        page = json.loads(re.search(r'id="data">(.*?)</script>', a.http.get("/chat").text, re.S).group(1))
+        assert {lang: t["worker"] for lang, t in page["texts"].items()} == {
+            lang: worker_reply.FROM_WORKER[lang].format(worker="Ravi Kumar") for lang in language.ALL}
+
+
 def test_storage_json():
     _reset_data()
     _check_storage()
@@ -2503,4 +2667,5 @@ if __name__ == "__main__":
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
+    test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     print("All offline tests passed")
