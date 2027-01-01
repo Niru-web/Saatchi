@@ -2084,6 +2084,61 @@ def test_website_limits():
         assert [m["text"] for m in a.state()["messages"]] == ["first", "Done"] and site.model.call_count == 1
 
 
+def test_website_after_the_job():
+    """Done, CONFIRM, invoice, PAID and rating in the website chat, and the invoice only for its own customer."""
+    with _Site() as site, mock.patch.object(config, "UPI_ID", "ravi@upi"):
+        a, b = site.browser(), site.browser()
+        a.contact(), b.contact(name="Kumar")
+        a.book(site.day, "10:00"), b.book(site.day, "14:00")
+        job, other = (next(e["id"] for e in storage.all_docs("calendar") if e["phone"] == c.id) for c in (a, b))
+        link = f"/chat/invoice/{job}.pdf"
+
+        def ravi(text):
+            assert telegram_bot.handle_command("777", "777", text, "Ravi Kumar")
+        assert "only Ravi" in a.say(f"PAID {job}")  # nothing to pay yet
+        ravi(f"/done {job} 700 2 fans fitted")
+        done = a.state()["messages"][-1]
+        assert "CONFIRM" in done["text"] and "2 fans fitted" in done["text"] and datetime.fromisoformat(done["at"])
+        assert a.http.get(link).status_code == 404  # not confirmed yet
+        # Nobody else can confirm it
+        b.say("CONFIRM")
+        assert storage.get("work_records", job)["status"] == "awaiting_confirmation"
+
+        calls = site.model.call_count
+        new = a.post("message", text="confirm", cid="confirm-1", after=done["n"])["messages"]
+        assert a.post("message", text="confirm", cid="confirm-1")["messages"][-1] == new[-1]  # sent twice
+        pdf, text = new[-2:]
+        assert pdf["invoice"] == job and "above" in text["text"] and "ravi@upi" in text["text"] and not text["invoice"]
+        res = a.http.get(link)
+        assert res.status_code == 200 and res.content.startswith(b"%PDF") and res.headers["cache-control"] == "no-store"
+        assert f"INV-{job}.pdf" in res.headers["content-disposition"]
+        shutil.rmtree(post_job.INVOICES_DIR)  # a new deploy on Render
+        assert a.http.get(link).content.startswith(b"%PDF")
+        for browser in (b, site.browser()):
+            assert browser.http.get(link).status_code == 404
+        assert a.http.get(f"/chat/invoice/{other}.pdf").status_code == a.http.get("/chat/invoice/JOB-OLD001.pdf").status_code == 404
+
+        # PAID asks Ravi, once. Only his own PAID counts
+        assert "I told Ravi" in a.say("paid") and "I told Ravi" in a.say(f"PAID {job}")
+        assert len(site.to_worker(f"PAID {job}")) == 1 and not storage.get("work_records", job)["paid"]
+        ravi(f"PAID {job}")
+        assert "rating" in a.state()["messages"][-1]["text"] and storage.get("work_records", job)["paid"]
+        assert "5/5" in a.say("5 Super work") and storage.get("work_records", job)["review"] == "Super work"
+        stats = post_job.get_profile_stats()
+        assert stats["avg_rating"] == 5 and stats["review_count"] == 1
+        assert site.model.call_count == calls and {c for c, _ in site.sent} <= {"777", "None"}
+        assert a.say("paid") == "Hello there"  # nothing to pay any more: normal conversation
+
+        # In the chosen language, and a reminder waits in the chat
+        b.post("language", lang="tamil")
+        start = datetime.fromisoformat(storage.get("calendar", other)["start"])
+        assert reminders.send_due(lambda c, t: 1 / 0, start - timedelta(hours=1)) == 1
+        assert other in b.state()["messages"][-1]["text"] and language.detect(b.state()["messages"][-1]["text"]) == "tamil"
+        ravi(f"/done {other} 350")
+        assert language.detect(b.state()["messages"][-1]["text"]) == "tamil"
+        assert "PAID" in b.say("CONFIRM") and language.detect(b.say("PAID")) == "tamil"
+
+
 def test_mobile_numbers():
     for raw in ("9876543210", "+91 98765 43210", "919876543210", "09876543210", "98765-43210", "९८७६५४३२१०", "௯௮௭௬௫௪௩௨௧௦"):
         assert contact_check.mobile(raw) == "+919876543210", raw
@@ -2194,4 +2249,5 @@ if __name__ == "__main__":
     test_same_work_price_and_times(); test_all_bookings_are_listed_and_cancelled()
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
+    test_website_after_the_job()
     print("All offline tests passed")

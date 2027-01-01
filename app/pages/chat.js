@@ -75,10 +75,19 @@ function translate() {
   showTotal();
 }
 
-function line(who, text) {
-  const box = el("div"), name = el("b", t(who)), p = el("p", text);
+const clock = new Intl.DateTimeFormat("en-IN", {day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata"});
+
+// With the time: "tomorrow" in a reminder counts from when it was sent, not from when it is read
+function line(who, m) {
+  const box = el("div"), name = el("b", t(who)), time = el("time", clock.format(new Date(m.at))), p = el("p");
   name.dataset.who = who;
-  box.append(name, p);
+  time.dateTime = m.at;
+  if (m.invoice) {
+    const link = el("a", m.text);
+    link.href = `/chat/invoice/${encodeURIComponent(m.invoice)}.pdf`;
+    p.append(link);
+  } else p.textContent = m.text;
+  box.append(name, time, p);
   $("log").append(box);
   return box;
 }
@@ -88,7 +97,7 @@ function show(data) {
   for (const m of data.messages) {
     if (m.n <= newest) continue;
     newest = m.n;
-    last = line(m.role === "customer" ? "you" : "bot", m.text);
+    last = line(m.role === "customer" ? "you" : "bot", m);
     if (m.buttons.length) {
       const row = el("div");
       row.className = "row";
