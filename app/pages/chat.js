@@ -1,7 +1,7 @@
 "use strict";
 // Everything from the server is put on the page with textContent, never as HTML
 const $ = id => document.getElementById(id);
-const {texts: T, codes, card, lang: pageLang, chosen: fromLink} = JSON.parse($("data").textContent);
+const {texts: T, codes, card, lang: pageLang, chosen: fromLink, base: CHAT} = JSON.parse($("data").textContent);
 const wide = matchMedia("(min-width: 1000px)");
 
 let lang = pageLang;
@@ -91,7 +91,7 @@ function line(who, m) {
   time.dateTime = m.at;
   if (m.invoice) {
     const link = el("a", m.text);
-    link.href = `/chat/invoice/${encodeURIComponent(m.invoice)}.pdf`;
+    link.href = `${CHAT}/invoice/${encodeURIComponent(m.invoice)}.pdf`;
     p.append(link);
   } else if (m.kind === "slip") return finish(box, name, time, slip(m.text));
   else p.textContent = m.text;
@@ -135,7 +135,7 @@ function show(data) {
       for (const b of m.buttons) {
         const button = el("button", b.text);
         button.type = "button";
-        button.addEventListener("click", () => b.data.startsWith("ticket:move:") ? openMove(b.data.slice(12), row.parentElement) : send("/chat/tap", {data: b.data}));
+        button.addEventListener("click", () => b.data.startsWith("ticket:move:") ? openMove(b.data.slice(12), row.parentElement) : send(CHAT + "/tap", {data: b.data}));
         row.append(button);
       }
       last.append(row);
@@ -203,7 +203,7 @@ async function showTimes(path, values, date, prefix, name, note) {
   }
 }
 async function loadTimes(date) {
-  if (!await showTimes("/chat/slots", {service: chosen().key, quantity: quantity()}, date, "", "time", $("booking-note"))) return;
+  if (!await showTimes(CHAT + "/slots", {service: chosen().key, quantity: quantity()}, date, "", "time", $("booking-note"))) return;
   $("when").hidden = false;
   showTotal();
 }
@@ -211,7 +211,7 @@ async function loadTimes(date) {
 let moving = "";
 async function openMove(jobId, ticket) {
   moving = jobId;
-  if (!await showTimes("/chat/move-slots", {job_id: jobId}, "", "move-", "move-time", $("status"))) return;
+  if (!await showTimes(CHAT + "/move-slots", {job_id: jobId}, "", "move-", "move-time", $("status"))) return;
   $("move-note").textContent = "";
   ticket.after($("move"));
   $("move").hidden = false;
@@ -219,12 +219,12 @@ async function openMove(jobId, ticket) {
   $("move-day").focus({preventScroll: true});
 }
 $("keep").addEventListener("click", () => { $("move").hidden = true; });
-$("move-day").addEventListener("change", () => showTimes("/chat/move-slots", {job_id: moving}, $("move-day").value, "move-", "move-time", $("move-note")));
+$("move-day").addEventListener("change", () => showTimes(CHAT + "/move-slots", {job_id: moving}, $("move-day").value, "move-", "move-time", $("move-note")));
 $("move").addEventListener("submit", async e => {
   e.preventDefault();
   const time = document.querySelector("[name=move-time]:checked");
   if (!time) { $("move-note").textContent = t("pick"); return; }
-  await send("/chat/move", {job_id: moving, date: $("move-day").value, time: time.value}, $("move-note"));
+  await send(CHAT + "/move", {job_id: moving, date: $("move-day").value, time: time.value}, $("move-note"));
 });
 const refreshTimes = () => { if (!$("when").hidden) loadTimes($("day").value); };
 
@@ -243,7 +243,7 @@ $("address").addEventListener("input", () => {
   showProblems(shownProblems.filter(f => still.includes(f)));  // a message goes away when its field is right
   showTotal();
 });
-$("danger").addEventListener("click", () => send("/chat/message", {text: t("danger_say")}));
+$("danger").addEventListener("click", () => send(CHAT + "/message", {text: t("danger_say")}));
 // Beside the chat there is always room for the switchboard
 const fold = () => { if (!wide.matches) $("panel").open = false; };
 wide.addEventListener("change", () => { if (wide.matches) $("panel").open = true; });
@@ -261,7 +261,7 @@ $("booking").addEventListener("submit", async e => {
   if (wrong.length) { (wrong[0] === "where" ? document.querySelector("[name=where]") : $("a-" + wrong[0])).focus(); return; }
   const address = saved && where() === "same" ? {address: saved}
     : {place: Object.fromEntries([...document.querySelectorAll("#place input")].map(i => [i.name, i.value]))};
-  const ok = await send("/chat/book", {service: chosen().key, quantity: quantity(), date: $("day").value, time: time.value, ...address,
+  const ok = await send(CHAT + "/book", {service: chosen().key, quantity: quantity(), date: $("day").value, time: time.value, ...address,
     total: chosen().price * quantity()}, note);
   if (!ok) return;
   fold();
@@ -274,7 +274,7 @@ $("booking").addEventListener("submit", async e => {
 
 $("contact").addEventListener("submit", async e => {
   e.preventDefault();
-  if (await send("/chat/contact", {name: $("name").value, phone: $("phone").value}, $("contact-note"))) {
+  if (await send(CHAT + "/contact", {name: $("name").value, phone: $("phone").value}, $("contact-note"))) {
     $("contact").hidden = true;
     $("log").lastElementChild.scrollIntoView({block: "nearest"});
   }
@@ -284,7 +284,7 @@ $("change").addEventListener("click", () => { $("contact").hidden = false; $("na
 $("send").addEventListener("submit", async e => {
   e.preventDefault();
   const text = $("text").value.trim();
-  if (text && await send("/chat/message", {text})) { $("text").value = ""; fold(); }
+  if (text && await send(CHAT + "/message", {text})) { $("text").value = ""; fold(); }
 });
 $("text").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer: fine)").matches) { e.preventDefault(); $("send").requestSubmit(); }
@@ -295,7 +295,7 @@ async function use(next) {
   lang = next;
   translate();
   refreshTimes();
-  if (!await send("/chat/language", {})) { lang = old; translate(); refreshTimes(); $("status").textContent = t("offline"); }
+  if (!await send(CHAT + "/language", {})) { lang = old; translate(); refreshTimes(); $("status").textContent = t("offline"); }
 }
 document.querySelector(".langs").addEventListener("click", e => {
   const link = e.target.closest("a");
@@ -306,7 +306,7 @@ document.querySelector(".langs").addEventListener("click", e => {
 
 async function poll() {
   if (!document.hidden && !busy) {
-    try { const data = await call("/chat/state?after=" + newest); if (!busy) show(data); } catch (e) { /* tried again in 5 seconds */ }
+    try { const data = await call(CHAT + "/state?after=" + newest); if (!busy) show(data); } catch (e) { /* tried again in 5 seconds */ }
   }
   setTimeout(poll, 5000);
 }
@@ -321,7 +321,7 @@ new ResizeObserver(() => { document.documentElement.style.scrollPaddingBottom = 
   .observe($("composer"));
 
 translate();
-call("/chat/state").then(data => {
+call(CHAT + "/state").then(data => {
   const other = fromLink && data.language && data.language !== lang;  // they changed the language on the home page
   if (show(other ? {...data, language: null} : data)) fold();
   if (other) use(lang);

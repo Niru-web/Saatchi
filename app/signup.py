@@ -8,6 +8,7 @@ An answer is understood by code where possible. Otherwise the AI model reads it,
 passes the same checks. Everything is shown again before it is saved, and a price is never suggested.
 """
 import json
+import os
 import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -365,6 +366,26 @@ def _bot_link(call, worker_id: str) -> str:
     return f"https://t.me/{call('getMe')['result']['username']}?start={routing.LINK}{worker_id}"
 
 
+def _page_link(worker_id: str) -> str:
+    """The worker's own web page. '' where the public address of the app is not known."""
+    host = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")  # set by Render itself
+    return f"{host}/w/{worker_id}" if host else ""
+
+
+def _links(call, worker_id: str) -> str:
+    return "\n".join(link for link in (_page_link(worker_id), _bot_link(call, worker_id)) if link)
+
+
+def _send_qr(call, chat_id, worker_id: str) -> None:
+    """The QR code of the page, for a visiting card or the shop."""
+    page = _page_link(worker_id)
+    if page:
+        try:
+            call("sendPhoto", chat_id=chat_id, photo=f"{page}/qr.png", caption=page)
+        except Exception as e:  # the links were sent already
+            print("Sending the QR code failed:", type(e).__name__)
+
+
 def ask_role(call, chat_id, ravi_chat: str) -> bool:
     """A plain /start: a worker goes back to their worker account, everybody else is asked what they want.
     Who opened a worker's link before gets that worker's greeting again."""
@@ -395,7 +416,8 @@ def handle_message(call, chat_id, user_id, text: str, contact: str, ravi_chat: s
         if not own:
             call("sendMessage", chat_id=chat_id, text=_words(chat_id)["no_worker"])
         elif command == "/link":
-            call("sendMessage", chat_id=chat_id, text=_bot_link(call, own))
+            call("sendMessage", chat_id=chat_id, text=_links(call, own))
+            _send_qr(call, chat_id, own)
         elif command == "/work":
             routing.become_worker(chat_id)
             call("sendMessage", chat_id=chat_id, text=WORKER_HELP)
@@ -589,8 +611,9 @@ def _decide(call, chat_id: str, message_id, action: str, value: str, ravi_chat: 
         routing.become_worker(joining)
     note = f"✅ {doc['name']} serndhaachu." if yes else f"❌ {doc['name']}-a serkala."
     try:
-        call("sendMessage", chat_id=joining, text=t["approved"].format(name=doc["name"], link=_bot_link(call, worker_id)) if yes else t["rejected"])
+        call("sendMessage", chat_id=joining, text=t["approved"].format(name=doc["name"], link=_links(call, worker_id)) if yes else t["rejected"])
         if yes:
+            _send_qr(call, joining, worker_id)
             call("sendMessage", chat_id=joining, text=WORKER_HELP)
     except Exception as e:
         print("Telling the new worker failed:", type(e).__name__)

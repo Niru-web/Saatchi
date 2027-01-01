@@ -18,13 +18,18 @@
     <div class="say">
       <h1>{{h1}}</h1>
       <p class="lead">{{lead}}</p>
-      <p class="acts"><a class="go" href="/chat?lang={{{lang}}}">{{try}}</a> <a class="second" href="{{{bot}}}">{{bot}}</a></p>
+      <p class="acts"><a class="go" href="{{{join}}}">{{join}}</a> <a class="second" href="#need">{{need}}</a></p>
     </div>
     <dl class="three">
       <div><dt class="big">{{customer}}</dt><dd>{{customer_p}}</dd></div>
       <div><dt class="big">Saatchi</dt><dd>{{saatchi_p}}</dd></div>
       <div><dt class="big">{{worker}}</dt><dd>{{worker_p}}</dd></div>
     </dl>
+  </section>
+
+  <section class="choice" id="choice">
+    <div id="join"><h2>{{join}}</h2><p>{{join_p}}</p><p class="acts"><a class="go" href="{{{join}}}">{{join_go}}</a></p></div>
+    <div id="need"><h2>{{need}}</h2><p>{{need_p}}</p><p class="acts"><a class="second" href="/chat?lang={{{lang}}}">{{try}}</a></p></div>
   </section>
 
   <section class="intro"><h2>{{story}}</h2><p>{{story_p}}</p></section>
@@ -103,6 +108,6 @@
   </section>
 </main>
 {{{footer}}}
-<div class="bar"><a class="go" href="/chat?lang={{{lang}}}">{{try}}</a></div>
+<div class="bar"><a class="go" href="{{{join}}}">{{join}}</a></div>
 </body>
 </html>

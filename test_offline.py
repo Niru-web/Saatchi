@@ -1809,7 +1809,7 @@ class _Site:
         self.app, self.sent, self.works = FastAPI(), [], True
         web.add_to(self.app, self.agent)
         home.add_to(self.app, self.agent.worker)
-        worker_page.add_to(self.app, self.agent.worker)
+        worker_page.add_to(self.app)
         self.day = _future_day(self.agent.worker, 7).isoformat()
 
     def call(self, method, **p):
@@ -2001,11 +2001,63 @@ def test_saatchi_home_page():
                 assert html.escape(home.STORY[lang][message]) in text, (lang, message)
             files = re.findall(r'(?:src|href)="(/(?:static|ravi|chat)[^"]*)"', text)
             assert sum(".webp" in f for f in files) == 3 and all(http.get(f).status_code == 200 for f in files)
+            assert text.count('href="https://t.me/niru_saatchi_bot?start=join"') == 3 and html.escape(t["need_p"]) in text
             assert "<form" not in text and "<input" not in text
             chat = http.get("/chat", params={"lang": lang}).text
             assert site_pages.texts(worker, lang)["demo_for"] in chat and worker["business"] in chat and "Saatchi" in chat.partition("</header>")[0]
         assert http.get("/", headers={"Accept-Language": "ta"}).text == http.get("/?lang=tamil").text
         assert http.get("/static/story.json").status_code == 404
+
+
+def test_pages_of_other_workers():
+    """/w/kumar: his prices, chat and bookings, nothing of the sample, and no way from one worker's chat to the other's."""
+    site = _Site()
+    storage.add("workers", KUMAR)
+    storage.add("workers", {**KUMAR, "id": "waiting", "active": False})
+    storage.outside = None
+    try:
+        with site:
+            a = site.browser()
+            for lang in language.ALL:
+                page, chat = (a.http.get(f"/w/kumar{p}", params={"lang": lang}) for p in ("", "/chat"))
+                assert page.status_code == chat.status_code == 200
+                for text in (page.text, chat.text):
+                    shown = re.sub(r"<script type=.application/json.*?</script>", "", text, flags=re.DOTALL)
+                    assert "{{" not in text and "<!--" not in text and "Kumar Plumbing" in text, lang
+                    assert not re.search(r'Ravi|"/ravi|href="/chat', text), (lang, re.search(r'Ravi|"/ravi|href="/chat', text))
+                    assert site_pages.TEXTS[lang]["demo_for"][:12] not in shown and "start=w_kumar" in text
+                assert "Rs. 250<" in page.text and site_pages.word("Plumber", lang) in page.text
+                t = worker_page.TEXTS[lang]
+                assert not any(t[k] in page.text for k in ("warranty", "pay_p", "sunday", "where_p", "example"))  # he never said these
+                assert '<details class="danger" hidden>' in chat.text
+            assert a.http.get("/w/kumar/qr.png").headers["content-type"] == "image/png"
+            for path in ("/w/waiting", "/w/nobody", "/w/kumar/webhook/whatsapp", "/w/kumar/health/db", "/w/", "/w/KUMAR/chat"):
+                assert a.http.get(path).status_code == 404, path
+
+            at, ravis = a.http, site.browser()
+            def post(path, status=200, **body):
+                a.n += 1
+                res = at.post(f"/w/kumar/chat/{path}", json={"cid": f"kumar-{a.n}-xx", "lang": "english", **body})
+                assert res.status_code == status, res.text
+                return res.json()
+            slot = at.get("/w/kumar/chat/slots", params={"service": "tap_fix", "date": site.day}).json()["slots"]
+            assert slot[0]["time"] == "08:00" and at.get("/w/kumar/chat/slots", params={"service": "fan_install"}).status_code == 422
+            post("book", service="tap_fix", quantity=1, date=site.day, time="10:00", total=250, place={"door": "1", "street": "Main Road", "area": "Tambaram"})
+            post("contact", name="Meena", phone="98765 43210")
+            buttons = [b for m in at.get("/w/kumar/chat/state").json()["messages"] for b in m["buttons"]]
+            done = post("tap", data=next(b["data"] for b in buttons if b["text"] == "Yes, correct"))
+            assert "confirmed" in done["messages"][-1]["text"]
+            assert [c for c, t in site.sent if "NEW JOB" in t] == ["888"]
+            # Ravi's side knows nothing of it, and the same browser has another chat there
+            assert at.get("/chat/state").json()["messages"] == []
+            a.book(site.day, "10:00")
+            assert len({c for c in at.cookies}) == 2
+            with workers.acting_for("ravi"):
+                assert storage.all_docs("calendar") == []  # waits for the number
+            with workers.acting_for("kumar"):
+                assert [e["service"] for e in storage.all_docs("calendar")] == ["Tap repair x1"]
+    finally:
+        storage.outside = workers.RAVI
 
 
 def test_ticket_text():
@@ -3030,7 +3082,7 @@ if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
-    test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
+    test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
     test_address_form(); test_missing_part_of_a_typed_address_is_asked_once()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()

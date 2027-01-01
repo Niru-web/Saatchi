@@ -12,17 +12,18 @@
 <link rel="stylesheet" href="{{{page.css}}}">
 </head>
 <body class="home">
-<p class="example"><strong>{{example}}</strong> <a href="/?lang={{{lang}}}">{{about}}</a></p>
+<!--sample--><p class="example"><strong>{{example}}</strong> <a href="/?lang={{{lang}}}">{{about}}</a></p><!--end-->
 {{{header}}}
 <main>
   <section class="hero">
     <div>
-      <h1>{{{person}}}</h1>
+      <h1{{{long}}}>{{{person}}}</h1>
       <p class="big trade">{{trade}}</p>
       <p class="lead">{{lead}}</p>
-      <a class="go" href="/chat?lang={{{lang}}}">{{cta}}</a>
+      <a class="go" href="{{{chat}}}?lang={{{lang}}}">{{cta}}</a>
+      <!--real--><p><a class="tg" href="{{{bot}}}">{{telegram}}</a></p><!--end-->
     </div>
-    <svg viewBox="0 0 560 520" aria-hidden="true">
+    <!--sample--><svg viewBox="0 0 560 520" aria-hidden="true">
       <defs>
         <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#e6e9e7"/></linearGradient>
         <linearGradient id="off" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#f1f3f2"/><stop offset=".51" stop-color="#b6bcb9"/><stop offset="1" stop-color="#d9dddb"/></linearGradient>
@@ -55,7 +56,8 @@
       <!-- 5 amp socket -->
       <rect x="350" y="332" width="148" height="130" rx="6" fill="#fbfcfb" stroke="#7d8481" stroke-width="2"/>
       <g fill="#14181f"><circle cx="424" cy="370" r="10"/><circle cx="398" cy="416" r="8"/><circle cx="450" cy="416" r="8"/></g>
-    </svg>
+    </svg><!--end-->
+    <!--real--><img class="code" src="{{{qr_url}}}" width="240" height="240" alt="{{qr}}"><!--end-->
   </section>
 
   <section class="rates">
@@ -65,16 +67,16 @@
     </div>
     <ul class="list">{{{rates}}}</ul>
     <dl class="terms">
-      <div><dt>{{warranty}}</dt><dd>{{warranty_p}}</dd></div>
-      <div><dt>{{pay}}</dt><dd>{{pay_p}}</dd></div>
+      <!--sample--><div><dt>{{warranty}}</dt><dd>{{warranty_p}}</dd></div><!--end-->
+      <div><dt>{{pay}}</dt><!--sample--><dd>{{pay_p}}</dd><!--end--></div>
     </dl>
   </section>
 
-  <section class="visit">
+  <!--sample--><section class="visit">
     <h2>{{visit}}</h2>
     <ul>{{{needs}}}</ul>
     <p>{{visit_p}}</p>
-  </section>
+  </section><!--end-->
 
   <section class="how">
     <h2>{{how}}</h2>
@@ -91,22 +93,22 @@
     <div>
       <h2>{{where}}</h2>
       <ul class="big names">{{{area_names}}}</ul>
-      <p>{{where_p}}</p>
+      <!--sample--><p>{{where_p}}</p><!--end-->
     </div>
     <div class="days">
       <h2>{{week}}</h2>
       <ol class="week">{{{week_days}}}</ol>
       <p class="hours">{{hours}}</p>
-      <p>{{sunday}}</p>
+      <!--sample--><p>{{sunday}}</p><!--end-->
     </div>
   </section>
 
   <section class="jobs">{{{jobs_html}}}
-    <figure><img src="/profile/qr.png" width="120" height="120" alt="" loading="lazy"><figcaption>{{qr}}</figcaption></figure>
+    <!--sample--><figure><img src="/profile/qr.png" width="120" height="120" alt="" loading="lazy"><figcaption>{{qr}}</figcaption></figure><!--end-->
   </section>
-  <section class="safe"><p>{{footer_safe}}</p><p>{{footer_ai}}</p></section>
+  <section class="safe"><p{{{danger_off}}}>{{footer_safe}}</p><p>{{footer_ai}}</p></section>
 </main>
 {{{footer}}}
-<div class="bar"><a class="go" href="/chat?lang={{{lang}}}">{{cta}}</a></div>
+<div class="bar"><a class="go" href="{{{chat}}}?lang={{{lang}}}">{{cta}}</a></div>
 </body>
 </html>

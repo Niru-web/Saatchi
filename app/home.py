@@ -13,6 +13,8 @@ from . import language, site
 
 TEXTS = {
     language.ENGLISH: {
+        "join": "I am a worker: join Saatchi", "join_p": "Join on Telegram, because your bookings and alerts arrive there. Send your work, area, hours and your own prices, by text or voice. We check it, then you get your own page, link and QR code for your customers.",
+        "join_go": "Join on Telegram", "need": "I need work done", "need_p": "Open the link or scan the QR code that your worker gave you. Ask, see the price and book there, without an account. No link yet? Try it with our sample electrician.",
         "title": "Saatchi: a 24/7 assistant for tradespeople",
         "h1": "You do the work. Saatchi handles the customers and the paperwork.",
         "lead": "A 24/7 assistant for electricians, plumbers and other tradespeople in India. It answers, quotes, books, reminds and writes the invoice while you work.",
@@ -32,9 +34,11 @@ TEXTS = {
         "change": "Customers cancel and move on their own", "change_p": "Up to 2 hours before the job. You get a message, and the time is free again.",
         "tanglish": "Messages to the worker are in Tanglish.",
         "where": "Where it works", "web": "Website chat", "now": "Works today", "next": "Coming next", "langs": "Customers choose English, Tamil, Tanglish or Hindi.",
-        "state": "What you can see today", "state_p": "Saatchi runs as a live demo for one sample electrician. Workers can join on Telegram: send /join to the bot.", "example": "Example: a worker's page made by Saatchi",
+        "state": "What you can see today", "state_p": "Workers can join on Telegram, and each gets an own page. The electrician on this page is a sample.", "example": "Example: a worker's page made by Saatchi",
     },
     language.TANGLISH: {
+        "join": "Naan worker: Saatchi-la seranum", "join_p": "Telegram-la serunga, bookings and alerts anga dhaan varum. Unga velai, area, neram, unga vilai ellam text illa voice-la anuppunga. Naanga check panna apram, unga customers-ku kudukka sondha page, link, QR code kidaikkum.",
+        "join_go": "Telegram-la serunga", "need": "Enakku oru velai senju tharanum", "need_p": "Unga worker kudutha link-a open pannunga illa QR code scan pannunga. Anga kelunga, vilai paarunga, book pannunga, account thevai illa. Link illaya? Sample electrician-oda try pannunga.",
         "title": "Saatchi: 24/7 assistant",
         "h1": "Neenga velaiya paarunga. Customers-um bill-um Saatchi paathukkum.",
         "lead": "India-la irukka electricians, plumbers and matha velai seiravangalukku 24/7 assistant. Neenga velai seiyumbodhe badhil sollum, vilai sollum, book pannum, nyabagam paduthum, invoice podum.",
@@ -54,9 +58,11 @@ TEXTS = {
         "change": "Cancel, neram maathuradhu ellaam customer pannuvaanga", "change_p": "Velaikku 2 mani neram munnaadi varai. Ungalukku message varum, andha neram thirumba free.",
         "tanglish": "Worker-ku varra messages Tanglish-la irukkum.",
         "where": "Enga velai seiyum", "web": "Website chat", "now": "Ippo velai seiyudhu", "next": "Adutha varudhu", "langs": "Customers English, Tamil, Tanglish illa Hindi select pannalaam.",
-        "state": "Innaiku enna paakkalaam", "state_p": "Saatchi ippo oru sample electrician-kaaga live demo-va odudhu. Workers Telegram-la seralaam: bot-ku /join anuppunga.", "example": "Example: Saatchi senja oru worker page",
+        "state": "Innaiku enna paakkalaam", "state_p": "Workers Telegram-la seralaam, ovvorutharukkum sondha page kidaikkum. Indha page-la irukka electrician oru sample.", "example": "Example: Saatchi senja oru worker page",
     },
     language.TAMIL: {
+        "join": "நான் வேலையாள்: Saatchi-யில் சேர வேண்டும்", "join_p": "Telegram-ல் சேருங்கள், புக்கிங்கும் தகவல்களும் அங்கேதான் வரும். உங்கள் வேலை, பகுதி, நேரம், உங்கள் விலையை எழுதி அல்லது பேசி அனுப்புங்கள். நாங்கள் சரிபார்த்த பிறகு, உங்கள் வாடிக்கையாளர்களுக்குக் கொடுக்க சொந்தப் பக்கம், லிங்க், QR கோடு கிடைக்கும்.",
+        "join_go": "Telegram-ல் சேருங்கள்", "need": "எனக்கு ஒரு வேலை செய்து தர வேண்டும்", "need_p": "உங்கள் வேலையாள் கொடுத்த லிங்கைத் திறக்கவும் அல்லது QR கோடை ஸ்கேன் செய்யவும். அங்கே கேளுங்கள், விலை பாருங்கள், புக் செய்யுங்கள், கணக்கு தேவையில்லை. லிங்க் இல்லையா? மாதிரி எலக்ட்ரீஷியனுடன் முயற்சி செய்யுங்கள்.",
         "title": "Saatchi: தொழிலாளர்களுக்கான 24 மணி நேர உதவியாளர்",
         "h1": "நீங்கள் வேலையைப் பாருங்கள். வாடிக்கையாளர், பில் இரண்டையும் Saatchi கவனிக்கும்.",
         "lead": "இந்தியாவில் உள்ள எலக்ட்ரீஷியன், பிளம்பர் மற்றும் பிற தொழிலாளர்களுக்கான 24 மணி நேர உதவியாளர். நீங்கள் வேலை செய்யும்போதே பதில், விலை, புக்கிங், நினைவூட்டல், இன்வாய்ஸ் எல்லாம் நடக்கும்.",
@@ -76,9 +82,11 @@ TEXTS = {
         "change": "ரத்து, நேர மாற்றம் வாடிக்கையாளரே செய்யலாம்", "change_p": "வேலைக்கு 2 மணி நேரம் முன்பு வரை. உங்களுக்குச் செய்தி வரும், அந்த நேரம் மீண்டும் காலி.",
         "tanglish": "உங்களுக்கு வரும் செய்திகள் Tanglish-இல் இருக்கும்.",
         "where": "எங்கே வேலை செய்கிறது", "web": "வெப்சைட் சாட்", "now": "இன்று வேலை செய்கிறது", "next": "அடுத்து வருகிறது", "langs": "வாடிக்கையாளர்கள் ஆங்கிலம், தமிழ், Tanglish அல்லது இந்தி தேர்ந்தெடுக்கலாம்.",
-        "state": "இன்று என்ன பார்க்கலாம்", "state_p": "Saatchi இப்போது ஒரு மாதிரி எலக்ட்ரீஷியனுக்கான நேரடி டெமோவாக இயங்குகிறது. வேலையாட்கள் Telegram-ல் சேரலாம்: பாட்டிற்கு /join அனுப்புங்கள்.", "example": "உதாரணம்: Saatchi உருவாக்கிய பக்கம்",
+        "state": "இன்று என்ன பார்க்கலாம்", "state_p": "வேலையாட்கள் Telegram-ல் சேரலாம், ஒவ்வொருவருக்கும் சொந்தப் பக்கம் கிடைக்கும். இந்தப் பக்கத்தில் உள்ள எலக்ட்ரீஷியன் ஒரு மாதிரி.", "example": "உதாரணம்: Saatchi உருவாக்கிய பக்கம்",
     },
     language.HINDI: {
+        "join": "मैं कारीगर हूँ: Saatchi से जुड़ना है", "join_p": "Telegram पर जुड़िए, क्योंकि बुकिंग और सूचनाएँ वहीं आती हैं। अपना काम, इलाका, समय और अपनी कीमत लिखकर या बोलकर भेजिए। हमारी जाँच के बाद आपको ग्राहकों के लिए अपना पेज, लिंक और QR कोड मिलेगा।",
+        "join_go": "Telegram पर जुड़िए", "need": "मुझे काम करवाना है", "need_p": "अपने कारीगर का दिया लिंक खोलिए या QR कोड स्कैन कीजिए। वहीं पूछिए, कीमत देखिए और बुक कीजिए, अकाउंट नहीं चाहिए। लिंक नहीं है? नमूने के इलेक्ट्रीशियन के साथ आज़माइए।",
         "title": "Saatchi: कारीगरों के लिए 24 घंटे का सहायक",
         "h1": "आप काम कीजिए। ग्राहक और बिल Saatchi सँभालेगा।",
         "lead": "भारत के इलेक्ट्रीशियन, प्लंबर और दूसरे कारीगरों के लिए 24 घंटे का सहायक। आपके काम करते समय यह जवाब देता है, कीमत बताता है, बुक करता है, याद दिलाता है और इनवॉइस बनाता है।",
@@ -98,7 +106,7 @@ TEXTS = {
         "change": "ग्राहक खुद रद्द कर या समय बदल सकता है", "change_p": "काम से 2 घंटे पहले तक। आपको संदेश मिलता है और वह समय फिर खाली हो जाता है।",
         "tanglish": "कारीगर को संदेश Tanglish (अंग्रेज़ी अक्षरों में तमिल) में आते हैं।",
         "where": "कहाँ काम करता है", "web": "वेबसाइट चैट", "now": "आज काम करता है", "next": "आगे आएगा", "langs": "ग्राहक अंग्रेज़ी, तमिल, Tanglish या हिन्दी चुन सकते हैं।",
-        "state": "आज क्या देख सकते हैं", "state_p": "Saatchi अभी एक नमूने के इलेक्ट्रीशियन के लिए लाइव डेमो के रूप में चलता है। कारीगर Telegram पर जुड़ सकते हैं: बॉट को /join भेजिए।", "example": "उदाहरण: Saatchi का बनाया एक पेज",
+        "state": "आज क्या देख सकते हैं", "state_p": "कारीगर Telegram पर जुड़ सकते हैं, और हर एक को अपना पेज मिलता है। इस पेज का इलेक्ट्रीशियन एक नमूना है।", "example": "उदाहरण: Saatchi का बनाया एक पेज",
     },
 }
 STORY = json.loads((site.PAGES / "story.json").read_text(encoding="utf-8"))
