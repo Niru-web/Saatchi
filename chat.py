@@ -5,6 +5,7 @@
 """
 import sys
 
+from app import workers
 from app.agent import SaatchiAgent
 
 
@@ -24,4 +25,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with workers.acting_for(workers.RAVI):
+        main()

@@ -18,7 +18,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 import telegram_bot
-from app import approvals, bookings, calendar_tool, config, language, post_job, reminders, storage, worker_day
+from app import approvals, bookings, calendar_tool, config, language, post_job, reminders, storage, worker_day, workers
 
 FILE = Path(__file__).parent / "app" / "pages" / "story.json"
 JOB, OTHER, NAME, ADDRESS, QUANTITY = "JOB-SAMPLE", "JOB-SAMPLE2", "Sample Customer", "Velachery", 6
@@ -110,6 +110,7 @@ def make(pdf_to: Path | None = None) -> dict:
                                        (telegram_bot, {"WORKER_CHAT_ID": WORKER_CHAT, "TOKEN": "x"}),
                                        *((module, {"datetime": _Morning}) for module in (worker_day, bookings, calendar_tool))):
                     patches.enter_context(mock.patch.multiple(target, **values))
+                patches.enter_context(workers.acting_for(workers.RAVI))
                 story[lang] = _one_job(lang, worker, pdf_to)
     return story
 

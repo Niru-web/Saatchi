@@ -84,6 +84,9 @@ Customers can cancel or move their own booking in the chat, up to 2 hours before
 ## Morning summary and leave
 Every morning at 7 AM the worker gets the day's jobs (`app/worker_day.py`), followed by jobs from earlier days that were never closed with `/done`. The worker can send `naalaiku leave` as text or voice to block a day (also `innaiku` and `naalai marunaal`), and `naalaiku leave cancel` to open it again. If jobs are already booked, the bot lists them and blocks the day only after the worker taps the button. Those jobs stay booked, and their customers are not told automatically.
 
+## Several workers
+Each worker's customers, bookings, work records, messages and leave days are kept apart (`app/workers.py`, `app/storage.py`). Code reads and writes them only inside `workers.acting_for(worker_id)`; outside of it storage raises an error, so a forgotten worker never shows somebody else's data. Ravi, the sample worker, comes from `data/worker.json`, `WORKER_CHAT_ID` and `UPI_ID`, and his documents are stored as they always were. The documents of other workers carry their ID in `_w`, and their profiles are in the collection `workers`. Reminders, alerts and morning summaries run once for each active worker. There is no sign-up yet: until there is, Ravi is the only one.
+
 ## Payment QR
 Set `UPI_ID` (e.g. `name@bank`) to show the worker's UPI ID and a payment QR on invoices. If it is missing or mistyped, invoices are sent without them.
 

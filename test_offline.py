@@ -17,7 +17,7 @@ import contextlib
 import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only, worker_reply
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, limits, site as site_pages, web, web_chat, worker_page, context, knowledge, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only, worker_reply, workers
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
@@ -29,6 +29,7 @@ import telegram_bot
 
 config.MONGODB_URI = config.UPI_ID = ""  # ignore the real database and UPI ID from .env
 telegram_bot.TOKEN = telegram_bot.WORKER_CHAT_ID = ""  # and the real bot
+storage.outside = workers.RAVI  # most tests are about him. test_workers_* run without this, like the real server
 _real_data = config.DATA_DIR
 config.DATA_DIR = Path(tempfile.mkdtemp()) / "data"
 post_job.INVOICES_DIR = config.DATA_DIR / "invoices"
@@ -773,9 +774,9 @@ def test_notdone():
 
 def test_invoice_upi_id():
     """The UPI ID comes only from the UPI_ID environment variable. Without it there is no QR and no UPI ID."""
-    assert config._upi_id(" ravi.k-1@okaxis ") == "ravi.k-1@okaxis"
+    assert config.valid_upi_id(" ravi.k-1@okaxis ") == "ravi.k-1@okaxis"
     for wrong in ("", "  ", "ravi", "ravi@", "@okaxis", "ravi@ok axis", "ravi@okaxis&am=1", "9876543210"):
-        assert config._upi_id(wrong) == "", wrong
+        assert config.valid_upi_id(wrong) == "", wrong
 
     class Canvas(post_job.canvas.Canvas):
         def drawString(self, x, y, text, *args, **kwargs):
@@ -2626,6 +2627,163 @@ def test_worker_replies_on_the_website():
             lang: worker_reply.FROM_WORKER[lang].format(worker="Ravi Kumar") for lang in language.ALL}
 
 
+KUMAR = {"id": "kumar", "active": True, "chat_id": "888", "upi_id": "kumar@bank", "name": "Kumar", "business": "Kumar Plumbing", "trade": "Plumber",
+         "area": "Tambaram", "working_hours": {"start": "08:00", "end": "20:00", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]},
+         "rate_card": {"tap_fix": {"label": "Tap repair", "price": 250, "unit": "tap"}}, "needs_site_visit": ["new bathroom"],
+         "auto_approve_limit": 1000, "knowledge": "## Tap\nTap repair Rs 250"}
+
+
+def _check_workers():
+    """Ravi and Kumar have the same customer. Neither sees or changes what belongs to the other."""
+    storage.outside = None
+    calls, day, customer = [], (date.today() + timedelta(days=7)), "+919000000077"
+    while day.strftime("%a") == "Sun":
+        day += timedelta(days=1)
+    day = day.isoformat()
+
+    def call(method, **params):
+        calls.append((str(params["chat_id"]), params["text"]))
+        return {"ok": True}
+
+    def texts(chat):
+        return [t for c, t in calls if c == chat]
+
+    for forgotten in (lambda: storage.all_docs("calendar"), lambda: storage.get("customers", customer), workers.current, workers.upi_id,
+                      lambda: storage.add("calendar", {"id": "JOB-X"}), lambda: storage.find_customer_by_job("JOB-X")):
+        try:
+            forgotten()
+            raise AssertionError("worked without a worker")
+        except storage.NoWorker:
+            pass
+    for bad in ("", "../x", "a/b", "Ravi", "x" * 60):
+        try:
+            with workers.acting_for(bad):
+                raise AssertionError(bad)
+        except ValueError:
+            pass
+
+    storage.add("workers", KUMAR)
+    storage.add("workers", {**KUMAR, "id": "waiting", "active": False, "chat_id": "999"})
+    assert workers.active_ids() == ["ravi", "kumar"]
+    jobs = {}
+    with mock.patch.object(config, "UPI_ID", "ravi@bank"), mock.patch.multiple(telegram_bot, call=call, TOKEN="x", WORKER_CHAT_ID="777"):
+        for who, name in (("ravi", "Ravi Kumar"), ("kumar", "Kumar")):
+            with workers.acting_for(who):
+                assert workers.current()["name"] == name and workers.upi_id() == f"{who}@bank"
+                # The same customer and the same hour: each has his own calendar
+                job = calendar_tool.book(workers.current(), customer, day, "10:00", 1, f"Work of {who}", "Adyar", "")
+                assert job["booked"], job
+                jobs[who] = job["job_id"]
+                record = CustomerMemory().load(customer)
+                assert record["jobs"] == [] and record["name"] is None
+                record["name"] = f"Meena of {who}"
+                bookings.sync_jobs(record)
+                CustomerMemory().save(record)
+                telegram_bot.notify_worker("hello", [jobs[who]])
+                runner = ToolRunner(workers.current(), record)
+                runner.run("escalate_to_worker", {"kind": "job", "reason": "r", "summary": f"Big work of {who}"})
+        assert len(texts("777")) == len(texts("888")) == 1 and "Work of ravi" in texts("777")[0] and "Work of kumar" in texts("888")[0]
+
+        for who, other in (("ravi", "kumar"), ("kumar", "ravi")):
+            with workers.acting_for(who):
+                theirs = jobs[other]
+                assert [e["id"] for e in bookings.upcoming(customer)] == [jobs[who]]
+                record = storage.get("customers", customer)
+                assert record["_id"] == customer and record["name"] == f"Meena of {who}" and [j["job_id"] for j in record["jobs"]] == [jobs[who]]
+                # Every way to reach the other one's booking, also with the key as it is in the database
+                for key in (theirs, f"{other}/{theirs}", f"/{theirs}"):
+                    assert storage.get("calendar", key) is None and storage.find_customer_by_job(key) is None
+                    assert not storage.change_if("calendar", key, {}, {"status": "cancelled"}) and not storage.claim("calendar", key, "x")
+                    storage.release("calendar", key, "booked_at")
+                    storage.update("calendar", {"id": key, "status": "cancelled"})
+                    assert bookings.cancel(customer, key)["result"] == bookings.NOT_FOUND
+                    assert "kedaikala" in worker_day.close_not_done(key)
+                assert {"_w", "_seq"}.isdisjoint(storage.get("calendar", jobs[who]))
+        for who in jobs:
+            with workers.acting_for(who):
+                event = storage.get("calendar", jobs[who])
+                assert event["status"] == "booked" and event["booked_at"] and "x" not in event
+
+        # Requests, reminders and the summary: each worker's own, and nothing for a worker who is not approved yet
+        calls.clear()
+        workers.for_each(telegram_bot.send_waiting)
+        assert len(texts("777")) == len(texts("888")) == 1 and "Big work of ravi" in texts("777")[0] and "Big work of kumar" in texts("888")[0]
+        with workers.acting_for("kumar"):
+            assert worker_day.handle_message(call, "888", "naalaiku leave")
+            tomorrow = (datetime.now(calendar_tool._TZ).date() + timedelta(days=1))
+            assert worker_day.is_leave(tomorrow)
+        with workers.acting_for("ravi"):
+            assert not worker_day.is_leave(tomorrow)
+        calls.clear()
+        morning = datetime.fromisoformat(f"{day}T09:30:00+05:30")
+        send = lambda chat, text: call("sendMessage", chat_id=chat, text=text)
+        workers.for_each(lambda: (reminders.send_due(send, morning), worker_day.send_summary(send, telegram_bot.worker_chat(), morning)))
+        assert len(calls) == 4 and len(texts(customer[1:])) == 2
+        assert "Work of ravi" in texts("777")[0] and "Work of kumar" in texts("888")[0] and "Work of ravi" not in texts("888")[0]
+
+        # One worker with a problem does not stop the next
+        done = []
+        def act():
+            done.append(workers.current_id())
+            raise RuntimeError
+        workers.for_each(act)
+        assert done == ["ravi", "kumar"]
+
+        # The invoice names the right worker, and the money goes to them
+        paid_to = []
+        with mock.patch.object(post_job.qrcode, "make", lambda url: paid_to.append(url) or mock.MagicMock()), \
+                mock.patch.object(post_job.canvas.Canvas, "drawImage"), mock.patch.object(post_job.canvas.Canvas, "drawString") as drawn:
+            for who in jobs:
+                with workers.acting_for(who):
+                    rec, _ = post_job.create_work_record(jobs[who], 250)
+                    post_job.generate_pdf_invoice(rec)
+        words = " ".join(str(c.args[2]) for c in drawn.call_args_list)
+        assert "pa=ravi@bank" in paid_to[0] and "pa=kumar@bank" in paid_to[1] and "Kumar (Plumber)" in words and "kumar@bank" in words
+        with workers.acting_for("kumar"):
+            assert [r["job_id"] for r in post_job.load_records()] == [jobs["kumar"]]
+    with workers.acting_for("kumar"):
+        system, _ = context.ContextAssembler(workers.current(), knowledge.for_worker(workers.current())).build(CustomerMemory().load("+91"), "fan warranty tap")
+    assert "Tap repair" in system and "warranty" not in system.lower() and "Ravi" not in system
+    assert jobs["ravi"] and len(jobs) == 2
+
+
+def test_workers_keep_their_data_apart():
+    _reset_data()
+    try:
+        _check_workers()
+    finally:
+        storage.outside = workers.RAVI
+
+
+def test_workers_every_entrance_says_whose_data():
+    """As on the real server, where nothing works outside acting_for(): the bot, the website and the reminders."""
+    _reset_data()
+    site, bot = _Site(), _Bot()
+    storage.outside = None
+    try:
+        with site:
+            a = site.browser()
+            assert all(a.http.get(path).status_code == 200 for path in ("/", "/ravi", "/chat", "/chat/state"))
+            assert a.http.get("/chat/slots", params={"service": "fan_install"}).json()["slots"]
+            a.book(site.day, "10:00")
+            assert "confirmed" in a.contact() and len(site.to_worker("NEW JOB")) == 1  # sent after the answer, in the background
+            a.say("Do you also do AC?")
+        sent = bot.say(55500501, "Fan repair venum")
+        assert [chat for chat, _ in sent] == ["777", "55500501"] and "chinna problem" not in sent[1][1], sent
+        answers = bot.say(777, "/testjob JOB-OLD001")
+        assert any("JOB-OLD001 test job" in text for _, text in answers), answers
+        stop = mock.Mock(side_effect=KeyboardInterrupt)
+        seen = []
+        with mock.patch.object(reminders, "_check_one", lambda send, chat: seen.append(chat())), mock.patch.object(reminders.time, "sleep", stop):
+            try:
+                reminders.run_forever(None, lambda: workers.current_id())
+            except KeyboardInterrupt:
+                pass
+        assert seen == ["ravi"]
+    finally:
+        storage.outside = workers.RAVI
+
+
 def test_storage_json():
     _reset_data()
     _check_storage()
@@ -2647,6 +2805,25 @@ def test_storage_mongodb():
         assert post_job.get_profile_stats()["review_count"] == 1
         assert len(storage.all_docs("work_records")) == 2
         assert CustomerMemory().load("+919000000009")["jobs"]
+
+        # A database from before there were other workers: nothing in it changes, and it is all Ravi's
+        MongoClient(uri).drop_database("saatchi_test")
+        storage._mongo = None
+        _reset_data()
+        raw = MongoClient(uri)["saatchi_test"]
+        old = {"customers": {"_id": "+91555", "name": "Old", "jobs": [], "_seq": 1},
+               "calendar": {"_id": "JOB-OLD", "id": "JOB-OLD", "phone": "+91555", "status": "cancelled", "date": "2026-12-01",
+                            "start": "2026-12-01T09:00:00+05:30", "end": "2026-12-01T10:00:00+05:30", "_seq": 1}}
+        for name, doc in old.items():
+            raw[name].insert_one(dict(doc))
+        try:
+            _check_workers()
+        finally:
+            storage.outside = workers.RAVI
+        for name, doc in old.items():
+            assert raw[name].find_one({"_id": doc["_id"]}) == doc
+            assert raw[name].count_documents({"_w": None}) and {d.get("_w") for d in raw[name].find()} == {None, "kumar"}
+        assert storage.get("customers", "+91555")["name"] == "Old"
     finally:
         config.MONGODB_URI, storage._mongo = "", None
         MongoClient(uri).drop_database("saatchi_test")
@@ -2667,5 +2844,6 @@ if __name__ == "__main__":
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
+    test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
     test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     print("All offline tests passed")

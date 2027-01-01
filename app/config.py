@@ -15,7 +15,7 @@ MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
 
 
-def _upi_id(value: str) -> str:
+def valid_upi_id(value: str) -> str:
     """'name@bank', or '' when it is missing or mistyped: a wrong ID could send the money to somebody else."""
     value = value.strip()
     if value and not re.fullmatch(r"[A-Za-z0-9._-]{2,}@[A-Za-z][A-Za-z0-9.-]+", value):
@@ -25,7 +25,7 @@ def _upi_id(value: str) -> str:
 
 
 # Where customers pay the worker. Without it, invoices have no UPI ID and no QR
-UPI_ID = _upi_id(os.getenv("UPI_ID", ""))
+UPI_ID = valid_upi_id(os.getenv("UPI_ID", ""))
 
 TIMEZONE = os.getenv("TIMEZONE", "Asia/Kolkata")
 

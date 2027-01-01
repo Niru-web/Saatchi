@@ -19,6 +19,7 @@ _locks_guard = threading.Lock()
 def customer_lock(customer_id: str):
     """Hold this from loading a customer's record until saving it. Telegram and the website run side by side, and
     without it the later save would undo the earlier one."""
+    customer_id = f"{storage.scope()}/{customer_id}"  # the same person can be a customer of two workers
     with _locks_guard:
         lock = _locks.get(customer_id)
         if lock is None:

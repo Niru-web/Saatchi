@@ -1,5 +1,4 @@
 """Weeks 7-10: Verified Work Record, PDF Invoice + UPI Link, Ratings & Profile Stats."""
-import json
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -9,7 +8,7 @@ import qrcode
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from app import channels, config, language, ratings, storage
+from app import channels, config, language, ratings, storage, workers
 
 _TZ = ZoneInfo("Asia/Kolkata")
 INVOICES_DIR = config.DATA_DIR / "invoices"
@@ -63,12 +62,7 @@ def done_text(record: dict) -> str:
     """Asks the customer to confirm the finished work."""
     texts = _customer_texts(record["customer_chat_id"])
     return texts["done"].format(**{k: record[k] for k in ("job_id", "service", "notes", "amount")},
-                                qr=texts["qr"] if config.UPI_ID else "")
-
-
-def _worker() -> dict:
-    path = config.DATA_DIR / "worker.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+                                qr=texts["qr"] if workers.upi_id() else "")
 
 
 def _pdf_text(value: str, instead: str) -> str:
@@ -126,13 +120,14 @@ def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_
 
 
 def generate_pdf_invoice(record: dict) -> Path:
-    INVOICES_DIR.mkdir(parents=True, exist_ok=True)
-    worker = _worker()
-    worker_name = worker.get("name", "Ravi Kumar")
+    worker, upi_id = workers.current(), workers.upi_id()
+    folder = INVOICES_DIR if workers.current_id() == workers.RAVI else INVOICES_DIR / workers.current_id()
+    folder.mkdir(parents=True, exist_ok=True)
+    worker_name = _pdf_text(worker["name"], "Your worker")
     amt = record["amount"]
     jid = record["job_id"]
 
-    pdf_path = INVOICES_DIR / f"INV-{jid}.pdf"
+    pdf_path = folder / f"INV-{jid}.pdf"
     c = canvas.Canvas(str(pdf_path), pagesize=A4)
     w, h = A4
 
@@ -144,7 +139,7 @@ def generate_pdf_invoice(record: dict) -> Path:
     c.line(50, h - 95, w - 50, h - 95)
 
     y = h - 130
-    trade = worker.get("trade", "Electrician")
+    trade = _pdf_text(worker["trade"], "Worker")
     details = [
         ("Service Provider:", f"{worker_name} ({trade})"),
         ("Customer Name:", _pdf_text(record["customer_name"], "Customer")),
@@ -166,10 +161,10 @@ def generate_pdf_invoice(record: dict) -> Path:
     c.drawString(50, y, f"Total Labour Amount Due: Rs. {amt}")
 
     c.setFont("Helvetica", 10)
-    if config.UPI_ID:
-        qr_path = INVOICES_DIR / f"QR-{jid}.png"
-        qrcode.make(f"upi://pay?pa={quote(config.UPI_ID, safe='@')}&pn={quote(worker_name)}&am={amt}&cu=INR&tn={jid}").save(qr_path)
-        c.drawString(50, y - 25, f"Pay via UPI ID: {config.UPI_ID}")
+    if upi_id:
+        qr_path = folder / f"QR-{jid}.png"
+        qrcode.make(f"upi://pay?pa={quote(upi_id, safe='@')}&pn={quote(worker_name)}&am={amt}&cu=INR&tn={jid}").save(qr_path)
+        c.drawString(50, y - 25, f"Pay via UPI ID: {upi_id}")
         c.drawString(50, y - 42, "Scan the QR code below using GPay / PhonePe / Paytm:")
         c.drawImage(str(qr_path), 50, y - 190, width=130, height=130)
     else:
@@ -231,7 +226,7 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
         latest["verified_at"] = _now()
         storage.update("work_records", latest)
         pdf_path = generate_pdf_invoice(latest)
-        pay_to = f"UPI ID: {config.UPI_ID}" if config.UPI_ID else texts["pay_worker"]
+        pay_to = f"UPI ID: {workers.upi_id()}" if workers.upi_id() else texts["pay_worker"]
         return True, texts["verified"].format(job_id=jid, amount=amt, pay_to=pay_to), pdf_path
 
     latest = _newest(user_recs, "awaiting_rating")
@@ -244,7 +239,7 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
             latest["status"] = "closed"
             storage.update("work_records", latest)
             stars = latest["rating"]
-            worker_name = _worker().get("name", "Ravi Kumar")
+            worker_name = workers.current()["name"]
             return True, texts["rated"].format(stars=stars, worker=worker_name), None
 
     return False, "", None

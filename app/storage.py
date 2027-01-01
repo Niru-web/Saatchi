@@ -2,8 +2,15 @@
 
 Uses MongoDB when MONGODB_URI is set, otherwise the JSON files in data/ (good for development).
 The first time a MongoDB database is used, the JSON files are copied into it once.
+
+Every document belongs to one worker, except those in GLOBAL. acting_for() says whose documents are used; see workers.py.
+Ravi's keep the keys they always had and have no mark. Another worker's have "_w" and the key "<worker>/<key>" in MongoDB,
+and their own folder with JSON files. Every query asks for the mark too, so a key alone never opens another worker's document.
 """
+import contextlib
+import contextvars
 import json
+import re
 import threading
 import time
 
@@ -18,7 +25,37 @@ COLLECTIONS = {
     "worker_days": ("worker_days.json", "date"),  # leave days, the morning summary that was sent, taken times
     "worker_replies": ("worker_replies.json", "id"),  # the worker's answers to customers, see worker_reply.py
     "web_chats": ("web_chats.json", "id"),  # what a website customer sees, see web_chat.py
+    "workers": ("workers.json", "id"),  # everybody except Ravi, see workers.py
 }
+GLOBAL = {"workers"}  # not inside one worker's data
+RAVI = "ravi"
+
+_scope = contextvars.ContextVar("worker")
+outside = None  # whose data is used outside acting_for(). None: nobody's. Only tests set it
+
+
+class NoWorker(RuntimeError):
+    """Data was asked for without saying whose."""
+
+
+@contextlib.contextmanager
+def acting_for(worker_id: str):
+    """Everything in this block uses only this worker's data."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,39}", worker_id):  # it becomes part of keys and folder names
+        raise ValueError("not a worker ID")
+    token = _scope.set(worker_id)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+def scope() -> str:
+    """The worker whose data is used now."""
+    worker_id = _scope.get(outside)
+    if not worker_id:
+        raise NoWorker("use workers.acting_for()")
+    return worker_id
 
 DB_NAME = "saatchi"
 TIMEOUT_MS = 5000
@@ -30,7 +67,10 @@ class _JsonBackend:
     """customers.json is {phone: record}; the other files are lists, newest last."""
 
     def _path(self, name):
-        return config.DATA_DIR / COLLECTIONS[name][0]
+        file = COLLECTIONS[name][0]
+        if name in GLOBAL or scope() == RAVI:
+            return config.DATA_DIR / file
+        return config.DATA_DIR / "workers" / scope() / file
 
     def all(self, name) -> list[dict]:
         path = self._path(name)
@@ -98,12 +138,13 @@ class _JsonBackend:
 
 
 class _MongoBackend:
-    """Each document keeps its key in _id and its insertion order in _seq."""
+    """Each document keeps its key in _id, its insertion order in _seq, and its worker in _w (none for Ravi)."""
 
     def __init__(self, uri):
         from pymongo import MongoClient
         self.db = MongoClient(uri, serverSelectionTimeoutMS=TIMEOUT_MS, connectTimeoutMS=TIMEOUT_MS)[DB_NAME]
-        self._copy_json_files_once()
+        with acting_for(RAVI):  # the files in the repo are his
+            self._copy_json_files_once()
 
     def _copy_json_files_once(self):
         if self.db["meta"].find_one({"_id": "json_import"}):
@@ -118,37 +159,52 @@ class _MongoBackend:
         self.db["meta"].update_one({"_id": "json_import"}, {"$set": {"done": True}}, upsert=True)
 
     @staticmethod
+    def _mine(name):
+        """The part of every query that leaves out other workers."""
+        if name in GLOBAL:
+            return {}
+        return {"_w": {"$exists": False}} if scope() == RAVI else {"_w": scope()}
+
+    @classmethod
+    def _one(cls, name, key):
+        return {"_id": key if name in GLOBAL or scope() == RAVI else f"{scope()}/{key}", **cls._mine(name)}
+
+    @staticmethod
     def _clean(name, doc):
         if doc is None:
             return None
         doc.pop("_seq", None)
+        worker_id = doc.pop("_w", None)
         if name != "customers":
             doc.pop("_id", None)
+        elif worker_id:
+            doc["_id"] = doc["_id"].removeprefix(f"{worker_id}/")
         return doc
 
     def all(self, name):
-        return [self._clean(name, d) for d in self.db[name].find().sort("_seq", 1)]
+        return [self._clean(name, d) for d in self.db[name].find(self._mine(name)).sort("_seq", 1)]
 
     def get(self, name, key):
-        return self._clean(name, self.db[name].find_one({"_id": key}))
+        return self._clean(name, self.db[name].find_one(self._one(name, key)))
 
     def add(self, name, doc):
-        key = doc[COLLECTIONS[name][1]]
-        self.db[name].replace_one({"_id": key}, {**doc, "_id": key, "_seq": time.time_ns()}, upsert=True)
+        one = self._one(name, doc[COLLECTIONS[name][1]])
+        mark = {} if name in GLOBAL or scope() == RAVI else {"_w": scope()}
+        self.db[name].replace_one(one, {**doc, "_id": one["_id"], "_seq": time.time_ns(), **mark}, upsert=True)
 
     def update(self, name, doc):
         key = doc[COLLECTIONS[name][1]]
         body = {k: v for k, v in doc.items() if k != "_id"}
-        self.db[name].update_one({"_id": key}, {"$set": body})
+        self.db[name].update_one(self._one(name, key), {"$set": body})
 
     def create(self, name, doc):
         key = doc[COLLECTIONS[name][1]]
         body = {k: v for k, v in doc.items() if k != "_id"}
-        self.db[name].update_one({"_id": key}, {"$setOnInsert": {**body, "_seq": time.time_ns()}}, upsert=True)
+        self.db[name].update_one(self._one(name, key), {"$setOnInsert": {**body, "_seq": time.time_ns()}}, upsert=True)
 
     def claim(self, name, key, flag):
         # One atomic step, so two servers can never both claim the same flag
-        return self.db[name].update_one({"_id": key, flag: {"$ne": True}}, {"$set": {flag: True}}).modified_count == 1
+        return self.db[name].update_one({**self._one(name, key), flag: {"$ne": True}}, {"$set": {flag: True}}).modified_count == 1
 
     def change_if(self, name, key, expected, changes, remove):
         # None in the filter also matches a missing field
@@ -157,13 +213,13 @@ class _MongoBackend:
             step["$set"] = changes
         if remove:
             step["$unset"] = {f: "" for f in remove}
-        return self.db[name].update_one({"_id": key, **expected}, step).matched_count == 1
+        return self.db[name].update_one({**expected, **self._one(name, key)}, step).matched_count == 1
 
     def release(self, name, key, flag):
-        self.db[name].update_one({"_id": key}, {"$unset": {flag: ""}})
+        self.db[name].update_one(self._one(name, key), {"$unset": {flag: ""}})
 
     def find_customer_by_job(self, job_id):
-        return self._clean("customers", self.db["customers"].find_one({"jobs.job_id": job_id}))
+        return self._clean("customers", self.db["customers"].find_one({"jobs.job_id": job_id, **self._mine("customers")}))
 
     def ping(self):
         self.db.command("ping")
