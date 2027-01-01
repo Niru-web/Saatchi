@@ -1,4 +1,4 @@
-"""The worker's day: the morning summary of jobs, and leave days ("naalaiku leave").
+"""The worker's day: the morning summary (jobs, new inquiries, payments), and leave days ("naalaiku leave").
 
 A leave day is a document in worker_days. calendar_tool.free_slots() gives no times on such a day.
 Dates are worked out here from the time the worker sent the message, never by the AI model.
@@ -9,7 +9,7 @@ import urllib.error
 from datetime import date, datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from . import calendar_tool, config, contact_check, storage
+from . import calendar_tool, config, contact_check, storage, worker_jobs, workers
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -17,7 +17,7 @@ _TZ = ZoneInfo(config.TIMEZONE)
 SUMMARY_START, SUMMARY_END = clock(7, 0), clock(12, 0)
 SUMMARY_SENT = "summary_sent"
 
-BLOCK, KEEP = "leave-yes", "leave-no"  # button data: "leave-yes:2027-01-05"
+BLOCK, MOVE, KEEP = "leave-yes", "leave-move", "leave-no"  # button data: "leave-yes:2027-01-05"
 
 
 def _day_text(day: date) -> str:
@@ -86,8 +86,7 @@ def close_not_done(job_id: str, note: str = "", now: datetime | None = None) -> 
     start = datetime.fromisoformat(event["start"])
     if start > now:
         return (f"{job_id} innum varapora job ({_day_text(start.date())}, {start.strftime('%I:%M %p').lstrip('0')}), "
-                "so /notdone poda mudiyaadhu. Idha cancel illa reschedule pannanum: customer-a inga bot-la "
-                "\"cancel pannunga\" illa \"vera time-ku maathunga\" nu anuppa sollunga.")
+                f"so /notdone poda mudiyaadhu. Cancel panna illa vera neram maatha: /reject {job_id}")
     changes = {"status": "not_done", "not_done_at": now.isoformat(timespec="seconds")}
     if note:
         changes["not_done_note"] = note[:300]
@@ -112,9 +111,59 @@ def _old_jobs_text(day: date) -> str:
             + f"\n\nVelai nadakkalana:\n/notdone {jobs[0]['id']}")
 
 
-def summary_text(day: date) -> str:
-    old = _old_jobs_text(day)
-    return _today_text(day)[:4000 - len(old)] + old  # Telegram allows 4096 characters
+MAX_LINES = 5
+
+
+def inquiries_text(now: datetime, worker_chat_id: str = "") -> str:
+    """Who wrote in the last 24 hours and has no booking, and which requests wait for the worker's YES or NO. '' without any."""
+    since = (now - timedelta(days=1)).isoformat()
+    booked = {e["phone"] for e in storage.all_docs("calendar") if e["status"] == "booked" and datetime.fromisoformat(e["end"]) > now
+              or (e.get("booked_at") or "") > since}
+    lines = []
+    for c in storage.all_docs("customers"):
+        said = [t["text"] for t in c.get("turns") or [] if t["role"] == "user" and since < t.get("at", "") <= now.isoformat()]
+        if not said or c["_id"] in booked or c["_id"] == f"+{worker_chat_id}":
+            continue
+        contact = contact_check.worker_line(c)
+        lines.append(f"• {(c.get('name') or 'Pudhu customer')[:30]}: \"{' '.join(said[0].split())[:80]}\"" + (f"\n  {contact}" if contact else ""))
+    parts = []
+    if lines:
+        more = f"\n• Innum {len(lines) - MAX_LINES} per" if len(lines) > MAX_LINES else ""
+        parts.append(f"💬 Pudhu inquiries, innum book pannala ({len(lines)}):\n" + "\n".join(lines[-MAX_LINES:]) + more)
+    # As long as the customer's answer counts, see README
+    recent = (now - timedelta(days=14)).isoformat()
+    open_ = [t for t in storage.all_docs("worker_inbox") if t.get("kind") in ("job", "emergency") and not t.get("answered") and t.get("at", "") > recent]
+    if open_:
+        parts.append(f"🙋 Unga YES / NO-ku wait panraanga ({len(open_)}):\n" + "\n".join(
+            f"• {(t.get('customer_name') or 'Pudhu customer')[:30]}: {t['summary'][:80]}" for t in open_[-MAX_LINES:]))
+    return "\n\n".join(parts)
+
+
+def payments_text() -> str:
+    """Finished jobs that are not paid, without tests. '' without any."""
+    records = [r for r in storage.all_docs("work_records") if not r.get("paid") and not r.get("test") and r.get("amount")]
+    unpaid = [r for r in records if r.get("status") == "verified"]
+    unsure = [r for r in records if r.get("status") == "awaiting_confirmation"]
+    parts = []
+    for title, found in ((f"💰 Baaki payment: ₹{sum(r['amount'] for r in unpaid)}", unpaid),
+                         ("⏳ Customer innum CONFIRM pannala", unsure)):
+        if not found:
+            continue
+        lines = [f"• ₹{r['amount']} - {r['customer_name'][:30]}, {r['service'][:40]}, {r['job_id']}"
+                 + (" (pay pannitten nu sonnaanga, check pannunga)" if r.get("customer_says_paid") else "") for r in found[-MAX_LINES:]]
+        if len(found) > MAX_LINES:
+            lines.append(f"• Innum {len(found) - MAX_LINES} job")
+        parts.append(f"{title} ({len(found)} job)\n" + "\n".join(lines))
+    if unpaid:
+        parts.append(f"Panam vandhadhum anuppunga, e.g.\nPAID {unpaid[-1]['job_id']}")
+    return "\n\n".join(parts)
+
+
+def summary_text(day: date, now: datetime | None = None, worker_chat_id: str = "") -> str:
+    """now: when it is sent, for the inquiries. Without it 7 AM of that day."""
+    now = now or datetime.combine(day, SUMMARY_START, _TZ)
+    rest = _old_jobs_text(day) + "".join(f"\n\n{part}" for part in (inquiries_text(now, worker_chat_id), payments_text()) if part)
+    return _today_text(day)[:max(4000 - len(rest), 500)] + rest[:3500]  # Telegram allows 4096 characters
 
 
 def _today_text(day: date) -> str:
@@ -140,7 +189,7 @@ def send_summary(send, worker_chat_id: str, now: datetime | None = None) -> bool
     key = now.date().isoformat()
     if (storage.get("worker_days", key) or {}).get(SUMMARY_SENT):
         return False
-    text = summary_text(now.date())
+    text = summary_text(now.date(), now, worker_chat_id)
     storage.create("worker_days", {"date": key})
     # Claim before sending: during a redeploy two servers run together, and only one may send
     if not storage.claim("worker_days", key, SUMMARY_SENT):
@@ -189,9 +238,9 @@ def parse_leave(text: str, sent_at: datetime) -> tuple[str, date | None] | None:
 def _blocked_text(day: date, jobs: list[dict]) -> str:
     text = f"🏖️ {_day_text(day)} leave pottachu. Andha naal pudhu booking edukka maatten."
     if jobs:
-        text += ("\n\n⚠️ Indha jobs innum booked-aa irukku. Customers-kitta naan sollala, neenga pesunga:\n\n"
+        text += ("\n\n⚠️ Indha jobs innum booked-aa irukku. Customers-kitta naan sollala. Neenga pesunga, illa /reject use pannunga:\n\n"
                  + _job_lines(jobs))
-    return (text + "\n\nLeave vendamna, andha naala solli \"leave cancel\" nu anuppunga.")[:4000]
+    return (text[:3800] + "\n\nLeave vendamna, andha naala solli \"leave cancel\" nu anuppunga.")[:4000]
 
 
 def _help_text(today: date) -> str:
@@ -224,14 +273,17 @@ def handle_message(call, chat_id: str, text: str, sent_at: datetime | None = Non
             already, jobs = is_leave(day), jobs_on(day, now)
             if not already and not jobs:
                 _set_leave(day, True)
-        if already:
+        if already and not jobs:
             reply = f"{_day_text(day)} munnadiye leave dhaan."
         elif jobs:
-            reply = (f"⚠️ {_day_text(day)} {len(jobs)} job book aagirukku:\n\n{_job_lines(jobs)}"[:3700]
-                     + "\n\nInnum leave podala. Leave pottaalum indha jobs cancel aagaadhu. Leave podalaama?")
-            params["reply_markup"] = json.dumps({"inline_keyboard": [[
-                {"text": "🏖️ Leave podu", "callback_data": f"{BLOCK}:{day.isoformat()}"},
-                {"text": "❌ Vendam", "callback_data": f"{KEEP}:{day.isoformat()}"}]]})
+            state = "munnadiye leave dhaan. Aana" if already else "Innum leave podala."
+            reply = (f"⚠️ {_day_text(day)} {len(jobs)} job book aagirukku:\n\n{_job_lines(jobs)}"[:3500]
+                     + f"\n\n{state} indha jobs-a adutha free naal-ku maathi, customers-ku naan sollatuma?")
+            rows = [[{"text": "🔁 Leave podu, jobs-a maathu", "callback_data": f"{MOVE}:{day.isoformat()}"}]]
+            if not already:
+                rows.append([{"text": "🏖️ Leave mattum podu", "callback_data": f"{BLOCK}:{day.isoformat()}"}])
+            rows.append([{"text": "❌ Vendam", "callback_data": f"{KEEP}:{day.isoformat()}"}])
+            params["reply_markup"] = json.dumps({"inline_keyboard": rows})
         else:
             reply = _blocked_text(day, [])
     call("sendMessage", chat_id=chat_id, text=reply, **params)
@@ -239,7 +291,7 @@ def handle_message(call, chat_id: str, text: str, sent_at: datetime | None = Non
 
 
 def is_leave_tap(query: dict) -> bool:
-    return (query.get("data") or "").partition(":")[0] in (BLOCK, KEEP)
+    return (query.get("data") or "").partition(":")[0] in (BLOCK, MOVE, KEEP)
 
 
 def handle_tap(call, query: dict, allowed: bool) -> None:
@@ -263,6 +315,9 @@ def handle_tap(call, query: dict, allowed: bool) -> None:
                 _set_leave(day, True)
                 jobs = jobs_on(day, now)
             note, new_text = "Leave pottachu.", _blocked_text(day, jobs)
+            if answer == MOVE:  # the leave is saved, so nothing is moved to this day
+                done = worker_jobs.moved_text(*worker_jobs.move_day(workers.current(), day, now))
+                new_text = "\n\n".join(t for t in (_blocked_text(day, []), done) if t)[:4000]
     message = query.get("message") or {}
     for method, params in (
         ("answerCallbackQuery", {"callback_query_id": query["id"], "text": note}),

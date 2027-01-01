@@ -24,6 +24,7 @@ COLLECTIONS = {
     "worker_inbox": ("worker_inbox.json", "id"),
     "worker_days": ("worker_days.json", "date"),  # leave days, the morning summary that was sent, taken times
     "worker_replies": ("worker_replies.json", "id"),  # the worker's answers to customers, see worker_reply.py
+    "work_drafts": ("work_drafts.json", "id"),  # what the worker said about a finished job, see work_entry.py
     "web_chats": ("web_chats.json", "id"),  # what a website customer sees, see web_chat.py
     "workers": ("workers.json", "id"),  # everybody except Ravi, see workers.py
     "signups": ("signups.json", "id"),  # people who want to join, see signup.py

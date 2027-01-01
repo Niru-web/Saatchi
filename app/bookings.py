@@ -200,7 +200,8 @@ def _change(event: dict, changes: dict, notice: str) -> bool:
         "calendar", event["id"],
         {"phone": event["phone"], "status": "booked", "start": event["start"], "worker_notice": pending},
         {**changes, "worker_notice": f"{pending}\n\n{notice}" if pending else notice},
-        remove=[reminders.DAY_BEFORE, reminders.HOUR_BEFORE])
+        # What the worker changed before is in this answer too
+        remove=[*reminders.FLAGS, "customer_notice"])
 
 
 def _notice(title: str, event: dict, name: str, times: str, reason: str) -> str:

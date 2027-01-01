@@ -1,4 +1,4 @@
-"""Booking reminders for customers: the evening before the job, and 1 hour before it.
+"""Booking reminders for customers and the worker: the evening before the job, and 1 hour before it.
 The same loop sends the worker's morning summary (worker_day.py).
 
 run_forever() checks the calendar every minute. On Render's free plan it also visits the public URL of
@@ -7,10 +7,11 @@ the app every 10 minutes, because Render stops a free service after 15 minutes w
 import os
 import time
 import urllib.request
+from urllib.parse import quote
 from datetime import datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from . import channels, config, language, storage, worker_day, workers
+from . import channels, config, contact_check, language, storage, worker_day, worker_jobs, workers
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -20,6 +21,9 @@ KEEP_AWAKE_SECONDS = 10 * 60
 EVENING_START, EVENING_END = clock(18, 0), clock(22, 0)
 
 DAY_BEFORE, HOUR_BEFORE = "day_before_reminder", "hour_before_reminder"
+WORKER_HOUR_BEFORE = "worker_hour_reminder"  # on the booking
+WORKER_EVENING = "evening_sent"  # on the day of the jobs in worker_days: one message for all of them
+FLAGS = [DAY_BEFORE, HOUR_BEFORE, WORKER_HOUR_BEFORE]  # start again when a booking gets a new time
 
 
 def due_reminder(event: dict, now: datetime) -> str | None:
@@ -101,6 +105,67 @@ def send_due(send, now: datetime | None = None) -> int:
     return sent
 
 
+def _place(event: dict) -> str:
+    """Address, with a link that opens it in Google Maps."""
+    if not event["address"]:
+        return "Address: illa"
+    return f"Address: {event['address']}\nMap: https://www.google.com/maps/search/?api=1&query={quote(event['address'][:200])}"
+
+
+def worker_text(event: dict) -> str:
+    """For one job."""
+    start = datetime.fromisoformat(event["start"])
+    lines = [f"🕘 {start.strftime('%I:%M %p').lstrip('0')} - {event['service']}", f"Customer: {worker_jobs.name_of(event)}"]
+    contact = contact_check.worker_line(storage.get("customers", event["phone"]))
+    if contact:
+        lines.append(contact)
+    lines += [_place(event), f"Job ID: {event['id']}"]
+    details = (event.get("details") or "").strip()
+    if details and details != event["service"]:
+        lines.append(f"Note: {details[:200]}")
+    return "\n".join(lines)
+
+
+def _send_once(collection: str, key: str, flag: str, send, *message) -> bool:
+    """As in send_due(): claimed first, tried again after a network problem."""
+    if not storage.claim(collection, key, flag):
+        return False
+    try:
+        send(*message)
+    except Exception as e:
+        if not channels.cannot_deliver(e):
+            storage.release(collection, key, flag)
+        raise
+    return True
+
+
+def send_worker_due(send, worker_chat_id: str, now: datetime | None = None) -> int:
+    """The worker's own reminders: tomorrow's jobs in one message in the evening, and each job 1 hour before it.
+    send(chat_id, text, buttons). Returns how many were sent."""
+    if not worker_chat_id:
+        return 0
+    now = now or datetime.now(_TZ)
+    jobs, sent = worker_jobs.to_come(now), 0
+    due = [(e, due_reminder(e, now)) for e in jobs]
+    for event, kind in due:
+        if kind != HOUR_BEFORE or event.get(WORKER_HOUR_BEFORE):
+            continue
+        try:
+            sent += _send_once("calendar", event["id"], WORKER_HOUR_BEFORE, send, worker_chat_id,
+                               f"⏰ Adutha job\n\n{worker_text(event)}", worker_jobs.keyboard([event]))
+        except Exception as e:
+            print("Worker reminder failed:", event["id"], type(e).__name__)
+    if any(kind == DAY_BEFORE for _, kind in due):  # not for a job that was booked a moment ago
+        tomorrow = now.date() + timedelta(days=1)
+        key = tomorrow.isoformat()
+        if not (storage.get("worker_days", key) or {}).get(WORKER_EVENING):
+            listed = [e for e in jobs if e["date"] == key]
+            storage.create("worker_days", {"date": key})
+            text = f"🌙 Naalaiku ({language.day_text(tomorrow)}) {len(listed)} job:\n\n" + "\n\n".join(worker_text(e) for e in listed)
+            sent += _send_once("worker_days", key, WORKER_EVENING, send, worker_chat_id, text[:4000], worker_jobs.keyboard(listed[:10]))
+    return sent
+
+
 def _keep_awake():
     url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")  # set by Render itself
     if url:
@@ -109,11 +174,15 @@ def _keep_awake():
 
 
 def _check_one(send, worker_chat) -> None:
-    """Reminders and morning summary of the current worker."""
+    """Reminders and morning summary of the current worker. send(chat_id, text, buttons='')"""
     try:
         send_due(send)
     except Exception as e:  # e.g. database not reachable: try again in a minute
         print("Reminder check failed:", type(e).__name__)
+    try:
+        send_worker_due(send, worker_chat())
+    except Exception as e:
+        print("Worker reminder check failed:", type(e).__name__)
     try:
         worker_day.send_summary(send, worker_chat())
     except Exception as e:

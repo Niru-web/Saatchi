@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, worker_day, worker_only, worker_reply, workers
+from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, work_entry, worker_day, worker_jobs, worker_only, worker_reply, workers
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -80,8 +80,8 @@ def _post(method: str, **params) -> dict:
         return json.load(resp)
 
 
-def send_text(chat_id, text: str) -> None:
-    call("sendMessage", chat_id=chat_id, text=text)
+def send_text(chat_id, text: str, buttons: str = "") -> None:
+    call("sendMessage", chat_id=chat_id, text=text, **({"reply_markup": buttons} if buttons else {}))
 
 
 def send_pdf(chat_id: str | int, pdf_path: Path, caption: str = "") -> dict:
@@ -154,7 +154,7 @@ def notify_worker(customer_msg: str, job_ids: list[str]):
         return
     try:
         alert = booked_alert(customer_msg, job_ids)
-        call("sendMessage", chat_id=worker_chat(), text=alert)
+        send_text(worker_chat(), alert, worker_jobs.keyboard([e for e in map(worker_jobs.open_job, job_ids) if e]))
         print("Worker alert sent!")
     except Exception as e:
         print("Worker alert failed:", e)
@@ -297,7 +297,7 @@ def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent
 
 
 def handle_worker_command(chat_id: str, text: str) -> bool:
-    """/done JOB-XXXX 700 notes, /notdone JOB-XXXX, /testjob JOB-XXXX or /summary. Only handle_command() may call this, after checking the account."""
+    """/done JOB-XXXX 700 notes, /notdone JOB-XXXX, /testjob JOB-XXXX, /reject JOB-XXXX or /summary. Only handle_command() may call this, after checking the account."""
     parts = text.strip().split()
     cmd = worker_only.command_name(text)
 
@@ -312,7 +312,14 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
         )
         for r in unpaid:
             msg += f"  • {r['job_id']} ({r['customer_name']}): ₹{r['amount']}\n"
+        inquiries = worker_day.inquiries_text(datetime.now(timezone.utc).astimezone(worker_day._TZ), chat_id)
+        if inquiries:
+            msg = f"{msg}\n{inquiries}"[:4000]
         call("sendMessage", chat_id=chat_id, text=msg)
+        return True
+
+    if cmd == "/reject":
+        worker_jobs.handle_command(call, chat_id, text, workers.current())
         return True
 
     if cmd == "/testjob":
@@ -345,26 +352,34 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
         job_id = parts[1].upper()
         amount = int(parts[2])
         notes = " ".join(parts[3:]) if len(parts) > 3 else "Work completed"
-        rec, status = create_work_record(job_id, amount, notes, fallback_chat_id=chat_id)
-        if not rec:
-            call("sendMessage", chat_id=chat_id, text=status)
-            return True
-
-        try:
-            channels.deliver(send_text, channels.from_address(rec["customer_chat_id"]), done_text(rec))
-        except Exception as e:
-            print("Customer message failed:", e)
-            call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
-            return True
-        if str(rec["customer_chat_id"]) != str(chat_id):
-            call("sendMessage", chat_id=chat_id, text=f"📩 Verification request sent to customer for {job_id}.")
+        finish_job(chat_id, job_id, amount, notes)
         return True
 
     return False
 
 
+def finish_job(chat_id, job_id: str, amount: int, notes: str) -> None:
+    """Save the finished work and ask the customer to confirm it. For /done and work_entry.py."""
+    rec, status = create_work_record(job_id, amount, notes, fallback_chat_id=str(chat_id))
+    if not rec:
+        call("sendMessage", chat_id=chat_id, text=status)
+        return
+    try:
+        channels.deliver(send_text, channels.from_address(rec["customer_chat_id"]), done_text(rec))
+    except Exception as e:
+        print("Customer message failed:", e)
+        call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
+        return
+    if str(rec["customer_chat_id"]) != str(chat_id):
+        call("sendMessage", chat_id=chat_id, text=f"📩 Verification request sent to customer for {job_id}.")
+
+
 def send_waiting() -> None:
-    """Requests and notices that the current worker has not got yet."""
+    """Requests and notices that the current worker and their customers have not got yet."""
+    try:
+        worker_jobs.send_customer_notices(call, worker_chat())
+    except Exception as e:
+        print("Customer notices failed:", type(e).__name__)
     approvals.send_pending(call, worker_chat())
     approvals.send_notices(call, worker_chat())
 
@@ -423,7 +438,7 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
             print("Send failed:", e2)
         return
     with workers.acting_for(worker_id):
-        handle_text(agent, message, chat_id, text)
+        handle_text(agent, message, chat_id, text, ask_model(gemini_client))
 
 
 def open_link(chat_id, worker_id: str) -> None:
@@ -459,7 +474,7 @@ def voice_not_heard(agent: SaatchiAgent, chat_id, message: dict) -> None:
 
 
 def ask_model(client):
-    """For signup.py: a question to the AI model, answered as JSON."""
+    """For signup.py and work_entry.py: a question to the AI model, answered as JSON."""
     def ask(prompt: str) -> str:
         limits.model.telegram()
         res = client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=types.GenerateContentConfig(
@@ -496,13 +511,17 @@ def handle_tap(agent: SaatchiAgent, query: dict) -> None:
             handle_booking_tap(agent, query)
         elif worker_day.is_leave_tap(query):
             worker_day.handle_tap(call, query, from_worker)
+        elif worker_jobs.is_tap(query):
+            worker_jobs.handle_tap(call, query, from_worker, agent.worker)
+        elif work_entry.is_tap(query):
+            work_entry.handle_tap(call, query, from_worker, finish_job)
         elif worker_reply.is_tap(query):
             worker_reply.handle_tap(call, query, from_worker, agent.worker["name"])
         else:
             approvals.handle_tap(call, query, worker_chat(), agent.worker["name"])
 
 
-def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str) -> None:
+def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str, ask=None) -> None:
     """A text, or a voice note as text, for the worker the code is acting for."""
     try:
         user_id = str((message.get("from") or {}).get("id") or "")
@@ -518,11 +537,15 @@ def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str) -> None:
                 user_id, chat_id, worker_chat()) and not routing.is_customer(chat_id), agent.worker["name"]):
             return
 
-        if workers.current_id() != workers.RAVI and worker_only.is_worker(user_id, chat_id, worker_chat()) \
+        if worker_only.is_worker(user_id, chat_id, worker_chat()) \
                 and not routing.is_customer(chat_id) and worker_only.command_name(text) not in worker_only.COMMANDS \
                 and not worker_only.parse_paid(text)[0] and not worker_day.parse_leave(text, sent_at or datetime.now(timezone.utc)):
-            call("sendMessage", chat_id=chat_id, text=signup.WORKER_HELP)
-            return
+            # "Meena veetla velai mudinjadhu, 700 rupees"
+            if work_entry.handle_message(call, chat_id, text, not message.get("text"), ask, sent_at):
+                return
+            if workers.current_id() != workers.RAVI:
+                call("sendMessage", chat_id=chat_id, text=signup.WORKER_HELP)
+                return
 
         # 1. Worker-only commands (/done, /notdone, /summary, PAID, leave): customers are refused
         if handle_command(str(chat_id), user_id, text, agent.worker["name"], sent_at):

@@ -23,7 +23,7 @@ from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
-from app import address_form, ticket
+from app import address_form, ticket, work_entry, worker_jobs
 import make_story
 import telegram_bot
 
@@ -545,7 +545,7 @@ def _check_leave(worker):
     job = calendar_tool.book(worker, PHONE, d.isoformat(), "10:00", 1, "Fan", "Adyar", "Bring ladder")["job_id"]
     assert say("நாளைக்கு லீவு") and job in sent[0][1]["text"] and "Meena" in sent[0][1]["text"]
     assert "11:00" in slots()
-    yes, no = [b["callback_data"] for b in json.loads(sent[0][1]["reply_markup"])["inline_keyboard"][0]]
+    move, yes, no = [b["callback_data"] for row in json.loads(sent[0][1]["reply_markup"])["inline_keyboard"] for b in row]
 
     def tap(data, allowed=True):
         sent.clear()
@@ -558,6 +558,12 @@ def _check_leave(worker):
     assert tap(yes) == ["answerCallbackQuery", "editMessageText"] and slots() == []
     assert job in sent[1][1]["text"] and storage.get("calendar", job)["status"] == "booked"
     assert tap(no) and "munnadiye" in sent[1][1]["text"] and slots() == []
+    # Moving them was left out: the same words offer it again, without "leave only"
+    assert say("naalaiku leave") and "munnadiye leave" in sent[0][1]["text"]
+    assert [b["callback_data"] for row in json.loads(sent[0][1]["reply_markup"])["inline_keyboard"] for b in row] == [move, no]
+    other = bookings.cancel(PHONE, job)["event"]
+    _check_moved_by_leave(worker, d, say, tap, move)
+    storage.update("calendar", {**other, "status": "booked"})  # for the summary below
     assert "mudinjiduchu" in (tap(f"{worker_day.BLOCK}:2020-01-01") and sent[1][1]["text"])
     assert not worker_day.is_leave(date(2020, 1, 1))
 
@@ -590,6 +596,329 @@ def _check_leave(worker):
     text = texts[0][1]
     assert all(w in text for w in (job, "10:00 AM", "Meena", "Adyar", "Bring ladder", "neenga leave")), text
     assert worker_day.is_leave(d)  # sending the summary keeps the leave
+
+
+def _check_moved_by_leave(worker, d, say, tap, move):
+    """Two jobs on the leave day: each gets a new time on a later day, and each customer hears it once."""
+    _set = worker_day._set_leave
+    _set(d, False)
+    jobs = [calendar_tool.book(worker, phone, d.isoformat(), at, 1, "Fan", "Adyar", "")["job_id"] for phone, at in ((PHONE, "10:00"), ("+91999", "15:00"))]
+    next_day = d + timedelta(days=1)
+    while next_day.strftime("%a") not in worker["working_hours"]["days"]:
+        next_day += timedelta(days=1)
+    calendar_tool.book(worker, "+91998", next_day.isoformat(), "10:00", 1, "Fan", "Adyar", "")  # this time is taken
+    storage.add("customers", {**CustomerMemory().load("+91999"), "language": "tamil"})
+    for job in jobs:
+        assert storage.claim("calendar", job, reminders.WORKER_HOUR_BEFORE)
+    assert say("Naalaiku leave, ellaa booking-aiyum move pannu") and storage.get("calendar", jobs[0])["date"] == d.isoformat()  # asks first
+    tap(move, allowed=False)
+    assert storage.get("calendar", jobs[0])["date"] == d.isoformat() and not worker_day.is_leave(d)
+    tap(move)
+    a, b = (storage.get("calendar", j) for j in jobs)
+    assert worker_day.is_leave(d) and a["start"][:16] in (f"{next_day}T09:00", f"{next_day}T11:00") and b["start"][:16] == f"{next_day}T15:00", (a, b)
+    assert reminders.WORKER_HOUR_BEFORE not in a and not worker_jobs.to_come(day=d)
+    tap(move)  # again: nothing more happens
+    assert storage.get("calendar", jobs[0]) == a
+
+    sent, broken = [], [True]
+
+    def call(method, **p):
+        if broken[0]:
+            raise TimeoutError()
+        sent.append((p["chat_id"], p["text"]))
+    assert worker_jobs.send_customer_notices(call, "777") == 0
+    broken[0] = False
+    assert worker_jobs.send_customer_notices(call, "777") == 2 and worker_jobs.send_customer_notices(call, "777") == 0
+    to = dict(sent)
+    assert set(to) == {PHONE[1:], "91999"} and bookings.when(a["start"]) in to[PHONE[1:]] and "மாற்றப்பட்டது" in to["91999"]
+    assert CustomerMemory().load("+91999")["turns"][-1]["text"] == to["91999"]
+    # No free day at all: it stays, and the worker is told
+    with mock.patch.object(worker_jobs, "next_free", lambda *_: None):
+        moved, left = worker_jobs.move_day(worker, next_day)
+    assert not moved and len(left) == 3 and "maatha mudiyala" in worker_jobs.moved_text(moved, left)
+    for e in left:
+        storage.update("calendar", {**e, "status": "cancelled"})
+
+
+def test_worker_rejects_a_booking():
+    _reset_data()
+    bot = _Bot()
+    worker, day = bot.agent.worker, None
+    day = _future_day(worker).isoformat()
+    customer = 55500601
+    storage.add("customers", {**CustomerMemory().load(f"+{customer}"), "name": "Meena", "language": "english"})
+
+    def book(at="10:00"):
+        job = calendar_tool.book(worker, f"+{customer}", day, at, 1, "Fan", "12 Main Road, Adyar", "")["job_id"]
+        bot.calls = []
+        with mock.patch.multiple(telegram_bot, call=bot.call, TOKEN="x", WORKER_CHAT_ID="777"):
+            telegram_bot.notify_worker("Fan", [job])
+        return job, bot.buttons()["❌ Vara mudiyaadhu"]
+
+    # The alert has the button. Only the worker can use it, and it changes nothing by itself
+    job, ask = book()
+    for user, chat in ((customer, customer), (customer, 777), (777, customer)):
+        assert not bot.tap(ask, user, chat) and "Worker mattum" in bot.note()
+    (to, question), = bot.tap(ask)
+    buttons = bot.buttons()
+    assert to == "777" and "Meena" in question and "12 Main Road" in question and len(buttons) == 3
+    assert all(len(f"{'k' * 20}~{data}".encode()) <= 64 for data in buttons.values())  # the limit of Telegram
+    move, cancel, keep = buttons.values()
+    assert not bot.tap(cancel, customer) and not bot.tap(keep) and storage.get("calendar", job)["status"] == "booked"
+
+    # Cancel: the time is free, the customer hears it at once, in their language, once
+    (to, text), = bot.tap(cancel)
+    assert to == str(customer) and "Ravi Kumar cannot come" in text and "cancelled" in text and job in text
+    event = storage.get("calendar", job)
+    assert event["status"] == "cancelled" and event["cancelled_by"] == "worker" and "10:00" in calendar_tool.free_slots(worker, day)["slots"]
+    assert not bot.tap(cancel) and not bot.tap(move) and not bot.tap(ask) and "ippo illa" in bot.note()
+
+    # Move, to exactly the time on the button
+    job, ask = book()
+    bot.tap(ask)
+    label, move = next(iter(bot.buttons().items()))
+    (to, text), = bot.tap(move)
+    event = storage.get("calendar", job)
+    assert to == str(customer) and "Old time" in text and bookings.when(event["start"]) in text and bookings.when(event["start"]) in label
+    assert event["start"][:10] > day and event["start"][11:16] == "10:00"
+
+    # The customer moved it after the worker saw it: an old button changes nothing
+    other, ask = book("13:00")
+    bot.tap(ask)
+    old = list(bot.buttons().values())
+    assert bookings.move(worker, f"+{customer}", day, "15:00", other)["result"] == bookings.MOVED
+    bot.say(777, "/summary")
+    for data in old:
+        assert not bot.tap(data) and storage.get("calendar", other)["start"][11:16] == "15:00"
+
+    # The time on the button was booked meanwhile: nothing changes
+    (_, _), = bot.tap(ask)
+    move = next(iter(bot.buttons().values()))
+    to = datetime.strptime(move[-10:], "%y%m%d%H%M")
+    assert calendar_tool.book(worker, "+1", to.strftime("%Y-%m-%d"), to.strftime("%H:%M"), 1, "Fan", "Adyar", "")["booked"]
+    assert not bot.tap(move) and storage.get("calendar", other)["start"][11:16] == "15:00"
+
+    # /reject: a list, one job, a wrong ID. A customer is refused
+    assert other in bot.say(777, "/reject")[0][1] and f"❌ {other} vara mudiyaadhu" in bot.buttons()
+    assert "Enna pannalaam" in bot.say(777, f"/reject {other.lower()}")[0][1]
+    assert "illa" in bot.say(777, "/reject JOB-NONE")[0][1] and "only Ravi" in bot.say(customer, f"/reject {other}")[0][1]
+
+    # The customer blocked the bot: the worker is told to call
+    bot.tap(ask)
+    cancel = bot.buttons()["❌ Booking cancel pannu"]
+    bot.errors = {str(customer): urllib.error.HTTPError("", 403, "", None, None)}
+    (to, text), = bot.tap(cancel)
+    assert to == "777" and "neradiya sollunga" in text and other in text
+
+
+def test_worker_reminders():
+    _reset_data()
+    tz = calendar_tool._TZ
+
+    def at(day, hour, minute=0):
+        return datetime(2027, 1, day, hour, minute, tzinfo=tz)
+
+    def job(job_id, hour, **extra):
+        storage.add("calendar", {"id": job_id, "date": "2027-01-05", "start": at(5, hour).isoformat(), "end": at(5, hour + 1).isoformat(),
+                                 "phone": PHONE, "service": "Fan", "address": "12 Main Road, Adyar", "status": "booked", **extra})
+    sent, broken = [], [True]
+
+    def send(chat_id, text, buttons=""):
+        if broken[0]:
+            raise TimeoutError()
+        sent.append((chat_id, text, buttons))
+    job("JOB-B", 15)
+    job("JOB-A", 11)
+    job("JOB-GONE", 13, status="cancelled")
+    assert reminders.send_worker_due(send, "", at(4, 18)) == 0
+    try:
+        reminders.send_worker_due(send, "777", at(4, 18))
+        raise AssertionError("the error must reach the loop")
+    except TimeoutError:
+        broken[0] = False
+    assert reminders.send_worker_due(send, "777", at(4, 17, 59)) == 0
+    assert reminders.send_worker_due(send, "777", at(4, 18, 1)) == 1 and reminders.send_worker_due(send, "777", at(4, 18, 2)) == 0
+    chat, text, buttons = sent[0]
+    assert chat == "777" and "2 job" in text and text.index("JOB-A") < text.index("JOB-B") and "JOB-GONE" not in text
+    assert "query=12%20Main%20Road%2C%20Adyar" in text and "JOB-A" in buttons
+    job("JOB-NEW", 17, booked_at=at(4, 19).isoformat())  # its own alert just came
+    assert reminders.send_worker_due(send, "777", at(4, 19, 1)) == 0 and reminders.send_worker_due(send, "777", at(5, 9, 59)) == 0
+
+    broken[0] = True
+    assert reminders.send_worker_due(send, "777", at(5, 10)) == 0  # no connection
+    broken[0] = False
+    assert reminders.send_worker_due(send, "777", at(5, 10, 1)) == 1 and reminders.send_worker_due(send, "777", at(5, 10, 2)) == 0
+    assert "11:00 AM" in sent[1][1] and "JOB-A" in sent[1][1]
+    assert reminders.send_due(lambda *_: None, at(5, 10, 3)) == 1  # the customer's own reminder is separate
+    # Finished early: no reminder
+    storage.add("work_records", {"job_id": "JOB-B", "status": "verified"})
+    assert reminders.send_worker_due(send, "777", at(5, 14)) == 0
+
+
+def test_summary_inquiries_and_payments():
+    _reset_data()
+    (config.DATA_DIR / "work_records.json").unlink()
+    now = datetime(2027, 3, 1, 7, tzinfo=calendar_tool._TZ)
+
+    def customer(n, name, text, hours_ago):
+        at = (now - timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+        storage.add("customers", {**CustomerMemory().load(f"+{n}"), "name": name, "turns": [
+            {"role": "user", "text": text, "at": at}, {"role": "assistant", "text": "ok?", "at": at}]})
+    plain = worker_day.summary_text(now.date(), now, "777")
+    assert "inquiries" not in plain and "payment" not in plain
+    customer(1, "Asha", "Fan repair evlo?", 5)
+    customer(2, "Old", "Long ago", 30)
+    customer(3, "Booked", "Book pannunga", 5)
+    customer(777, "Ravi", "testing", 5)
+    storage.add("calendar", {"id": "JOB-X", "date": "2027-03-04", "start": "2027-03-04T09:00:00+05:30", "end": "2027-03-04T10:00:00+05:30",
+                             "phone": "+3", "service": "Fan", "address": "Adyar", "status": "booked"})
+    for n, extra in enumerate(({"status": "verified"}, {"status": "verified", "customer_says_paid": True}, {"status": "awaiting_confirmation"},
+                               {"status": "closed", "paid": True}, {"status": "verified", "test": True})):
+        storage.add("work_records", {"job_id": f"JOB-P{n}", "customer_name": "Asha", "service": "Fan", "amount": 500, "paid": False, **extra})
+    storage.add("worker_inbox", {"id": "t", "kind": "job", "summary": "Rewiring", "customer_name": "Devi", "at": (now - timedelta(days=2)).isoformat()})
+    text = worker_day.summary_text(now.date(), now, "777")
+    assert "Pudhu inquiries, innum book pannala (1)" in text and "Asha" in text and "Fan repair evlo?" in text
+    assert "Long ago" not in text and "Book pannunga" not in text and "testing" not in text and "Devi: Rewiring" in text
+    assert "₹1000 (2 job)" in text and "sonnaanga" in text and "CONFIRM pannala (1 job)" in text and "JOB-P3" not in text and "JOB-P4" not in text
+    for n in range(40):
+        customer(1000 + n, "N" * 200, "long words " * 50, 1)
+        storage.add("work_records", {"job_id": f"JOB-Q{n}", "customer_name": "C" * 300, "service": "S" * 300, "amount": 500, "status": "verified"})
+    text = worker_day.summary_text(now.date(), now, "777")
+    assert len(text) <= 4096 and "Innum 36 per" in text
+    with mock.patch.multiple(telegram_bot, call=lambda m, **p: answers.append(p["text"]), WORKER_CHAT_ID="777"):
+        answers = []
+        telegram_bot.handle_command("777", "777", "/summary", "Ravi")
+    assert len(answers) == 1 and len(answers[0]) <= 4096
+
+
+def test_work_entry():
+    """Voice note -> what the AI model read -> the worker's OK -> the customer is asked to confirm."""
+    _reset_data()
+    (config.DATA_DIR / "work_records.json").unlink()
+    bot, customer, tz = _Bot(), 55500701, calendar_tool._TZ
+    start = (datetime.now(tz) - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+
+    def job(job_id, user, name, service):
+        storage.add("calendar", {"id": job_id, "date": start.date().isoformat(), "start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(),
+                                 "phone": f"+{user}", "service": service, "address": "Adyar", "status": "booked"})
+        storage.add("customers", {**CustomerMemory().load(f"+{user}"), "name": name, "language": "english",
+                                  "jobs": [{"job_id": job_id, "service": service, "address": "Adyar"}]})
+    prompts, answer = [], {}
+
+    def ask(prompt):
+        prompts.append(prompt)
+        if isinstance(answer["is"], Exception):
+            raise answer["is"]
+        return answer["is"] if isinstance(answer["is"], str) else json.dumps(answer["is"])
+
+    def reads(job_id="", amount=None, notes="", work_done=True):
+        answer["is"] = {"work_done": work_done, "job_id": job_id, "amount": amount, "notes": notes}
+
+    with mock.patch.object(telegram_bot, "ask_model", lambda client: ask):
+        reads()
+        assert "edhuvum illa" in bot.say(777, "velai mudinjadhu 700")[0][1] and not prompts  # no open job
+        job("JOB-AAA111", customer, "Meena", "Fan repair")
+        job("JOB-BBB222", 55500702, "Kumar", "Switch")
+
+        # A voice note. Nothing is saved before the tap, and only the worker can tap
+        bot.voice = "Meena veetla fan velai mudinjidhu, ezhunooru rupees"
+        reads("job-aaa111", 700, "Repaired the fan")
+        (to, shown), = bot.say(777)
+        assert to == "777" and all(w in shown for w in ("JOB-AAA111", "Meena", "Repaired the fan", "₹700")) and "JOB-BBB222" in prompts[-1]
+        buttons = bot.buttons()
+        for user, chat in ((customer, customer), (customer, 777), (777, customer)):
+            assert not bot.tap(buttons["✅ Sari, anuppu"], user, chat)
+        assert not storage.all_docs("work_records")
+        sent = bot.tap(buttons["✅ Sari, anuppu"])
+        assert sent[0][0] == str(customer) and "CONFIRM" in sent[0][1] and "Repaired the fan" in sent[0][1] and sent[1][0] == "777"
+        record = storage.get("work_records", "JOB-AAA111")
+        assert record["amount"] == 700 and record["status"] == "awaiting_confirmation" and record["customer_chat_id"] == str(customer)
+        assert not bot.tap(buttons["✅ Sari, anuppu"]) and "already" in bot.note()
+        with mock.patch.object(telegram_bot, "send_pdf"):
+            assert any("verified" in t for _, t in bot.say(customer, "CONFIRM"))
+
+        # Job not clear, amount missing, then a correction. A job that is finished is never offered
+        job("JOB-CCC333", 55500703, "Devi", "Light")
+        reads("JOB-AAA111", None, "")  # not open any more
+        assert "Endha job" in bot.say(777, "velai mudichiten")[0][1]
+        names = bot.buttons()
+        assert len(names) == 3 and not any("Meena" in n for n in names)
+        pick = next(d for n, d in names.items() if "Devi" in n)
+        assert "amount evlo" in bot.tap(pick)[0][1]
+        count = len(prompts)
+        assert "₹1200" in bot.say(777, "Rs 1,200")[0][1] and len(prompts) == count  # a number needs no model
+        assert not bot.tap(bot.buttons()["✏️ Maathanum"])[1:]
+        reads("JOB-CCC333", 900, "Fitted a light")
+        (_, shown), = bot.say(777, "illa, amount 900")
+        assert "₹900" in shown and "Fitted a light" in shown and "Devi" in shown
+        drop = bot.buttons()
+        assert not bot.tap(drop["❌ Vendaam"]) and not bot.tap(drop["✅ Sari, anuppu"])
+        assert not storage.get("work_records", "JOB-CCC333")
+
+        # While the amount is asked, commands and leave still work, and after an hour the question is forgotten
+        reads("JOB-CCC333", None, "x")
+        bot.say(777, "Devi velai mudinjadhu")
+        assert "SUMMARY" in bot.say(777, "/summary")[0][1] and "leave" in bot.say(777, "naalaiku leave")[0][1]
+        late = bot.say(777, "700", date=int(datetime.now().timestamp()) + 3700)
+        assert "VELAI ENTRY" not in str(late)
+
+        # /done came first: the old buttons save nothing
+        reads("JOB-CCC333", 900, "x")
+        bot.say(777, "Devi velai mudinjadhu 900")
+        save = bot.buttons()["✅ Sari, anuppu"]
+        bot.say(777, "/done JOB-CCC333 800 light")
+        assert not bot.tap(save) and storage.get("work_records", "JOB-CCC333")["amount"] == 800
+
+        # Model down or talking nonsense: only what is certain is used. One open job left
+        for bad in (TimeoutError(), "rubbish", "[]", '{"work_done": "yes"}'):
+            answer["is"] = bad
+            shown = bot.say(777, "switch velai mudinjadhu 350 rupees")[0][1]
+            if bad == '{"work_done": "yes"}':
+                assert "VELAI ENTRY" not in shown
+            else:
+                assert "JOB-BBB222" in shown and "₹350" in shown, (bad, shown)
+        for amount in (0, -5, 1e12, "abc", 70.5, True and "1e999"):
+            reads("JOB-BBB222", amount, "x")
+            assert "amount evlo" in bot.say(777, "switch velai mudinjadhu")[0][1], amount
+            bot.tap(bot.buttons()["❌ Vendaam"])
+
+        # Not about finished work, and the same words from a customer: normal conversation
+        reads(work_done=False)
+        bot.voice = "naalaiku enna velai irukku"
+        assert "VELAI" not in str(bot.say(777)) and "📝" not in str(bot.calls)
+        count = len(prompts)
+        bot.say(777, "velai mudinjadha?")
+        bot.say(customer, "velai mudinjadhu 700")
+        assert len(prompts) == count
+
+
+def test_work_entry_for_another_worker():
+    """Kumar's voice note is about Kumar's jobs only, also through his marked buttons."""
+    _reset_data()
+    bot, now = _Bot(), datetime.now(calendar_tool._TZ)
+    event = {"date": now.date().isoformat(), "start": now.isoformat(), "end": now.isoformat(), "service": "Tap", "address": "Adyar", "status": "booked"}
+    storage.add("calendar", {**event, "id": "JOB-RAVI01", "phone": "+1"})
+    storage.add("workers", KUMAR)
+    with workers.acting_for("kumar"):
+        storage.add("calendar", {**event, "id": "JOB-KUM001", "phone": "+55500801"})
+        storage.add("customers", {**CustomerMemory().load("+55500801"), "name": "Asha", "jobs": [{"job_id": "JOB-KUM001", "service": "Tap"}]})
+    prompts = []
+    storage.outside = None
+    try:
+        with mock.patch.object(telegram_bot, "ask_model", lambda client: lambda p: prompts.append(p) or json.dumps(
+                {"work_done": True, "job_id": "JOB-RAVI01", "amount": 250, "notes": "Fixed the tap"})):
+            shown = bot.say(888)[0][1]
+            assert "JOB-KUM001" in shown and "JOB-RAVI01" not in prompts[0]
+            markup = next(p["reply_markup"] for _, chat, p in bot.calls if chat == "888")
+            save = json.loads(markup)["inline_keyboard"][0][0]["callback_data"]
+            save = f"kumar~{save}"  # as routing.prepare() does
+            assert not bot.tap(save, 777) and bot.tap(save, 888)[0][0] == "55500801"
+        with workers.acting_for("kumar"):
+            assert storage.get("work_records", "JOB-KUM001")["amount"] == 250
+        with workers.acting_for("ravi"):
+            assert not storage.get("work_records", "JOB-KUM001")
+    finally:
+        storage.outside = workers.RAVI
 
 
 def test_leave_and_summary():
@@ -750,7 +1079,7 @@ def test_notdone():
     before, records, stats = storage.all_docs("calendar"), storage.all_docs("work_records"), post_job.get_profile_stats()
     assert "Ravi mattum" in say("/notdone JOB-PAST", user="555")
     reply = say("/notdone JOB-NEXT")
-    assert "cancel illa reschedule" in reply and "varapora" in reply
+    assert "/reject JOB-" in reply and "varapora" in reply
     assert "/done pottachu" in say("/notdone JOB-DONE") and "cancel aagiduchu" in say("/notdone JOB-GONE")
     assert "kedaikala" in say("/notdone JOB-NONE") and "Format" in say("/notdone")
     assert storage.all_docs("calendar") == before
@@ -1099,7 +1428,7 @@ def test_chosen_language_in_every_message():
         assert not any(language.detect(t.split("\n\n", 2)[-1]) in ("tamil", "hindi") for t in to_worker), to_worker
 
     assert all(set(t) == set(language.ALL) for t in (
-        approvals._CUSTOMER_TEXT, bookings._TEXTS, reminders._TEXTS, worker_only._TEXTS, post_job._TEXTS,
+        approvals._CUSTOMER_TEXT, bookings._TEXTS, worker_jobs._TEXTS, reminders._TEXTS, worker_only._TEXTS, post_job._TEXTS,
         worker_reply.FROM_WORKER, telegram_bot._TEXTS, agent_module._NOT_FINISHED, language_menu._SAVED, context._LANGUAGE_NAMES))
 
 
@@ -3345,6 +3674,8 @@ if __name__ == "__main__":
     test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
     test_address_form(); test_missing_part_of_a_typed_address_is_asked_once()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
+    test_worker_rejects_a_booking(); test_worker_reminders(); test_summary_inquiries_and_payments()
+    test_work_entry(); test_work_entry_for_another_worker()
     test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()
     test_chosen_language_in_every_message(); test_ai_language(); test_hindi_ratings(); test_invoice_pdf_stays_in_english()
     test_language_through_the_bot_loop(); test_unanswered_message_goes_to_the_worker()
