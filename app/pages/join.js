@@ -4,7 +4,8 @@ const $ = id => document.getElementById(id);
 const {examples, max, lang, t} = JSON.parse($("data").textContent);
 const FIELDS = ["name", "trade", "area", "days", "hours", "services", "upi"], KEEP = "saatchi-join";
 const all = name => [...document.querySelectorAll(`[name=${name}]`)];
-const trade = () => (all("trade").find(e => e.checked) || {value: ""}).value;
+const trades = () => all("trade").filter(e => e.checked).map(e => e.value);
+const removed = new Set();  // examples they took away: another trade must not bring them back
 const rows = () => [...$("lines").children].map(line => {
   const [label, price] = line.querySelectorAll("input");
   return {line, label: label.value.trim(), price: price.value.trim(), example: line.dataset.example};
@@ -16,7 +17,7 @@ function addLine(label = "", price = "", example = "") {
   line.dataset.example = example;
   Object.assign(work, {value: label, maxLength: 50, autocomplete: "off", ariaLabel: t.work});
   Object.assign(cost, {value: price, maxLength: 7, autocomplete: "off", inputMode: "numeric", ariaLabel: t.price});
-  Object.assign(remove, {type: "button", textContent: "×", ariaLabel: t.remove, onclick: () => { line.remove(); lines(); keep(); }});
+  Object.assign(remove, {type: "button", textContent: "×", ariaLabel: t.remove, onclick: () => { removed.add(line.dataset.example); line.remove(); lines(); keep(); }});
   line.append(work, cost, remove);
   $("lines").append(line);
   lines();
@@ -24,19 +25,20 @@ function addLine(label = "", price = "", example = "") {
 }
 function lines() { $("more").hidden = $("lines").children.length >= max; }
 
-// The names of usual work for this trade. What the worker wrote or priced stays
+// The names of usual work for these trades. What the worker wrote or priced stays
 function offer() {
-  $("services").hidden = !trade();
-  for (const r of rows()) if (!r.price && (!r.label || r.label === r.example)) r.line.remove();
-  for (const name of examples[trade()] || []) if (!rows().some(r => r.label === name)) addLine(name, "", name);
+  $("services").hidden = !trades().length;
+  const names = trades().flatMap(name => examples[name]);
+  for (const r of rows()) if (!r.price && (!r.label || r.label === r.example) && !names.includes(r.example)) r.line.remove();
+  for (const name of names) if (!removed.has(name) && !rows().some(r => r.label === name)) addLine(name, "", name);
 }
 
 function form() {
   const number = text => /^(rs\.?|₹)?\s*[\d,]+\s*(\/-)?$/i.test(text) ? Number(text.replace(/\D/g, "")) : null;
-  return {lang, name: $("name").value, trade: trade(), area: $("area").value, days: all("days").filter(e => e.checked).map(e => e.value),
+  return {lang, name: $("name").value, trade: trades(), area: $("area").value, days: all("days").filter(e => e.checked).map(e => e.value),
           hours: [$("start").value, $("end").value], upi: $("upi").value,
-          // An example without a price is work they do not do
-          services: rows().filter(r => r.price || r.label && r.label !== r.example).map(r => ({label: r.label, price: number(r.price)}))};
+          // Without a price the worker is asked each time. 0 is refused: something was written that is no price
+          services: rows().filter(r => r.price || r.label).map(r => ({label: r.label, price: r.price ? number(r.price) || 0 : null}))};
 }
 
 // Changing the language opens the page again, so what was typed waits in this tab
@@ -50,9 +52,9 @@ function restore() {
   for (const id of ["name", "area", "upi"]) $(id).value = old[id];
   [$("start").value, $("end").value] = old.hours;
   for (const e of all("days")) e.checked = old.days.includes(e.value);
-  for (const e of all("trade")) e.checked = e.value === old.trade;
+  for (const e of all("trade")) e.checked = old.trade.includes(e.value);
   for (const r of old.rows) addLine(...r);
-  $("services").hidden = !old.trade;
+  $("services").hidden = !old.trade.length;
 }
 
 function show(wrong) {
@@ -65,6 +67,7 @@ function show(wrong) {
   $("note").textContent = wrong.length ? t.check : "";
   const first = [...document.querySelectorAll(".err:not(:empty)")][0];
   if (wrong.length && first) {
+    if ($("extra").contains(first)) $("extra").open = true;
     const part = first.parentElement;
     part.scrollIntoView({block: "center"});
     part.querySelector("input,select").focus({preventScroll: true});

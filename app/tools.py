@@ -271,18 +271,19 @@ class ToolRunner:
 
     def book_items(self, items: list[dict], date: str, start_time: str, hours: float, address: str, texts: dict) -> str:
         """A booking put together on the website, where the customer saw the price and chose the address. Returns the reply.
-        texts: "approval" and "waiting", for work that the worker must accept first."""
+        texts: "approval", "no_price" and "waiting", for work that the worker must accept first."""
         quote = self._booking_quote(items)
-        if quote["labour_total"] is None or quote["labour_total"] > self.worker.get("auto_approve_limit", 2000):
+        unpriced = quote["labour_total"] is None
+        if unpriced or quote["labour_total"] > self.worker.get("auto_approve_limit", 2000):
             since = (datetime.now(_TZ) - contact_check.VALID_FOR * 14).isoformat()
             same = [t for t in self.record["open_tickets"] if (t.get("quote") or {}).get("lines") == quote["items"] and t["at"] > since]
             if any(t["status"] == "open" for t in same):
                 return texts["waiting"]
             if not any(t["status"] == "approved" for t in same):
                 names = ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"])
-                self._escalate_to_worker("Price is above the limit", f"{names}. Customer ketta neram: "
+                self._escalate_to_worker("No price is set for this work" if unpriced else "Price is above the limit", f"{names}. Customer ketta neram: "
                                          f"{bookings.when(f'{date}T{start_time}')}, {address}", items=items)
-                return texts["approval"]
+                return texts["no_price" if unpriced else "approval"]
         self.price_seen = quote["labour_total"]
         self._check_and_book({"date": date, "start_time": start_time, "service": ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"]),
                               "quote": quote, "duration_hours": hours, "details": "", "address_ok": True}, address)
@@ -290,7 +291,7 @@ class ToolRunner:
 
     def _booking_quote(self, items) -> dict | None:
         """{items, labour_total}, or None when the work or the quantity is missing. Never assumes a quantity.
-        The total is None when a part of the work is not on the rate card."""
+        The total is None when a part of the work is not on the rate card, or has no price there."""
         try:
             counts = [int(i["quantity"]) for i in items or []]
             quote = self._get_quote(items or [])
@@ -476,22 +477,26 @@ class ToolRunner:
 
     def _get_quote(self, items):
         card = self.worker["rate_card"]
-        lines, total, unknown = [], 0, []
+        lines, total, unknown, unpriced = [], 0, [], []
         for item in items:
             key, qty = item.get("service_key"), int(item.get("quantity", 1) or 1)
             if key not in card:
                 unknown.append(key)
                 continue
-            amount = card[key]["price"] * qty
-            total += amount
-            lines.append({"service_key": key, "item": card[key]["label"], "qty": qty, "unit_price": card[key]["price"], "amount": amount})
+            price = card[key]["price"]  # None: the worker has not set one
+            if price is None:
+                unpriced.append(key)
+            amount = None if price is None else price * qty
+            total += amount or 0
+            lines.append({"service_key": key, "item": card[key]["label"], "qty": qty, "unit_price": price, "amount": amount})
         return {
             "lines": lines,
-            "labour_total": total,
+            "labour_total": None if unpriced else total,
             "currency": "INR",
             "unknown_items": unknown,
-            "note": "Labour only. Parts are extra at shop price. Final price confirmed on site.",
-            "needs_worker_approval": total > self.worker.get("auto_approve_limit", 2000) or bool(unknown),
+            "note": "Labour only. Parts are extra at shop price. Final price confirmed on site." if not unpriced else
+                    f"No price is set for {', '.join(unpriced)}. Never name a price or a total. Call escalate_to_worker with these items",
+            "needs_worker_approval": total > self.worker.get("auto_approve_limit", 2000) or bool(unknown or unpriced),
         }
 
     def _update_customer_profile(self, name=None, address=None, preference=None, note=None):

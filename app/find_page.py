@@ -1,4 +1,4 @@
-"""/find: everybody who joined Saatchi, in sections by trade, with their verified ratings. Each card leads to the worker's own page.
+"""/find: everybody who joined Saatchi, in sections by trade (somebody with two trades stands in both), with their verified ratings. Each card leads to the worker's own page.
 
 Listed is who is active and confirmed a sign-up that said so ("listed"). The sample worker stands apart and is marked. No phone numbers,
 no ranking: inside a section, who joined first comes first. Areas are whatever the workers wrote, and the search is over that text.
@@ -67,8 +67,8 @@ def listed() -> list[tuple[dict, dict]]:
 
 
 def _card(worker: dict, t: dict, lang: str, stats: dict | None) -> str:
-    card = list(worker["rate_card"].values())
-    prices = "".join(f'<li><span>{escape(site.word(s["label"], lang))}</span><b>Rs.\u00a0{s["price"]}</b></li>' for s in card[:SHOWN])
+    card, no_price = list(worker["rate_card"].values()), site.TEXTS[lang]["no_price"]
+    prices = "".join(f'<li><span>{escape(site.word(s["label"], lang))}</span><b>{escape(no_price) if s["price"] is None else "Rs.\u00a0" + str(s["price"])}</b></li>' for s in card[:SHOWN])
     if stats is None:
         rating = f'<p class="sample"><b>{escape(t["sample"])}</b> {escape(t["sample_p"])}</p>'
     else:
@@ -91,7 +91,7 @@ def _sections(t: dict, lang: str) -> tuple[str, str]:
         return "", f'<p class="none">{escape(t["empty"])}</p>'
     links, parts = "", ""
     for n, trade in enumerate(signup.TRADES):
-        cards = [_card(w, t, lang, stats) for w, stats in found if w["trade"] == trade]
+        cards = [_card(w, t, lang, stats) for w, stats in found if trade in workers.trades(w)]
         if cards:
             name = escape(site.word(trade, lang))
             links += f'<a href="#t{n}">{name} <span>{len(cards)}</span></a>'

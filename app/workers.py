@@ -17,6 +17,17 @@ from . import config, storage
 from .storage import RAVI, acting_for  # noqa: F401, used as workers.acting_for
 
 
+# Names of Saatchi's own pages, now or perhaps later: saatchi/<name> is a worker's page for every other name
+RESERVED = set("""about account admin api app assets blog bot chat contact customer customers docs edit favicon find health help home index join
+    login logout me new openapi pay payment payments privacy profile prices qr redoc register robots saatchi search settings sign-in sign-up
+    signup sitemap static status support terms test w webhook whatsapp worker workers www""".split())
+
+
+def trades(worker: dict) -> list[str]:
+    """Every kind of work they do. worker["trade"] is the same as one text."""
+    return worker.get("trades") or [worker["trade"]]
+
+
 def current_id() -> str:
     return storage.scope()
 
