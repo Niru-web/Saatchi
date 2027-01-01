@@ -45,12 +45,12 @@ function translate() {
 }
 
 $("services").append(...card.map(s => {
-  const label = el("label"), radio = el("input"), words = el("span"), name = el("span"), price = el("span", "Rs. " + s.price), rocker = el("span");
+  const label = el("label"), radio = el("input"), words = el("span"), name = el("span"), price = el("span", "Rs. " + s.price), tick = el("span");
   radio.type = "radio"; radio.name = "service"; radio.value = s.key;
   name.id = "s-" + s.key;
-  price.className = "big"; rocker.className = "rocker";
+  price.className = "big"; tick.className = "tick";
   words.append(name, price);
-  label.append(radio, words, rocker);
+  label.append(radio, words, tick);
   return label;
 }));
 

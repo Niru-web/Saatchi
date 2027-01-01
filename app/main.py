@@ -52,11 +52,12 @@ def worker_profile_qr(request: Request):
 import os
 import threading
 from telegram_bot import main as run_telegram_bot, pass_to_worker
-from app import home, web
+from app import home, web, worker_page
 
 agent.pass_to_worker = pass_to_worker
 web.add_to(app, agent)
 home.add_to(app, agent.worker)
+worker_page.add_to(app, agent.worker)
 
 @app.on_event("startup")
 def start_telegram_in_background():
