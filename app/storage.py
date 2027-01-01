@@ -16,6 +16,7 @@ COLLECTIONS = {
     "work_records": ("work_records.json", "job_id"),
     "worker_inbox": ("worker_inbox.json", "id"),
     "worker_days": ("worker_days.json", "date"),  # leave days, the morning summary that was sent, taken times
+    "web_chats": ("web_chats.json", "id"),  # what a website customer sees, see web_chat.py
 }
 
 DB_NAME = "saatchi"

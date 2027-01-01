@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}}, {{trade}}: price and booking</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/chat/chat.css?v={{css}}">
+<script src="/chat/chat.js?v={{js}}" defer></script>
+<script type="application/json" id="data">{{data}}</script>
+</head>
+<body>
+<header>
+  <div>
+    <h1>{{name}}</h1>
+    <p>{{trade}}, {{business}}<br>{{area}}<br>{{hours}}</p>
+  </div>
+  <label><span data-t="language">Language</span>
+    <select id="language">
+      <option value="english" lang="en">English</option>
+      <option value="tamil" lang="ta">தமிழ்</option>
+      <option value="tanglish" lang="ta-Latn">Tanglish</option>
+      <option value="hindi" lang="hi">हिन्दी</option>
+    </select>
+  </label>
+</header>
+<main>
+  <noscript><p>This chat needs JavaScript. Please turn it on in your browser.</p></noscript>
+  <details id="panel" open>
+    <summary data-t="panel">Price and booking</summary>
+    <form id="booking">
+      <label for="service" data-t="service">What do you need?</label>
+      <select id="service"></select>
+      <label for="quantity" data-t="quantity">How many?</label>
+      <div class="count">
+        <button type="button" id="less" aria-label="-1">−</button>
+        <input id="quantity" inputmode="numeric" value="1" maxlength="2" autocomplete="off">
+        <button type="button" id="more" aria-label="+1">+</button>
+      </div>
+      <p><strong id="total" aria-live="polite"></strong><br><small data-t="parts">Labour only. Parts are extra. Final price confirmed on site.</small></p>
+      <button type="button" id="choose" data-t="choose">Choose a time</button>
+      <div id="when" hidden>
+        <label for="day" data-t="day">Day</label>
+        <select id="day"></select>
+        <fieldset><legend data-t="time">Time</legend><div id="times" class="row"></div></fieldset>
+        <label for="address" data-t="address">Address where the work is</label>
+        <textarea id="address" rows="2" maxlength="300" autocomplete="street-address"></textarea>
+        <button id="book" data-t="book">Book this visit</button>
+      </div>
+      <p id="booking-note" class="note" role="status"></p>
+    </form>
+  </details>
+  <div id="log" role="log" aria-live="polite"></div>
+  <form id="contact" hidden>
+    <label for="name" data-t="name">Your name</label>
+    <input id="name" maxlength="60" autocomplete="name">
+    <label for="phone" data-t="phone">Mobile number, 10 digits</label>
+    <input id="phone" type="tel" maxlength="20" autocomplete="tel">
+    <button data-t="save">Continue</button>
+    <p id="contact-note" class="note" role="status"></p>
+  </form>
+  <p id="status" class="note" role="status"></p>
+</main>
+<footer>
+  <form id="send">
+    <label for="text" class="hidden" data-t="message">Your message</label>
+    <textarea id="text" rows="1" maxlength="1000"></textarea>
+    <button id="go" data-t="send">Send</button>
+  </form>
+  <p><small><span data-t="closed">This website cannot notify you when it is closed. Open it again to see new messages.</span>
+  <span data-t="private">Your chat is only in this browser.</span>
+  <button type="button" id="change" class="link" data-t="change" hidden>Change my number</button></small></p>
+</footer>
+</body>
+</html>

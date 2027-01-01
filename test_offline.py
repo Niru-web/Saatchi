@@ -5,6 +5,7 @@ To also check MongoDB, start a local one and set TEST_MONGODB_URI=mongodb://loca
 (it uses and deletes a database called saatchi_test).
 """
 import json
+import re
 import os
 import shutil
 import tempfile
@@ -15,7 +16,7 @@ from unittest import mock
 import contextlib
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, limits, web, web_chat, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -36,6 +37,7 @@ def _reset_data():
     shutil.copy(_real_data / "worker.json", config.DATA_DIR)
     old_job = {"job_id": "JOB-OLD001", "customer_chat_id": "1", "verified_at": "2026-12-29 20:25", "rating": None}
     (config.DATA_DIR / "work_records.json").write_text(json.dumps([old_job]), encoding="utf-8")
+    limits.model = limits.ModelBudget()  # requests of an earlier test do not count
 
 
 _reset_data()
@@ -1720,7 +1722,7 @@ def test_many_customers_at_the_same_time():
         text = contents[-1].parts[0].text
         return mock.Mock(function_calls=[function] if text == "book" else [], text="Hello", candidates=[mock.Mock(content=content)])
     agent.client.models.generate_content = model
-    storage.add("customers", {**CustomerMemory().load("web:a"), "turns": [PRICE_SHOWN]})
+    storage.add("customers", {**CustomerMemory().load("web:a"), "turns": [PRICE_SHOWN], "contact": {"phone": "+919876543210"}})
     seen = {}
 
     def ask(customer, message):
@@ -1787,6 +1789,306 @@ def test_test_jobs_are_not_on_the_profile():
     for job_id in ("JOB-T1", "JOB-REAL", "JOB-OLD001"):
         assert "real job" in say(f"/testjob {job_id} undo")
     assert post_job.get_profile_stats() == before
+
+
+class _Site:
+    """The website with a made-up AI model, a worker chat that only records, and as many browsers as needed."""
+
+    def __init__(self):
+        from fastapi import FastAPI
+        _reset_data()
+        with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+            self.agent = agent_module.SaatchiAgent()
+        self.model = self.agent.client.models.generate_content = mock.Mock(
+            side_effect=lambda **_: mock.Mock(function_calls=[], text="Hello there"))
+        self.app, self.sent, self.works = FastAPI(), [], True
+        web.add_to(self.app, self.agent)
+        self.day = _future_day(self.agent.worker, 7).isoformat()
+
+    def call(self, method, **p):
+        if not self.works:
+            raise OSError("down")
+        self.sent.append((str(p.get("chat_id")), p.get("text", "")))
+        return {"ok": True}
+
+    def __enter__(self):
+        self.patch = mock.patch.multiple(telegram_bot, call=self.call, WORKER_CHAT_ID="777", TOKEN="x")
+        self.budget = mock.patch.object(limits, "model", limits.ModelBudget(sleep=lambda s: None))
+        self.wait = mock.patch.object(limits, "WAIT", 0)
+        [p.start() for p in (self.patch, self.budget, self.wait)]
+        return self
+
+    def __exit__(self, *_):
+        [p.stop() for p in (self.patch, self.budget, self.wait)]
+
+    def browser(self):
+        from fastapi.testclient import TestClient
+        return _Browser(TestClient(self.app, base_url="https://saatchi.test", headers={"Origin": "https://saatchi.test"}))
+
+    def to_worker(self, word):
+        return [t for c, t in self.sent if c == "777" and word in t]
+
+
+class _Browser:
+    def __init__(self, http):
+        self.http, self.n = http, 0
+
+    def post(self, path, status=200, **body):
+        self.n += 1
+        res = self.http.post(f"/chat/{path}", json={"cid": f"test-{id(self)}-{self.n}", "lang": "english", **body})
+        assert res.status_code == status, (path, res.status_code, res.text)
+        return res.json()
+
+    def say(self, text, **more):
+        return self.post("message", text=text, **more)["messages"][-1]["text"]
+
+    def state(self):
+        return self.http.get("/chat/state").json()
+
+    def book(self, day, time, status=200, service="fan_install", quantity=2, total=700, address="12 Gandhi Street, Adyar", **more):
+        return self.post("book", status, service=service, quantity=quantity, date=day, time=time, address=address, total=total, **more)
+
+    def tap(self, label):
+        data = [b["data"] for m in self.state()["messages"] for b in m["buttons"] if b["text"] == label][-1]
+        return self.post("tap", data=data)["messages"][-1]["text"]
+
+    def contact(self, name="Meena", phone="98765 43210"):
+        self.post("contact", name=name, phone=phone)
+        return self.tap("Yes, correct")
+
+    @property
+    def id(self):
+        return web._id_of(self.http.cookies[web.COOKIE])
+
+
+def test_website_booking():
+    """Price, time, address, number: booked without the AI model, and every visitor sees only their own chat."""
+    with _Site() as site:
+        a, b = site.browser(), site.browser()
+        page = a.http.get("/chat")
+        assert "Ravi Kumar" in page.text and "Velachery" in page.text and "{{" not in page.text
+        policy = page.headers["content-security-policy"]
+        assert "default-src 'none'" in policy and "script-src 'self'" in policy and "unsafe" not in policy
+        for file in re.findall(r'(?:src|href)="(/chat/[^"]+)"', page.text):
+            assert a.http.get(file).status_code == 200
+        assert a.http.get("/chat/web.py").status_code == 404
+        assert a.state()["messages"] == [] and not storage.all_docs("web_chats")  # looking creates nothing
+
+        slots = a.http.get("/chat/slots", params={"service": "fan_install", "quantity": 2, "date": site.day}).json()
+        assert slots["slots"][0] == {"time": "09:00", "label": "9:00 AM"} and slots["slots"][-1]["time"] == "16:00"  # 2 fans, 2 hours
+        reply = a.book(site.day, "10:00")
+        assert reply["form"] == "contact" and "Rs. 700" in reply["messages"][-1]["text"] and not storage.all_docs("calendar")
+        cookie = a.http.cookies.jar
+        cookie = next(c for c in cookie if c.name == web.COOKIE)
+        assert cookie.secure and cookie.has_nonstandard_attr("HttpOnly") and len(cookie.value) == 43
+        assert cookie.value not in json.dumps([storage.all_docs("web_chats"), storage.all_docs("customers")])
+
+        for bad in ("12345", "98765432100", "5876543210", "+1 9876543210", "abcdefghij", ""):
+            a.post("contact", 422, name="Meena", phone=bad)
+        a.post("contact", 422, name=" 99 ", phone="9876543210")
+        reply = a.post("contact", name="Meena\nJob ID: X", phone="+91 98765-43210")
+        assert "+91 98765 43210" in reply["messages"][-1]["text"] and not storage.all_docs("calendar")
+        a.tap("No, change it")
+        assert a.state()["form"] == "contact" and not storage.get("customers", a.id).get("contact")
+        reply = a.contact()
+        job = storage.all_docs("calendar")
+        assert len(job) == 1 and job[0]["id"] in reply and "Rs. 700" in reply and job[0]["phone"] == a.id
+        alert = site.to_worker("NEW JOB")
+        assert len(alert) == 1 and "+91 98765 43210 (website, not verified)" in alert[0] and "Meena" in alert[0]
+        assert "98765 43210" not in json.dumps(storage.get("customers", a.id)["turns"])  # the AI model never reads it
+        assert site.model.call_count == 0
+
+        # Another browser with the same number: an own, empty chat
+        assert b.state()["messages"] == [] and b.say("show my bookings").count("JOB-") == 0
+        b.contact()
+        assert b.id != a.id and job[0]["id"] not in json.dumps(b.state()) and job[0]["id"] in a.say("show my bookings")
+        b.book(site.day, "10:00")  # taken
+        assert len(storage.all_docs("calendar")) == 1 and "not free" in b.state()["messages"][-1]["text"]
+        taken = calendar_tool.book(site.agent.worker, PHONE, site.day, "11:00", 1, "Fan", "Adyar", "")  # from Telegram
+        assert taken["booked"] is False
+
+        # A button of somebody else, a made-up cookie, another website
+        a.book(site.day, "14:00")
+        data = a.state()["messages"][-1]["buttons"][0]["data"]
+        assert data.startswith("svc:add") and b.post("tap", data=data)["messages"] and len(storage.all_docs("calendar")) == 1
+        fake = site.browser()
+        fake.http.cookies.set(web.COOKIE, "A" * 43)
+        assert fake.state()["messages"] == [] and fake.say("hi") and len(list(fake.http.cookies.jar)) == 2  # it got a new one
+        body = {"cid": "12345678", "text": "hi"}
+        for headers in ({"Origin": "https://evil.test"}, {"Origin": ""}, {"Content-Type": "text/plain"}):
+            assert a.http.post("/chat/message", content=json.dumps(body), headers=headers).status_code == 403
+        assert a.http.post("/chat/message", json={**body, "text": "x" * 30000}).status_code == 413
+
+        # The other questions: another booking or move it, then the address
+        assert "12 Gandhi Street" in a.tap("Add another") and "booking is confirmed" in a.tap("Same address")
+        assert len(storage.all_docs("calendar")) == 2 and not [m for m in a.state()["messages"] if m["buttons"]]
+        # Moved and cancelled for real
+        assert "cancel" in a.say("cancel all my bookings").lower()
+        assert all(e["status"] == "cancelled" for e in storage.all_docs("calendar")) and len(site.to_worker("CANCEL")) >= 1
+
+
+def test_website_chat():
+    with _Site() as site:
+        a = site.browser()
+        evil = "<img src=x onerror=alert(1)><script>alert(1)</script>"
+        assert a.say(evil) == "Hello there" and a.state()["messages"][0]["text"] == evil
+        script = (web._FILES / "chat.js").read_text(encoding="utf-8")
+        assert not re.search(r"innerHTML|outerHTML|insertAdjacent|document\.write|eval\(", script)
+        # Every text in every language
+        for texts in (web.TEXTS, contact_check.TEXTS):
+            assert len({frozenset(t) for t in texts.values()}) == 1 and set(texts) == set(language.ALL)
+        blocks = re.findall(r"^  (\w+): \{code:(.*?)\},$", script.split("const SERVICES")[0], re.S | re.M)
+        assert [b[0] for b in blocks] == ["english", "tamil", "tanglish", "hindi"]
+        assert len({tuple(re.findall(r"[,{\s](\w+): \"", "{code:" + b[1])) for b in blocks}) == 1
+        for card in re.findall(r"\{(visit_charge:.*?)\}", script, re.S):
+            assert set(re.findall(r"(\w+): \"", card)) == set(site.agent.worker["rate_card"])
+
+        # Sent twice on a bad connection: one turn
+        before, cid = site.model.call_count, "same-id-1"
+        a.post("message", text="how much", cid=cid), a.post("message", text="how much", cid=cid)
+        assert site.model.call_count == before + 1 and sum(m["text"] == "how much" for m in a.state()["messages"]) == 1
+
+        # The worker's commands, and his way of taking a day off
+        records, calls = storage.all_docs("work_records"), site.model.call_count
+        for command in ("/done JOB-OLD001 700 ok", "/summary", "/testjob JOB-OLD001", "/paid JOB-OLD001", "/notdone JOB-OLD001"):
+            assert "only Ravi Kumar" in a.say(command), command
+        assert storage.all_docs("work_records") == records and site.model.call_count == calls
+        a.say("naalaiku leave")
+        assert not [d for d in storage.all_docs("worker_days") if d.get("leave")]
+
+        # Language: in the page, and with the buttons
+        a.post("language", lang="tamil")
+        assert a.state()["language"] == "tamil" and "மட்டும்" in a.say("/summary")
+        a.say("/language")
+        a.tap("हिन्दी")
+        assert a.state()["language"] == "hindi" and a.state()["messages"][-1]["buttons"] == []
+        a.post("language", 422, lang="klingon")
+
+        # The worker's YES and a reminder appear in the chat, and nothing goes to a stranger on Telegram
+        b = site.browser()
+        b.contact()
+        reply = b.book(site.day, "09:00", quantity=6, total=2100)["messages"][-1]["text"]
+        assert "2000" in reply and not storage.all_docs("calendar")
+        assert "not answered" in b.book(site.day, "09:00", quantity=6, total=2100)["messages"][-1]["text"]
+        tickets = storage.all_docs("worker_inbox")
+        assert len(tickets) == 1 and len(site.to_worker("98765 43210 (website, not verified)")) == 1
+        approvals.handle_tap(site.call, {"id": "q", "data": f"yes:{tickets[0]['id']}", "from": {"id": 777},
+                                         "message": {"chat": {"id": 777}}}, "777", "Ravi Kumar")
+        assert "said OK" in b.state()["messages"][-1]["text"]
+        assert "booking is confirmed" in b.book(site.day, "09:00", quantity=6, total=2100)["messages"][-1]["text"]
+        channels.deliver(lambda *_: 1 / 0, b.id, "Reminder")
+        assert b.state()["messages"][-1]["text"] == "Reminder"
+        assert {c for c, _ in site.sent} <= {"777", "None"}
+        b.book(site.day, "15:00", status=409, total=1)  # an old page with another price
+
+        # The model books too, but never without a number
+        c = site.browser()
+        function = mock.Mock(args={"date": site.day, "start_time": "4:00 PM", "service": "Fan", "address": "Adyar main road", "items": ONE_FAN})
+        function.name = "book_job"
+        content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+        site.model.side_effect = lambda **_: mock.Mock(function_calls=[function], candidates=[mock.Mock(content=content)])
+        count = len(storage.all_docs("calendar"))
+        assert "Rs. 350" in c.say("please book it") and c.state()["form"] == "contact" and len(storage.all_docs("calendar")) == count
+        assert "booking is confirmed" in c.contact(name="Kumar") and len(storage.all_docs("calendar")) == count + 1
+
+        # Something breaks: a clear answer, and the next message works
+        with mock.patch.object(site.agent, "handle_message", side_effect=OSError):
+            assert "try again" in c.say("hello again")
+        assert c.say("show my bookings").count("JOB-") == 1
+        from pymongo.errors import ServerSelectionTimeoutError
+        with mock.patch.object(web_chat, "get", side_effect=ServerSelectionTimeoutError("secret address")):
+            res = c.http.get("/chat/state")
+            assert res.status_code == 503 and "secret" not in res.text
+            c.post("message", 503, text="hello")
+
+
+def test_website_limits():
+    """Telegram is never stopped by the website, and a customer at a limit can still book and reach the worker."""
+    now = [0.0]
+    budget = limits.ModelBudget(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    assert sum(budget.web(True) for _ in range(8)) == 8  # one quick booking needs 8, measured with the real model
+    assert now[0] == 0 and budget.web(False) and budget.web(False) and now[0] == 0
+    assert not budget.web(False) and now[0] >= limits.WAIT  # the website waits, then gives up
+    budget.telegram()  # never waits
+    now[0] = 61
+    for _ in range(10):
+        budget.telegram()
+    assert not budget.web(True)  # Telegram is busy, so the website gives way
+    now[0] = 200
+    with mock.patch.object(limits, "WEB_PER_DAY", 10):
+        assert not budget.web(True)
+        now[0] += 86400
+        assert budget.web(True)
+
+    with _Site() as site:
+        # Gemini limit: no number yet, so the message waits for it
+        a = site.browser()
+        for _ in range(10):
+            limits.model.telegram()
+        reply = a.say("My fuse box is broken")
+        assert "Price and booking" in reply and "mobile number" in reply and a.state()["form"] == "contact" and not site.sent
+        assert site.model.call_count == 0
+        assert "has received your message" in a.contact()
+        got = site.to_worker("My fuse box is broken")
+        assert len(got) == 1 and "+91 98765 43210 (website, not verified)" in got[0]
+        # With a number: at once. And a whole booking works while the limit is reached
+        assert "passed your message to Ravi" in a.say("Also a switch") and site.to_worker("Also a switch")
+        assert "booking is confirmed" in a.book(site.day, "10:00")["messages"][-1]["text"] and site.model.call_count == 0
+        # Telegram works all the time
+        site.agent.handle_message("+555123456", "hi")
+        assert site.model.call_count == 1
+
+        # Telegram is down: never say that it was passed on
+        b = site.browser()
+        b.contact(name="Kumar")
+        site.works = False
+        reply = b.say("please help me")
+        assert "passed" not in reply and "again" in reply
+        site.works = True
+
+    with _Site() as site:
+        # Too many messages of one customer
+        a = site.browser()
+        a.contact()
+        with mock.patch.object(limits, "WEB_REQUESTS", 99):
+            replies = [a.say(f"question {n}") for n in range(15)]
+        assert replies[:10] == ["Hello there"] * 10 and site.model.call_count == 10, replies
+        assert all("Too many messages" in r for r in replies[10:])
+        assert sum("has received" in r for r in replies) == len(site.to_worker("question")) == 3  # he is not flooded
+        assert all("did not reach" in r for r in replies[13:])
+        assert "booking is confirmed" in a.book(site.day, "10:00")["messages"][-1]["text"]
+        # Another customer does not notice
+        with mock.patch.object(limits, "model", limits.ModelBudget()):
+            assert site.browser().say("hi") == "Hello there"
+        # A day's limit, from the saved chat
+        with mock.patch.object(web, "PER_DAY", 0):
+            assert "Too many" in site.browser().say("hi")
+
+    with _Site() as site:
+        # A second message while the first is being answered
+        a, go, seen = site.browser(), threading.Event(), threading.Event()
+        a.post("language", lang="english")
+
+        def slow(**_):
+            seen.set()
+            go.wait(5)
+            return mock.Mock(function_calls=[], text="Done")
+        site.model.side_effect = slow
+        thread = threading.Thread(target=a.say, args=("first",), kwargs={"cid": "the-first-1"})
+        thread.start()
+        seen.wait(5)
+        assert "wait" in a.post("message", 409, text="second")["detail"]
+        a.post("message", text="first", cid="the-first-1")  # the page lost the connection and sends it again
+        go.set()
+        thread.join(5)
+        assert [m["text"] for m in a.state()["messages"]] == ["first", "Done"] and site.model.call_count == 1
+
+
+def test_mobile_numbers():
+    for raw in ("9876543210", "+91 98765 43210", "919876543210", "09876543210", "98765-43210", "९८७६५४३२१०", "௯௮௭௬௫௪௩௨௧௦"):
+        assert contact_check.mobile(raw) == "+919876543210", raw
+    for raw in ("", "987654321", "98765432101", "1234567890", "+44 9876543210", "9876543210 x", "+1 9876543210"):
+        assert contact_check.mobile(raw) is None, raw
 
 
 def test_hindi_ratings():
@@ -1891,4 +2193,5 @@ if __name__ == "__main__":
     test_voice_note_goes_to_the_worker_when_it_cannot_be_read(); test_returning_customer_confirms_the_address()
     test_same_work_price_and_times(); test_all_bookings_are_listed_and_cancelled()
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
+    test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
     print("All offline tests passed")

@@ -17,7 +17,7 @@ _GREETING = (
     "Please choose your language:\n\n"
     "வணக்கம்! நான் {worker} அவர்களின் உதவியாளர். விலை கேட்க, புக் செய்ய எப்போது வேண்டுமானாலும் இங்கே எழுதலாம். "
     "உங்கள் மொழியைத் தேர்ந்தெடுங்கள்:")
-_ASK = "Please choose your language:\nஉங்கள் மொழியைத் தேர்ந்தெடுங்கள்:"
+ASK = "Please choose your language:\nஉங்கள் மொழியைத் தேர்ந்தெடுங்கள்:"
 _FOR_WORKER = "Vanakkam {worker}! Unga messages eppovum Tanglish-la dhaan varum. Language buttons customers-ku mattum."
 
 _SAVED = {
@@ -36,19 +36,26 @@ def handle_message(call, chat_id: str, text: str, is_worker: bool, worker_name: 
     if is_worker:
         call("sendMessage", chat_id=chat_id, text=_FOR_WORKER.format(worker=worker_name))
         return True
-    buttons = [{"text": _LABELS[lang], "callback_data": f"{_TAP}:{lang}"} for lang in language.ALL]
-    call("sendMessage", chat_id=chat_id, text=_GREETING.format(worker=worker_name) if command == "/start" else _ASK,
-         reply_markup=json.dumps({"inline_keyboard": [buttons[:2], buttons[2:]]}))
+    call("sendMessage", chat_id=chat_id, text=_GREETING.format(worker=worker_name) if command == "/start" else ASK,
+         reply_markup=buttons())
     return True
+
+
+def buttons() -> str:
+    row = [{"text": _LABELS[lang], "callback_data": f"{_TAP}:{lang}"} for lang in language.ALL]
+    return json.dumps({"inline_keyboard": [row[:2], row[2:]]})
+
+
+def saved_text(lang: str) -> str:
+    return _SAVED[lang]
 
 
 def is_tap(query: dict) -> bool:
     return (query.get("data") or "").partition(":")[0] == _TAP
 
 
-def _save(chat_id: str, lang: str) -> None:
-    """Changes only this one field, so nothing else in the customer's memory can be lost."""
-    phone = f"+{chat_id}"
+def save(phone: str, lang: str) -> None:
+    """phone: the customer's ID. Changes only this one field, so nothing else in the customer's memory can be lost."""
     with customer_lock(phone):
         storage.create("customers", CustomerMemory().load(phone))  # does nothing for a known customer
         if not storage.change_if("customers", phone, {}, {"language": lang}):
@@ -64,7 +71,7 @@ def handle_tap(call, query: dict, is_worker: bool) -> None:
         note = "Language buttons customers-ku mattum."
     elif chat_id and lang in language.ALL:
         try:
-            _save(chat_id, lang)
+            save(f"+{chat_id}", lang)
             note, saved = f"✅ {_LABELS[lang]}", True
         except Exception as e:  # e.g. database not reachable: the buttons stay, so they can tap again
             print("Saving the language failed:", type(e).__name__)

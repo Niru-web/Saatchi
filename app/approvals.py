@@ -20,6 +20,8 @@ TITLES = {"job": "🙋 UNGA OK VENUM", "emergency": "🚨 EMERGENCY", "other": "
 
 def worker_text(ticket: dict) -> str:
     lines = [TITLES[ticket["kind"]], "", f"Customer: {ticket.get('customer_name') or 'Pudhu customer'}"]
+    if ticket.get("customer_contact"):
+        lines.append(ticket["customer_contact"])
     if ticket.get("customer_address"):
         lines.append(f"Address: {ticket['customer_address']}")
     lines += [f"Velai: {ticket['summary']}", f"Reason: {ticket['reason']}"]
