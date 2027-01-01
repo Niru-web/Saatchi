@@ -1,7 +1,7 @@
 """The chat a website customer sees, kept in "web_chats" because nobody can send them a message later.
 
 Everything for them is added here: replies, the worker's YES or NO, reminders. The page asks for new messages.
-{id, version, messages: [{n, role, text, at, buttons, cid, invoice}], form, pending, created_at}
+{id, version, messages: [{n, role, text, at, buttons, cid, invoice, kind}], form, pending, created_at}
 form: "contact" while the page shows the name and number form. pending: messages that wait for a number before the worker gets them.
 """
 import json
@@ -42,10 +42,10 @@ def _change(customer_id: str, edit) -> bool:
     raise RuntimeError("the chat keeps changing")
 
 
-def _append(chat: dict, role: str, text: str, buttons: str = "", cid: str = "", invoice: str = "") -> None:
+def _append(chat: dict, role: str, text: str, buttons: str = "", cid: str = "", invoice: str = "", kind: str = "") -> None:
     rows = json.loads(buttons)["inline_keyboard"] if buttons else []
     n = chat["messages"][-1]["n"] + 1 if chat["messages"] else 1
-    chat["messages"].append({"n": n, "role": role, "text": text, "at": _now(), "cid": cid, "invoice": invoice, "buttons": [
+    chat["messages"].append({"n": n, "role": role, "text": text, "at": _now(), "cid": cid, "invoice": invoice, "kind": kind, "buttons": [
         {"text": b["text"], "data": b["callback_data"]} for row in rows for b in row]})
 
 
@@ -61,12 +61,12 @@ def said(customer_id: str, text: str, cid: str, tapped: str = "") -> bool:
     return _change(customer_id, edit)
 
 
-def reply(customer_id: str, text: str, buttons: str = "", form: str | None = None, invoice: str = "") -> None:
-    """invoice: a job ID. Its PDF is shown above the text, as on Telegram."""
+def reply(customer_id: str, text: str, buttons: str = "", form: str | None = None, invoice: str = "", kind: str = "") -> None:
+    """invoice: a job ID. Its PDF is shown above the text, as on Telegram. kind: "slip" for a confirmed booking."""
     def edit(chat):
         if invoice:
             _append(chat, "assistant", f"INV-{invoice}.pdf", invoice=invoice)
-        _append(chat, "assistant", text, buttons)
+        _append(chat, "assistant", text, buttons, kind=kind)
         if form is not None:
             chat["form"] = form
     _change(customer_id, edit)

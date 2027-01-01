@@ -58,6 +58,7 @@ A customer's ID says where they write from: Telegram, the website or WhatsApp (`
 ## Website chat
 `/chat` is for customers without Telegram: prices, free times and booking, in four languages (`app/web.py`, `app/web_chat.py`, page files in `app/pages/`). It uses the same calendar, questions and rules as Telegram.
 
+- **Design:** "the switchboard". Texts in four languages, header and footer are in `app/site.py`, the look in `app/pages/site.css`. The Anek fonts (`app/pages/fonts/`, SIL Open Font License) are cut to the letters the pages need, and a page loads only those of its language.
 - **Who is writing:** a long random ID in a secure cookie that page scripts cannot read. The database keeps only its hash. A phone number never opens a chat.
 - **Name and mobile number** are asked before a booking, shown back to confirm, and marked "not verified" in the worker's alert (`app/contact_check.py`). They are not part of the chat history the AI reads.
 - **"Price and booking"** on the page works without the AI, so a customer can finish a booking also when the Gemini limit is reached.

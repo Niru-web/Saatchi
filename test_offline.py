@@ -16,7 +16,7 @@ from unittest import mock
 import contextlib
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, limits, web, web_chat, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, limits, site as site_pages, web, web_chat, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -1869,9 +1869,10 @@ def test_website_booking():
         assert "Ravi Kumar" in page.text and "Velachery" in page.text and "{{" not in page.text
         policy = page.headers["content-security-policy"]
         assert "default-src 'none'" in policy and "script-src 'self'" in policy and "unsafe" not in policy
-        for file in re.findall(r'(?:src|href)="(/chat/[^"]+)"', page.text):
+        for file in re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text) + [f"/static/{f}" for f in site_pages.FILES]:
             assert a.http.get(file).status_code == 200
-        assert a.http.get("/chat/web.py").status_code == 404
+        for file in ("web.py", "../web.py", "..%2fweb.py", "%2e%2e/%2e%2e/.env", "chat.html", "fonts/OFL.txt"):
+            assert a.http.get(f"/static/{file}").status_code == 404, file
         assert a.state()["messages"] == [] and not storage.all_docs("web_chats")  # looking creates nothing
 
         slots = a.http.get("/chat/slots", params={"service": "fan_install", "quantity": 2, "date": site.day}).json()
@@ -1932,16 +1933,24 @@ def test_website_chat():
         a = site.browser()
         evil = "<img src=x onerror=alert(1)><script>alert(1)</script>"
         assert a.say(evil) == "Hello there" and a.state()["messages"][0]["text"] == evil
-        script = (web._FILES / "chat.js").read_text(encoding="utf-8")
+        script = (site_pages.PAGES / "chat.js").read_text(encoding="utf-8")
         assert not re.search(r"innerHTML|outerHTML|insertAdjacent|document\.write|eval\(", script)
         # Every text in every language
         for texts in (web.TEXTS, contact_check.TEXTS):
             assert len({frozenset(t) for t in texts.values()}) == 1 and set(texts) == set(language.ALL)
-        blocks = re.findall(r"^  (\w+): \{code:(.*?)\},$", script.split("const SERVICES")[0], re.S | re.M)
-        assert [b[0] for b in blocks] == ["english", "tamil", "tanglish", "hindi"]
-        assert len({tuple(re.findall(r"[,{\s](\w+): \"", "{code:" + b[1])) for b in blocks}) == 1
-        for card in re.findall(r"\{(visit_charge:.*?)\}", script, re.S):
-            assert set(re.findall(r"(\w+): \"", card)) == set(site.agent.worker["rate_card"])
+        worker = site.agent.worker
+        for lang in language.ALL:
+            words = site_pages.texts(worker, lang)
+            assert set(words) == set(site_pages.texts(worker, language.ENGLISH)) and not re.search(r"\{(?!n\})", "".join(words.values())), lang
+            used = set(re.findall(r'data-t="(\w+)"', (site_pages.PAGES / "chat.html").read_text(encoding="utf-8"))) | set(re.findall(r'\bt\("(\w+)"', script))
+            assert used <= set(words), used - set(words)
+            page = a.http.get("/chat", params={"lang": lang}).text
+            assert f'<html lang="{site_pages.CODES[lang]}">' in page and "{{" not in page and words["panel"] in page
+        for lang in (language.TAMIL, language.HINDI):  # nothing on the rate card is left in English letters only
+            for v in worker["rate_card"].values():
+                assert language.detect(site_pages.word(v["label"], lang)) == lang, v
+        for header, lang in (("ta-IN,en;q=0.8", "ta"), ("hi", "hi"), ("fr", "en"), ("", "en")):
+            assert f'<html lang="{lang}">' in a.http.get("/chat", headers={"Accept-Language": header}).text
 
         # Sent twice on a bad connection: one turn
         before, cid = site.model.call_count, "same-id-1"
