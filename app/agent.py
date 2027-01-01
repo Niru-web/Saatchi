@@ -1,14 +1,14 @@
 """The Saatchi agent: one turn = load memory -> assemble context -> Gemini with tools -> save memory."""
 import json
+import threading
 
 from google import genai
 from google.genai import types
 
-from . import address_check, booking_requests, bookings, config, language, same_service
+from . import address_check, booking_requests, bookings, channels, config, language, same_service
 from .context import ContextAssembler
 from .knowledge import KnowledgeStore
-from .memory import CustomerMemory
-from .phone import normalize_phone
+from .memory import CustomerMemory, customer_lock
 from .tools import DECLARATIONS, ToolRunner
 
 MAX_TOOL_ROUNDS = 5
@@ -40,6 +40,8 @@ def not_finished_text(lang: str, passed: bool, worker_name: str) -> str:
 
 
 class SaatchiAgent:
+    """One agent can serve many customers at the same time, each request in its own thread."""
+
     def __init__(self, pass_to_worker=None):
         """pass_to_worker(name, sender, message) sends a message to the worker and returns True only if that worked."""
         self.pass_to_worker = pass_to_worker
@@ -49,9 +51,27 @@ class SaatchiAgent:
         self.worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
         self.memory = CustomerMemory()
         self.assembler = ContextAssembler(self.worker, KnowledgeStore())
-        self.new_jobs = []  # job IDs booked in the last turn
-        self.buttons = ""  # Telegram buttons for the last reply
+        self._last = threading.local()
         self.tools = [types.Tool(function_declarations=DECLARATIONS)]
+
+    # What belongs to the last reply of this thread. Another customer's request runs in another thread and cannot change it
+    @property
+    def new_jobs(self) -> list[str]:
+        """Job IDs booked in the last turn."""
+        return getattr(self._last, "new_jobs", [])
+
+    @new_jobs.setter
+    def new_jobs(self, value: list[str]) -> None:
+        self._last.new_jobs = value
+
+    @property
+    def buttons(self) -> str:
+        """Telegram buttons for the last reply."""
+        return getattr(self._last, "buttons", "")
+
+    @buttons.setter
+    def buttons(self, value: str) -> None:
+        self._last.buttons = value
 
     def _not_finished(self, record: dict, message: str, sender: str, runner: ToolRunner) -> str:
         """The answer when the AI model gave none."""
@@ -62,10 +82,14 @@ class SaatchiAgent:
             print("Passing the message to the worker failed:", type(e).__name__)
         return not_finished_text(runner.lang, passed, self.worker["name"])
 
-    def handle_message(self, raw_phone: str, message: str, sender: str = "") -> str:
-        """sender: how the worker can recognise or reach the customer, e.g. 'Meena (@meena)' or a phone number."""
+    def handle_message(self, raw_id: str, message: str, sender: str = "") -> str:
+        """raw_id: see channels.customer_id(). sender: how the worker can recognise or reach the customer, e.g. 'Meena (@meena)' or a phone number."""
+        phone = channels.customer_id(raw_id)
+        with customer_lock(phone):
+            return self._handle_message(phone, message, sender)
+
+    def _handle_message(self, phone: str, message: str, sender: str) -> str:
         self.new_jobs, self.buttons = [], ""
-        phone = normalize_phone(raw_phone)
         record = self.memory.load(phone)
         bookings.sync_jobs(record)
         for check in (address_check, same_service):
@@ -142,10 +166,15 @@ class SaatchiAgent:
         self.buttons = runner.buttons
         return reply
 
-    def booking_tap(self, raw_phone: str, check, answer: str, check_id: str) -> tuple[bool, str]:
+    def booking_tap(self, raw_id: str, check, answer: str, check_id: str) -> tuple[bool, str]:
         """A tap on a button of address_check or same_service (check). (False, short note) when that question is closed."""
+        phone = channels.customer_id(raw_id)
+        with customer_lock(phone):
+            return self._booking_tap(phone, check, answer, check_id)
+
+    def _booking_tap(self, phone: str, check, answer: str, check_id: str) -> tuple[bool, str]:
         self.new_jobs, self.buttons = [], ""
-        record = self.memory.load(normalize_phone(raw_phone))
+        record = self.memory.load(phone)
         bookings.sync_jobs(record)
         lang = language.of_customer(record)
         asked = check.current(record)

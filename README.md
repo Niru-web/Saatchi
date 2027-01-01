@@ -50,6 +50,11 @@ If the AI model gives no answer, for example because the Gemini limit is reached
 ## Worker-only commands
 `/done JOB-XXXX 700 notes`, `/notdone JOB-XXXX`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.
 
+`/testjob JOB-XXXX` marks a finished job as a test, and `/testjob JOB-XXXX undo` makes it real again. Nothing is deleted; `/profile` does not count test jobs or their ratings.
+
+## Channels
+A customer's ID says where they write from: Telegram, the website or WhatsApp (`app/channels.py`). Reminders, the worker's answers and payment messages go back on that channel. A booking first reserves its time on the day's document in one atomic step, so two servers or two channels cannot book the same time.
+
 ## Cancel and reschedule
 Customers can cancel or move their own booking in the chat, up to 2 hours before it starts (`app/bookings.py`). The old time becomes free, its reminders stop, and the worker gets a message. Later than that the booking stays, and the request is passed to the worker. The confirmation is written by code after the database has changed, never by the AI model.
 

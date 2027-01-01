@@ -6,12 +6,11 @@ the app every 10 minutes, because Render stops a free service after 15 minutes w
 """
 import os
 import time
-import urllib.error
 import urllib.request
 from datetime import datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, language, storage, worker_day
+from . import channels, config, language, storage, worker_day
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -90,10 +89,9 @@ def send_due(send, now: datetime | None = None) -> int:
                 continue
             try:
                 lang = language.of_customer(storage.get("customers", event["phone"]))
-                send(event["phone"].lstrip("+"), reminder_text(event, kind, lang))
+                channels.deliver(send, event["phone"], reminder_text(event, kind, lang))
             except Exception as e:
-                # 400/403: the customer blocked the bot or is not on Telegram, so trying again cannot help
-                if not (isinstance(e, urllib.error.HTTPError) and e.code in (400, 403)):
+                if not channels.cannot_deliver(e):
                     storage.release("calendar", event["id"], kind)
                 raise
             sent += 1

@@ -12,8 +12,10 @@ import urllib.error
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+import contextlib
+import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, config, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, context, language, language_menu, post_job, ratings, reminders, same_service, storage, worker_day, worker_only
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
@@ -847,6 +849,63 @@ def _check_storage():
     _check_bookings(worker)
     _check_leave(worker)
     _check_language_choice()
+    _check_no_double_booking(worker)
+
+
+def _check_no_double_booking(worker):
+    """Two servers during a redeploy, so calendar_tool.lock does not help. On whichever storage is in use."""
+    day = _future_day(worker, 40).isoformat()
+
+    def at(hour):
+        return [e for e in storage.all_docs("calendar") if e["date"] == day and e["status"] == "booked"
+                and e["start"][11:16] <= hour < e["end"][11:16]]
+
+    def book(hour, hours=1):
+        return calendar_tool.book(worker, PHONE, day, hour, hours, "Fan", "Adyar", "")
+
+    with mock.patch.object(calendar_tool, "lock", contextlib.nullcontext()):
+        # The other server books after this one has looked at the calendar
+        real = calendar_tool.free_slots
+        for theirs, ours in ((("10:00", 1), ("10:00", 1)), (("12:00", 2), ("13:00", 1))):
+            answers = [real(worker, day, ours[1]) for _ in range(1)]
+
+            def late(*args, **kwargs):
+                if answers:
+                    with mock.patch.object(calendar_tool, "free_slots", real):
+                        assert book(*theirs)["booked"]
+                    return answers.pop()
+                return real(*args, **kwargs)
+            with mock.patch.object(calendar_tool, "free_slots", late):
+                assert book(*ours)["booked"] is False
+            assert len(at(ours[0])) == 1
+
+        # Taken by the other server, and its booking is not saved yet
+        assert calendar_tool.take(worker, day, "16:00", 1, "JOB-THEIRS")[0]
+        res = book("16:00")
+        assert res["booked"] is False and "16:00" not in res["free_slots"] and not at("16:00")
+        # That server died: free again after a short while
+        with mock.patch.object(calendar_tool, "TAKING", timedelta(0)):
+            assert book("16:00")["booked"]
+
+        # A move to a time that was just taken changes nothing. Cancelled and moved times are free at once
+        job = book("09:00")["job_id"]
+        assert calendar_tool.take(worker, day, "11:00", 1, "JOB-THEIRS")[0]
+        assert bookings.move(worker, PHONE, day, "11:00", job)["result"] == bookings.SLOT_NOT_FREE and len(at("09:00")) == 1
+        assert bookings.move(worker, PHONE, day, "15:00", job)["result"] == bookings.MOVED
+        again = book("09:00")
+        assert again["booked"] and bookings.cancel(PHONE, again["job_id"])["result"] == bookings.CANCELLED and book("09:00")["booked"]
+
+        # Many at the same moment
+        results, start = [], threading.Barrier(8)
+
+        def race():
+            start.wait()
+            results.append(book("17:00")["booked"])
+        threads = [threading.Thread(target=race) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert results.count(True) == 1 and len(results) == 8 and len(at("17:00")) == 1, results
+    assert not worker_day.is_leave(date.fromisoformat(day))
 
 
 def test_reminders():
@@ -1596,6 +1655,140 @@ def test_all_bookings_are_listed_and_cancelled():
         assert booking_requests.parse(text) is None, text
 
 
+def test_channels():
+    """A message goes back where the customer writes from, and the ID of another channel never reaches Telegram."""
+    for raw, expected, channel in (("+555123456", "+555123456", "telegram"), ("9876543210", "+919876543210", "telegram"),
+                                   ("whatsapp:+91 98765 43210", "whatsapp:+919876543210", "whatsapp"), ("web:ab12", "web:ab12", "web")):
+        found = channels.customer_id(raw)
+        assert found == expected == channels.from_address(channels.address(found)) and channels.of(found) == channel
+
+    _reset_data()
+    telegram, web = [], []
+    tz = calendar_tool._TZ
+
+    def call(method, **p):
+        telegram.append((str(p.get("chat_id")), p.get("text")))
+
+    def setup(customer):
+        telegram.clear(), web.clear()
+        storage.add("customers", {**CustomerMemory().load(customer), "language": "english", "jobs": [{"job_id": "JOB-W", "service": "Fan"}]})
+        storage.add("calendar", {"id": "JOB-W", "date": "2027-01-05", "start": "2027-01-05T11:00:00+05:30", "phone": customer,
+                                 "end": "2027-01-05T12:00:00+05:30", "service": "Fan", "address": "Adyar", "status": "booked"})
+
+    def remind():
+        return reminders.send_due(lambda c, t: call("x", chat_id=c, text=t), datetime(2027, 1, 4, 19, tzinfo=tz))
+
+    with mock.patch.dict(channels.senders, {"web": lambda c, t: web.append((c, t))}), \
+            mock.patch.multiple(telegram_bot, call=call, WORKER_CHAT_ID="777"):
+        setup("web:ab12")
+        assert remind() == 1
+        # The worker's YES
+        record = CustomerMemory().load("web:ab12")
+        ToolRunner({"rate_card": {}}, record).run("escalate_to_worker", {"kind": "job", "reason": "r", "summary": "Rewiring"})
+        CustomerMemory().save(record)
+        ticket = storage.all_docs("worker_inbox")[-1]["id"]
+        approvals.handle_tap(call, {"id": "q", "data": f"yes:{ticket}", "from": {"id": 777}, "message": {"chat": {"id": 777}}}, "777", "Ravi")
+        # Done, CONFIRM, PAID
+        assert telegram_bot.handle_command("777", "777", "/done JOB-W 700 ok", "Ravi")
+        handled, text, _ = post_job.handle_customer_post_job_reply("web:ab12", "CONFIRM")
+        assert handled and language.detect(text) == "english"
+        assert telegram_bot.handle_command("777", "777", "PAID JOB-W", "Ravi")
+        assert [c for c, _ in web] == ["web:ab12"] * 4, web
+        for (_, text), word in zip(web, ("tomorrow", "said OK", "CONFIRM", "rating")):
+            assert word in text, text
+        assert telegram and all(c in ("777", "None") for c, _ in telegram), telegram
+
+        # No sender for WhatsApp yet: nothing goes to Telegram, and it is not tried every minute
+        setup("whatsapp:+919876543210")
+        assert remind() == 0 and not telegram and storage.get("calendar", "JOB-W")[reminders.DAY_BEFORE]
+
+
+def test_many_customers_at_the_same_time():
+    """Buttons and new jobs belong to one reply, and two changes of one customer never undo each other."""
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    day = _future_day(worker).isoformat()
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+    both = threading.Barrier(2, timeout=10)
+    function = mock.Mock(args={"date": day, "start_time": "10:00 AM", "service": "Fan", "address": "Adyar", "items": ONE_FAN})
+    function.name = "book_job"
+    content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+
+    def model(contents, **_):
+        both.wait()  # both customers are in the middle of their turn
+        text = contents[-1].parts[0].text
+        return mock.Mock(function_calls=[function] if text == "book" else [], text="Hello", candidates=[mock.Mock(content=content)])
+    agent.client.models.generate_content = model
+    storage.add("customers", {**CustomerMemory().load("web:a"), "turns": [PRICE_SHOWN]})
+    seen = {}
+
+    def ask(customer, message):
+        reply = agent.handle_message(customer, message)
+        both.wait()
+        seen[customer] = (reply, list(agent.new_jobs), agent.buttons)
+
+    def run(*jobs):
+        threads = [threading.Thread(target=f, args=a) for f, *a in jobs]
+        [t.start() for t in threads]
+        [t.join(20) for t in threads]
+    run((ask, "web:a", "book"), (ask, "web:b", "hi"))
+    assert len(seen["web:a"][1]) == 1 and seen["web:a"][1][0] in seen["web:a"][0]
+    assert seen["web:b"] == ("Hello", [], "")
+
+    # The worker answers while the same customer's turn is running
+    record = CustomerMemory().load("web:b")
+    ToolRunner(worker, record).run("escalate_to_worker", {"kind": "job", "reason": "r", "summary": "Rewiring"})
+    CustomerMemory().save(record)
+    ticket = {**storage.all_docs("worker_inbox")[-1], "status": "approved", "answered_at": "2027-01-01T10:00:00+05:30"}
+    running, answered = threading.Event(), []
+
+    def slow(**_):
+        running.set()
+        threading.Event().wait(0.3)
+        answered.append("model")
+        return mock.Mock(function_calls=[], text="Slow answer")
+    agent.client.models.generate_content = slow
+
+    def answer():
+        running.wait(5)
+        approvals._save_on_customer(ticket, "Ravi said OK")
+        answered.append("worker")
+    run((agent.handle_message, "web:b", "hello"), (answer,))
+    record = CustomerMemory().load("web:b")
+    assert answered == ["model", "worker"]
+    assert [t["text"] for t in record["turns"]][-3:] == ["hello", "Slow answer", "Ravi said OK"]
+    assert record["open_tickets"][0]["status"] == "approved"
+
+
+def test_test_jobs_are_not_on_the_profile():
+    _reset_data()
+    for job_id, rating, review in (("JOB-T1", 5, "Super work"), ("JOB-REAL", 4, "Neat")):
+        storage.add("work_records", {"job_id": job_id, "customer_chat_id": "555", "verified_at": "2026-12-31 10:00", "rating": rating, "review": review})
+    sent = []
+
+    def say(text, user="777"):
+        with mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"), mock.patch.object(
+                telegram_bot, "call", lambda method, **p: sent.append((p["chat_id"], p["text"]))):
+            assert telegram_bot.handle_command(user, user, text, "Ravi")
+        assert sent[-1][0] == user
+        return sent[-1][1]
+    before, count = post_job.get_profile_stats(), len(storage.all_docs("work_records"))
+    assert "only" in say("/testjob JOB-T1", "555").lower() or "mattum" in sent[-1][1]
+    assert "illa" in say("/testjob JOB-NONE") and "Format" in say("/testjob") and "Format" in say("/testjob JOB-T1 what")
+    assert post_job.get_profile_stats() == before and before["avg_rating"] == 4.5
+    assert "delete aagala" in say("/testjob job-t1")
+    stats = post_job.get_profile_stats()
+    assert stats["avg_rating"] == 4 and stats["verified_count"] == 2 and [r["job_id"] for r in stats["recent_reviews"]] == ["JOB-REAL"]
+    say("/testjob JOB-REAL"), say("/testjob JOB-OLD001")
+    stats = post_job.get_profile_stats()
+    assert stats["verified_count"] == stats["review_count"] == 0 and stats["avg_rating"] is None  # the page says "No ratings yet"
+    assert len(storage.all_docs("work_records")) == count and storage.get("work_records", "JOB-T1")["review"] == "Super work"
+    for job_id in ("JOB-T1", "JOB-REAL", "JOB-OLD001"):
+        assert "real job" in say(f"/testjob {job_id} undo")
+    assert post_job.get_profile_stats() == before
+
+
 def test_hindi_ratings():
     for text, expected in (("5 बहुत अच्छा काम", (5, "बहुत अच्छा काम")), ("4 बढ़िया", (4, "बढ़िया")), ("1 बेकार", (1, "बेकार")),
                            ("5 bahut accha kaam", (5, "bahut accha kaam"))):
@@ -1697,4 +1890,5 @@ if __name__ == "__main__":
     test_language_through_the_bot_loop(); test_unanswered_message_goes_to_the_worker()
     test_voice_note_goes_to_the_worker_when_it_cannot_be_read(); test_returning_customer_confirms_the_address()
     test_same_work_price_and_times(); test_all_bookings_are_listed_and_cancelled()
+    test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     print("All offline tests passed")

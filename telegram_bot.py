@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, approvals, bookings, language, language_menu, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, approvals, bookings, channels, language, language_menu, reminders, same_service, storage, worker_day, worker_only
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -20,6 +20,7 @@ from app.post_job import (
     handle_customer_post_job_reply,
     load_records,
     mark_paid,
+    set_test,
     unpaid_records,
 )
 
@@ -68,6 +69,10 @@ def call(method: str, **params) -> dict:
     data = urllib.parse.urlencode(params).encode()
     with urllib.request.urlopen(url, data=data, timeout=60) as resp:
         return json.load(resp)
+
+
+def send_text(chat_id, text: str) -> None:
+    call("sendMessage", chat_id=chat_id, text=text)
 
 
 def send_pdf(chat_id: str | int, pdf_path: Path, caption: str = "") -> dict:
@@ -209,11 +214,11 @@ def handle_paid(chat_id: str, job_id: str, worker_name: str) -> None:
         jobs = "\n".join(f"  • PAID {r['job_id']} ({r['customer_name']}, ₹{r['amount']})" for r in unpaid)
         call("sendMessage", chat_id=chat_id, text=f"{note}\n\nPending payments:\n{jobs or '  Edhuvum illa'}")
         return
-    customer_id = str(rec["customer_chat_id"])
+    customer_id = channels.from_address(rec["customer_chat_id"])
     note = f"✅ {rec['job_id']} ₹{rec['amount']} PAID nu save aagiduchu."
     try:
-        call("sendMessage", chat_id=customer_id, text=worker_only.customer_text(
-            "received", storage.get("customers", f"+{customer_id}"), worker_name,
+        channels.deliver(send_text, customer_id, worker_only.customer_text(
+            "received", storage.get("customers", customer_id), worker_name,
             job_id=rec["job_id"], amount=rec["amount"]))
     except Exception as e:
         print("Customer message failed:", type(e).__name__)
@@ -267,7 +272,7 @@ def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent
 
 
 def handle_worker_command(chat_id: str, text: str) -> bool:
-    """/done JOB-XXXX 700 notes, /notdone JOB-XXXX or /summary. Only handle_command() may call this, after checking the account."""
+    """/done JOB-XXXX 700 notes, /notdone JOB-XXXX, /testjob JOB-XXXX or /summary. Only handle_command() may call this, after checking the account."""
     parts = text.strip().split()
     cmd = worker_only.command_name(text)
 
@@ -283,6 +288,19 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
         for r in unpaid:
             msg += f"  • {r['job_id']} ({r['customer_name']}): ₹{r['amount']}\n"
         call("sendMessage", chat_id=chat_id, text=msg)
+        return True
+
+    if cmd == "/testjob":
+        job_id, undo = (parts[1].upper() if len(parts) > 1 else ""), parts[2:3] == ["undo"]
+        if not job_id or (len(parts) > 2 and not undo):
+            reply = "Format: /testjob JOB-4E094E\nThirumba real job-aa maatha: /testjob JOB-4E094E undo"
+        elif not set_test(job_id, not undo):
+            reply = f"{job_id}-ku mudinja velai record edhuvum illa."
+        elif undo:
+            reply = f"✅ {job_id} ippo real job. Profile-la kanakkula varum."
+        else:
+            reply = f"✅ {job_id} test job nu mark pannitten. Profile-la kanakkula varaadhu, edhuvum delete aagala."
+        call("sendMessage", chat_id=chat_id, text=reply)
         return True
 
     if cmd == "/notdone":
@@ -308,7 +326,7 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
             return True
 
         try:
-            call("sendMessage", chat_id=rec["customer_chat_id"], text=done_text(rec))
+            channels.deliver(send_text, channels.from_address(rec["customer_chat_id"]), done_text(rec))
         except Exception as e:
             print("Customer message failed:", e)
             call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
@@ -328,7 +346,7 @@ def main():
     print("Saatchi Telegram bot (Full W1-W10 Loop) is running. Press Ctrl+C to stop.")
     threading.Thread(
         target=reminders.run_forever,
-        args=(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text), WORKER_CHAT_ID),
+        args=(send_text, WORKER_CHAT_ID),
         daemon=True,
     ).start()
     offset = 0

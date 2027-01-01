@@ -5,7 +5,7 @@ call(method, **params) is the Telegram API function from telegram_bot.py.
 import json
 
 from . import language, storage, worker_only
-from .memory import CustomerMemory
+from .memory import CustomerMemory, customer_lock
 
 COMMANDS = ("/start", "/language")
 _TAP = "lang"  # button data: "lang:tamil"
@@ -49,9 +49,10 @@ def is_tap(query: dict) -> bool:
 def _save(chat_id: str, lang: str) -> None:
     """Changes only this one field, so nothing else in the customer's memory can be lost."""
     phone = f"+{chat_id}"
-    storage.create("customers", CustomerMemory().load(phone))  # does nothing for a known customer
-    if not storage.change_if("customers", phone, {}, {"language": lang}):
-        raise RuntimeError("language was not saved")
+    with customer_lock(phone):
+        storage.create("customers", CustomerMemory().load(phone))  # does nothing for a known customer
+        if not storage.change_if("customers", phone, {}, {"language": lang}):
+            raise RuntimeError("language was not saved")
 
 
 def handle_tap(call, query: dict, is_worker: bool) -> None:

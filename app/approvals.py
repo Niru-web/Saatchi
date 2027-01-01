@@ -4,23 +4,18 @@ and tells the customer what the worker answered.
 call(method, **params) is the Telegram API function from telegram_bot.py.
 """
 import json
-import urllib.error
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import config, language, storage
-from .memory import CustomerMemory
+from . import channels, config, language, storage
+from .channels import cannot_deliver as _cannot_deliver
+from .memory import CustomerMemory, customer_lock
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
 YES, NO = "yes", "no"
 STATUS = {YES: "approved", NO: "declined"}
 TITLES = {"job": "🙋 UNGA OK VENUM", "emergency": "🚨 EMERGENCY", "other": "📩 CUSTOMER MESSAGE"}
-
-
-def _cannot_deliver(error: Exception) -> bool:
-    """400/403: the person blocked the bot or never started it, so trying again cannot help."""
-    return isinstance(error, urllib.error.HTTPError) and error.code in (400, 403)
 
 
 def worker_text(ticket: dict) -> str:
@@ -153,15 +148,16 @@ def _put_back(job_id: str, notice: str) -> None:
 
 def _save_on_customer(ticket: dict, message: str = "") -> None:
     """Put the worker's answer in the customer's memory, so the agent knows it in the next turn."""
-    record = storage.get("customers", ticket["customer_phone"])
-    if not record:
-        return
-    for t in record["open_tickets"]:
-        if t.get("id") == ticket["id"]:
-            t.update(status=ticket["status"], answered_at=ticket["answered_at"])
-    if message:
-        CustomerMemory.add_turn(record, "assistant", message)
-    storage.update("customers", record)
+    with customer_lock(ticket["customer_phone"]):
+        record = storage.get("customers", ticket["customer_phone"])
+        if not record:
+            return
+        for t in record["open_tickets"]:
+            if t.get("id") == ticket["id"]:
+                t.update(status=ticket["status"], answered_at=ticket["answered_at"])
+        if message:
+            CustomerMemory.add_turn(record, "assistant", message)
+        storage.update("customers", record)
 
 
 def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, str]:
@@ -181,7 +177,8 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
         message = customer_text(ticket, answer, worker_name, lang)
         delivered = True
         try:
-            call("sendMessage", chat_id=ticket["customer_phone"].lstrip("+"), text=message)
+            channels.deliver(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text),
+                             ticket["customer_phone"], message)
         except Exception as e:
             if not _cannot_deliver(e):
                 raise
