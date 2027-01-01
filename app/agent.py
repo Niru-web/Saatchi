@@ -4,7 +4,7 @@ import threading
 from google import genai
 from google.genai import types
 
-from . import address_check, booking_requests, bookings, channels, config, contact_check, language, limits, same_service, workers
+from . import address_check, alerts, booking_requests, bookings, channels, config, contact_check, language, limits, same_service, workers
 from .context import ContextAssembler
 from .knowledge import for_worker
 from .memory import CustomerMemory, customer_lock
@@ -142,6 +142,7 @@ class SaatchiAgent:
                 resp = self.client.models.generate_content(model=config.GEMINI_MODEL, contents=contents, config=cfg)
             except Exception as e:  # e.g. the Gemini limit is reached (429), or no connection
                 print("AI model failed:", type(e).__name__, getattr(e, "code", ""))
+                alerts.ai_failed(getattr(e, "code", None))
                 break
             calls = resp.function_calls or []
             if not calls:
@@ -159,7 +160,7 @@ class SaatchiAgent:
                     print("Tool failed:", call.name, type(e).__name__)
                     failed = True
                     break
-                print(f"  [tool] {call.name}({dict(call.args or {})}) -> {result}")
+                print("  [tool]", call.name)  # not what is in it: logs are no place for names and addresses
                 parts.append(types.Part.from_function_response(name=call.name, response={"result": result}))
             # After one cancel or move the model is asked again: it may send them one by one ("cancel both")
             if failed or runner.finished or runner.buttons or runner.booked:

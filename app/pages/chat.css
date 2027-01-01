@@ -94,6 +94,10 @@ select,textarea,#contact input,.place input{display:block;width:100%;min-height:
 .own{padding:4px 0 14px;font-size:14px}
 .where{display:none}
 .link{border:0;background:none;min-height:44px;padding:0 4px;color:var(--ink);font:600 15px/1.2 Anek,system-ui,sans-serif;text-decoration:underline;cursor:pointer}
+#consent{max-width:min(34rem,calc(100vw - 32px));padding:20px;border:2px solid var(--ink);color:var(--ink);background:#fff}
+#consent::backdrop{background:rgb(0 0 0/.5)}
+#consent-text{white-space:pre-line}
+#consent p+p,#consent form{margin-top:14px}
 .off{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 /* Tamil words are longer: one row for each switch, so no word is broken */

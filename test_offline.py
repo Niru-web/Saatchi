@@ -23,12 +23,14 @@ from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
-from app import address_form, ticket, work_entry, worker_jobs
+from app import address_form, alerts, backup, caretaker, cleanup, consent, payments, ticket, work_entry, worker_jobs
+import restore_backup
 import make_story
 import telegram_bot
 
 config.MONGODB_URI = config.UPI_ID = config.ADMIN_CHAT_ID = ""  # ignore the real database and UPI ID from .env
 telegram_bot.TOKEN = telegram_bot.WORKER_CHAT_ID = ""  # and the real bot
+_consent_needed, consent.needed = consent.needed, lambda customer_id: False  # the tests about consent use the real one
 storage.outside = workers.RAVI  # most tests are about him. test_workers_* run without this, like the real server
 _real_data = config.DATA_DIR
 config.DATA_DIR = Path(tempfile.mkdtemp()) / "data"
@@ -2178,7 +2180,7 @@ class _Browser:
 
     def post(self, path, status=200, **body):
         self.n += 1
-        res = self.http.post(f"/chat/{path}", json={"cid": f"test-{id(self)}-{self.n}", "lang": "english", **body})
+        res = self.http.post(f"/chat/{path}", json={"cid": f"test-{id(self)}-{self.n}", "lang": "english", "agreed": True, **body})
         assert res.status_code == status, (path, res.status_code, res.text)
         return res.json()
 
@@ -2259,7 +2261,7 @@ def test_website_booking():
         fake = site.browser()
         fake.http.cookies.set(web.COOKIE, "A" * 43)
         assert fake.state()["messages"] == [] and fake.say("hi") and len(list(fake.http.cookies.jar)) == 2  # it got a new one
-        body = {"cid": "12345678", "text": "hi"}
+        body = {"cid": "12345678", "text": "hi", "agreed": True}
         for headers in ({"Origin": "https://evil.test"}, {"Origin": ""}, {"Content-Type": "text/plain"}):
             assert a.http.post("/chat/message", content=json.dumps(body), headers=headers).status_code == 403
         assert a.http.post("/chat/message", json={**body, "text": "x" * 30000}).status_code == 413
@@ -2472,7 +2474,7 @@ def test_pages_of_other_workers():
             at, ravis = a.http, site.browser()
             def post(path, status=200, **body):
                 a.n += 1
-                res = at.post(f"/w/kumar/chat/{path}", json={"cid": f"kumar-{a.n}-xx", "lang": "english", **body})
+                res = at.post(f"/w/kumar/chat/{path}", json={"cid": f"kumar-{a.n}-xx", "lang": "english", "agreed": True, **body})
                 assert res.status_code == status, res.text
                 return res.json()
             slot = at.get("/w/kumar/chat/slots", params={"service": "tap_fix", "date": site.day}).json()["slots"]
@@ -2600,7 +2602,7 @@ def test_address_form():
         # A required field is empty, or the PIN code is wrong: said in the page's language, and nothing is saved
         for change, word in (({"door": " "}, "door or flat number"), ({"street": ","}, "street"), ({"area": ""}, "area"), ({"pin": "60004"}, "6 digits"),
                              ({"pin": "abcdef"}, "6 digits"), ({"pin": "000042"}, "6 digits")):
-            res = a.http.post("/chat/book", json={"cid": "12345678", "lang": "english", "service": "fan_install", "quantity": 2, "date": site.day,
+            res = a.http.post("/chat/book", json={"cid": "12345678", "lang": "english", "agreed": True, "service": "fan_install", "quantity": 2, "date": site.day,
                                                   "time": "10:00", "total": 700, "place": {**place, **change}})
             assert res.status_code == 422 and word in res.json()["detail"], res.text
         a.book(site.day, "10:00", 422, address="Somewhere")  # not a saved address
@@ -3861,6 +3863,252 @@ def test_workers_every_entrance_says_whose_data():
         storage.outside = workers.RAVI
 
 
+def _add_kumar():
+    storage.add("workers", {**workers.profile("ravi"), "id": "kumar", "name": "Kumar", "business": "Kumar Plumbing", "trade": "Plumber",
+                            "active": True, "chat_id": "888", "upi_id": "", "knowledge": "Plumber"})
+
+
+def test_consent_in_the_chats():
+    """Before YES nothing is saved and the AI model gets nothing, neither text nor voice. After it the same message is answered."""
+    _reset_data()
+    _add_kumar()
+    storage.outside = None
+
+    def customers(worker_id):
+        with workers.acting_for(worker_id):
+            return [c for c in storage.all_docs("customers") if c["turns"] or c.get("consent")]
+    try:
+        bot = _Everybody()
+        bot.agent.client.models.generate_content = mock.Mock(side_effect=lambda **_: mock.Mock(function_calls=[], text="Fan is Rs. 350"))
+        model = bot.agent.client.models.generate_content
+        with mock.patch.object(consent, "needed", _consent_needed):
+            asked = bot.say(MEENA, "How much for a fan please?")
+            assert len(asked) == 1 and "Gemini" in asked[0][1] and "Nobody comes" in asked[0][1] and "/privacy" in asked[0][1]
+            assert not model.called and not customers("ravi")
+            assert "saved nothing" in bot.press(MEENA, "No")[0][1]
+            assert not customers("ravi") and not consent._held
+            bot.say(MEENA, "How much for a fan please?")
+            assert (str(MEENA), "Fan is Rs. 350") in bot.press(MEENA, "Yes, OK") and customers("ravi")[0]["consent"]["version"] == 1
+            assert bot.say(MEENA, "And two fans?") == [(str(MEENA), "Fan is Rs. 350")]  # asked once
+
+            # Another worker gets an own question, without the words about the sample
+            bot.say(MEENA, "/start w_kumar")
+            bot.press(MEENA, "English")
+            with mock.patch.object(bot, "voice", "Tap leaking here please"):
+                asked = bot.say(MEENA)
+                assert "Kumar sees them" in asked[0][1] and "Nobody comes" not in asked[0][1] and not customers("kumar")
+                assert (str(MEENA), "Fan is Rs. 350") in bot.press(MEENA, "Yes, OK")
+            assert customers("kumar")[0]["turns"][0]["text"] == "Tap leaking here please"
+            # After a restart the held message is gone: they are asked for it
+            bot.say(LEKHA, "Fan repair venum")
+            consent._held.clear()
+            assert "innoru thadava" in bot.press(LEKHA, "Aama")[0][1]
+            # The worker's own account and answers about a finished job are never held up
+            assert "Gemini" not in str(bot.say(777, "/summary"))
+    finally:
+        storage.outside = workers.RAVI
+        consent._held.clear()
+
+    with _WhatsApp() as wa, mock.patch.object(consent, "needed", _consent_needed):
+        wa.say("Hi w_ravi")
+        wa.tap(wa.choices()["English"])
+        me = "whatsapp:+919876543210"
+        assert "Is that OK?" in _wa_text(wa.say("Fan repair")[0]) and not wa.model.called and not storage.get("customers", me)["turns"]
+        assert "Is that OK?" in _wa_text(wa.say(type="audio", audio={"id": "voice1"})[0]) and not wa.model.called
+        assert [_wa_text(m) for m in wa.tap("consent:yes")] == ["Hello there"] * 2
+        assert "spoken words" in storage.get("customers", me)["turns"][2]["text"] and len(wa.say("More")) == 1
+
+
+def test_consent_on_the_website():
+    with _Site() as site:
+        a = site.browser()
+        for path, body in (("message", {"text": "hi"}), ("contact", {"name": "Meena", "phone": "9876543210"}), ("language", {})):
+            assert a.post(path, 428, agreed=False, **body)["detail"] == "consent"
+        a.book(site.day, "10:00", 428, agreed=False)
+        assert not any(storage.all_docs(n) for n in ("web_chats", "customers", "calendar")) and not a.http.cookies
+        assert a.say("hi") == "Hello there" and web_chat.get(a.id)["consent"]["version"] == 1
+        assert a.say("again", agreed=False) == "Hello there"
+        page = a.http.get("/chat?lang=tamil").text
+        assert "Gemini" in page and "/deletemydata" in page
+
+
+def test_bot_goes_on_after_an_error():
+    """Somebody blocked the bot, so nothing can be sent to them. The next customer is still answered."""
+    _reset_data()
+    bot = _Bot()
+    bot.errors["555"] = urllib.error.HTTPError("", 403, "", None, None)
+    with mock.patch.object(telegram_bot, "voice_not_heard", side_effect=RuntimeError()), mock.patch.object(telegram_bot, "voice_needs_consent", side_effect=OSError()):
+        bot.say(555)
+    later = {"message": {"message_id": 6, "chat": {"id": 556}, "from": {"id": 556}, "text": "/language"}}
+    with mock.patch.object(telegram_bot, "handle_update", side_effect=[RuntimeError(), None]) as handled:
+        bot.calls, bot.updates = [], [later, later]
+        with mock.patch.multiple(telegram_bot, call=bot.call, TOKEN="x", WORKER_CHAT_ID="777", SaatchiAgent=lambda *_: bot.agent, genai=mock.MagicMock()), \
+                mock.patch.object(reminders, "run_forever"):
+            try:
+                telegram_bot.main()
+            except KeyboardInterrupt:
+                pass
+        assert handled.call_count == 2
+
+
+def test_alerts():
+    _reset_data()
+    told = []
+    with mock.patch.multiple(alerts, send=told.append, _seen={}, _told={}, _failures=alerts.defaultdict(alerts.deque)):
+        assert not alerts.health()["ok"]
+        alerts.beat(alerts.TELEGRAM); alerts.beat(alerts.REMINDERS)
+        assert alerts.health() == {"ok": True, "telegram": True, "reminders": True, "database": True}
+        alerts.check()
+        assert not told and storage.get("system", "heartbeat")["at"]
+        alerts.ai_failed(429); alerts.ai_failed(429)
+        assert not told
+        for _ in range(5):
+            alerts.ai_failed(429)
+        assert len(told) == 1 and "limit" in told[0]
+        alerts._seen[alerts.TELEGRAM] -= 400
+        alerts.check(); alerts.check()
+        assert len(told) == 2 and "Telegram bot" in told[1]
+        with mock.patch.object(storage, "status", return_value={"connected": False, "error": "X"}):
+            alerts.check()
+        assert "MongoDB Atlas" in told[2]
+        # A problem that could not be told is told later
+        with mock.patch.object(alerts, "send", mock.Mock(side_effect=OSError())):
+            alerts.problem("new", "x")
+        alerts.problem("new", "x")
+        assert len(told) == 4
+        alerts.tell_if_it_was_down()
+        assert len(told) == 4
+        storage.change_if("system", "heartbeat", {}, {"at": (datetime.now(calendar_tool._TZ) - timedelta(hours=3)).isoformat()})
+        alerts.tell_if_it_was_down()
+        assert "velai seiyala" in told[4]
+
+
+def _finished(job_id, customer, days_ago, **more):
+    at = (datetime.now(calendar_tool._TZ) - timedelta(days=days_ago)).strftime("%Y-%m-%d 12:00")
+    storage.add("work_records", {"job_id": job_id, "customer_chat_id": customer, "customer_name": "Meena", "service": "Fan", "address": "12 Main Road", "amount": 700,
+                                 "notes": "at Meena's", "status": "verified", "completed_at": at, "verified_at": at, "paid": False, "rating": None, "review": None, **more})
+
+
+def test_payment_reminders():
+    _reset_data()
+    sent = []
+    send = lambda chat, text: sent.append((chat, text))
+    noon = datetime.now(calendar_tool._TZ).replace(hour=12, minute=30)
+    for job_id, days, more in (("JOB-TODAY", 0, {}), ("JOB-ONE", 1, {}), ("JOB-THREE", 4, {}), ("JOB-OLD", 9, {}), ("JOB-SAID", 1, {"customer_says_paid": True}),
+                               ("JOB-TEST", 1, {"test": True}), ("JOB-PAID", 1, {"paid": True}), ("JOB-ASKED", 1, {"status": "awaiting_confirmation"})):
+        _finished(job_id, "555", days, **more)
+    assert payments.send_due(send, noon.replace(hour=7)) == 0
+    assert payments.send_due(send, noon) == 2 and payments.send_due(send, noon) == 0
+    assert {c for c, _ in sent} == {"555"} and all("₹700" in t and "PAID" in t for _, t in sent) and "JOB-ONE" in sent[0][1]
+    assert payments.send_due(send, noon + timedelta(days=1)) == 1  # only today's job, now a day old
+    with mock.patch.object(config, "UPI_ID", "ravi@bank"):
+        assert payments.send_due(send, noon + timedelta(days=2)) == 1 and "UPI ID: ravi@bank" in sent[-1][1] and "JOB-ONE" in sent[-1][1]  # the second one
+    assert payments.send_due(mock.Mock(side_effect=OSError()), noon + timedelta(days=3)) == 0
+    assert payments.send_due(send, noon + timedelta(days=3)) == 1
+
+
+def _check_cleanup():
+    """The admin's list, one customer, and the whole sample worker. On whichever storage is in use."""
+    storage.outside = None
+    _add_kumar()
+    day = _future_day(workers.profile("ravi"), 9).isoformat()
+    for worker_id in ("ravi", "kumar"):
+        with workers.acting_for(worker_id):
+            for phone, name in (("+555", "Meena"), ("+556", "Lekha")):
+                storage.add("customers", {**CustomerMemory().load(phone), "name": name})
+                _finished(f"JOB-{name}-{worker_id}", phone[1:], 1, rating=5, review="Meena says good")
+            booked = calendar_tool.book(workers.profile("ravi"), "+555", day, "10:00", 1, "Fan", "12 Main Road", "")["job_id"]
+    routing.become_customer("555", "kumar")
+    bot, copies = _Everybody(), []
+    backup_works = mock.Mock(side_effect=lambda: copies.append(1) or True)
+    forget = f"/forget_{cleanup.code('kumar', '+555')}"
+
+    def records(worker_id):
+        with workers.acting_for(worker_id):
+            return {r["job_id"]: r for r in storage.all_docs("work_records")}
+    with mock.patch.object(cleanup, "send_backup", backup_works):
+        listed = bot.say(777, "/customers")[0][1]
+        assert forget in listed and "/forget_sample" in listed and "Kumar Plumbing: 2 customers" in listed
+        for somebody in (888, 555):
+            assert "forget_" not in str(bot.say(somebody, "/customers"))
+            bot.say(somebody, forget)
+            bot.tap(forget.replace("/forget_", "forget:"), somebody)
+            assert bot.note() == "Admin mattum dhaan."
+        bot.say(777, "/forget_0000000000")
+        assert "list-la illa" in bot.calls[-1][2]["text"]
+        assert booked in bot.say(777, forget)[0][1] and "reply_markup" not in bot.calls[-1][2]  # a job to come
+        with workers.acting_for("kumar"):
+            storage.change_if("calendar", booked, {}, {"status": "cancelled"})
+        bot.say(777, forget)
+        backup_works.side_effect = OSError()
+        bot.press(777, "azhi")
+        with workers.acting_for("kumar"):
+            assert storage.get("customers", "+555")  # no backup, nothing deleted
+        backup_works.side_effect = lambda: copies.append(1) or True
+        bot.say(777, forget)
+        bot.press(777, "azhi")
+        assert copies == [1]
+        with workers.acting_for("kumar"):
+            assert [c["_id"] for c in storage.all_docs("customers")] == ["+556"] and not storage.all_docs("calendar")
+            assert post_job.get_profile_stats()["verified_count"] == 2 and post_job.get_profile_stats()["avg_rating"] == 5
+        mine = records("kumar")["JOB-Meena-kumar"]
+        assert mine["amount"] == 700 and not any(w in str({k: v for k, v in mine.items() if k != "job_id"}) for w in ("Meena", "555", "Main Road"))
+        assert storage.get("people", "555") is None and len(records("ravi")) >= 2
+        bot.say(777, "/forget_sample")
+        bot.press(777, "azhi")
+        with workers.acting_for("ravi"):
+            assert not any(storage.all_docs(n) for n in storage.COLLECTIONS if n not in storage.GLOBAL)
+        assert len(records("kumar")) == 2 and workers.active_ids() == ["ravi", "kumar"]
+
+        # A customer asks for it: the admin gets the command. They hear "passed on" only when that is true
+        told = []
+        with mock.patch.object(alerts, "send", told.append):
+            assert "delete aagum" in bot.say(556, "/deletemydata")[0][1] and cleanup.code("ravi", "+556") in told[0]
+        assert "velai seiyala" in bot.say(556, "/deletemydata")[0][1]
+
+
+def test_cleanup():
+    _reset_data()
+    try:
+        _check_cleanup()
+    finally:
+        storage.outside = workers.RAVI
+
+
+def _check_backup(db):
+    """Sent once a day, and everything comes back exactly as it was."""
+    files, at = [], datetime.now(calendar_tool._TZ).replace(hour=21, minute=5)
+
+    def send(chat, name, content, mime, caption):
+        files.append(content)
+        assert chat == "777" and name.endswith(".json.gz")
+        return {"ok": True}
+    with mock.patch.object(backup, "_last_try", float("-inf")), mock.patch.object(alerts, "send", mock.Mock()) as told:
+        assert not backup.send_due(mock.Mock(side_effect=OSError()), "777", at) and told.called
+        assert not backup.send_due(send, "777", at)  # not again at once
+        backup._last_try = float("-inf")
+        assert backup.send_due(send, "777", at) and not backup.send_due(send, "777", at)
+        assert not backup.send_due(send, "777", at + timedelta(hours=20)) and backup.send_due(send, "777", at + timedelta(days=1))
+        try:
+            backup.send_now(send, "-100")
+            raise AssertionError("sent to a group")
+        except RuntimeError:
+            pass
+    before = storage.snapshot()
+    assert before["customers"] and before["calendar"]
+    gone = before["customers"][0]
+    db["customers"].delete_one({"_id": gone["_id"]})
+    db["calendar"].delete_many({})
+    changed = before["work_records"][0]["_id"]
+    db["work_records"].update_one({"_id": changed}, {"$set": {"amount": 1}})
+    assert restore_backup.restore(files[-1], db, write=False)["customers"][1] == 1 and not db["calendar"].count_documents({})
+    restore_backup.restore(files[-1], db, write=True)
+    after = storage.snapshot()
+    by_id = lambda docs: {d["_id"]: d for d in docs}
+    assert by_id(after["customers"]) == by_id(before["customers"]) and by_id(after["calendar"]) == by_id(before["calendar"])
+    assert db["work_records"].find_one({"_id": changed})["amount"] == 1  # what is there is never changed
+
+
 def test_storage_json():
     _reset_data()
     _check_storage()
@@ -3877,6 +4125,7 @@ def test_storage_mongodb():
     config.MONGODB_URI, storage.DB_NAME = uri, "saatchi_test"
     try:
         _check_storage()
+        _check_backup(MongoClient(uri)["saatchi_test"])
         # A redeploy: the server restarts and the local files are back to the ones in the repo
         storage._mongo = None
         assert post_job.get_profile_stats()["review_count"] == 1
@@ -3901,6 +4150,14 @@ def test_storage_mongodb():
             assert raw[name].find_one({"_id": doc["_id"]}) == doc
             assert raw[name].count_documents({"_w": None}) and {d.get("_w") for d in raw[name].find()} == {None, "kumar"}
         assert storage.get("customers", "+91555")["name"] == "Old"
+
+        MongoClient(uri).drop_database("saatchi_test")
+        storage._mongo = None
+        _reset_data()
+        try:
+            _check_cleanup()
+        finally:
+            storage.outside = workers.RAVI
     finally:
         config.MONGODB_URI, storage._mongo = "", None
         MongoClient(uri).drop_database("saatchi_test")
@@ -3927,4 +4184,5 @@ if __name__ == "__main__":
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
     test_late_change_is_decided_by_the_worker(); test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()
+    test_consent_in_the_chats(); test_consent_on_the_website(); test_bot_goes_on_after_an_error(); test_alerts(); test_payment_reminders(); test_cleanup()
     print("All offline tests passed")

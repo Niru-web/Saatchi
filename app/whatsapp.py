@@ -25,7 +25,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 
 import telegram_bot
 
-from . import address_check, channels, config, contact_check, language, language_menu, limits, post_job, routing, same_service
+from . import address_check, channels, cleanup, config, consent, contact_check, language, language_menu, limits, post_job, routing, same_service
 from . import signup, site, storage, web, worker_only, workers
 from .agent import not_finished_text
 
@@ -38,7 +38,8 @@ SAMPLE = "wa:sample"  # button data
 _LINK = re.compile(rf"(?<!\S){routing.LINK}([a-z0-9][a-z0-9-]{{1,39}})(?![\w-])", re.IGNORECASE)
 
 CHOOSE = (
-    "Welcome to Saatchi! To book a worker, please open the link that the worker gave you. To try Saatchi with a sample electrician, tap the button.\n\n"
+    "Welcome to Saatchi! To book a worker, please open the link that the worker gave you, or find one: " + site.ADDRESS + "/find\n\n"
+    "To try Saatchi with a sample electrician, tap the button.\n\n"
     "Worker-a book panna, avanga kudutha link-a open pannunga. Saatchi-a try panna, button-a tap pannunga.\n\n"
     "வேலையாளை புக் செய்ய, அவர் கொடுத்த லிங்கைத் திறக்கவும். Saatchi-யை முயற்சி செய்ய, பட்டனை அழுத்தவும்.\n\n"
     "कारीगर बुक करने के लिए उनका दिया हुआ लिंक खोलिए। Saatchi आज़माने के लिए बटन दबाइए।\n\n"
@@ -229,13 +230,15 @@ def _handle(agent, customer: str, contact: dict, message: dict) -> None:
             send(customer, f"{words['limit']}\n\n{words['not_passed']}".format(worker=agent.worker["name"]))
             return
         sender = _sender(customer, contact)
+        if kind in ("audio", "voice") and _ask_consent(customer, contact, message):  # before the AI model hears it
+            return
         if kind in ("audio", "voice"):
             text = _voice(agent, customer, sender, message.get(kind) or {})
         elif not text:
             send(customer, ONLY_TEXT[telegram_bot.lang_of(customer)])
             return
         if text:
-            _text(agent, customer, sender, text)
+            _text(agent, customer, sender, text, contact, message)
 
 
 def _voice(agent, customer: str, sender: str, voice: dict) -> str:
@@ -272,10 +275,14 @@ def _open(customer: str, worker_id: str) -> None:
         language_menu.handle_message(_call, customer, "/start", False, workers.current()["name"])
 
 
-def _text(agent, customer: str, sender: str, text: str) -> None:
+def _text(agent, customer: str, sender: str, text: str, contact: dict, message: dict) -> None:
     """In the same order as on Telegram: language, PAID and commands, CONFIRM and rating, then the AI model."""
     name = agent.worker["name"]
     if language_menu.handle_message(_call, customer, text, False, name):
+        return
+    answer = cleanup.asked_by_customer(customer, text)
+    if answer:
+        send(customer, answer)
         return
     is_paid, job_id = worker_only.parse_paid(text)
     paid = telegram_bot.customer_paid(customer, job_id, name) if is_paid else ""
@@ -294,8 +301,30 @@ def _text(agent, customer: str, sender: str, text: str) -> None:
                 print("WhatsApp invoice failed:", type(e).__name__)
         send(customer, reply)
         return
+    if _ask_consent(customer, contact, message):
+        return
     reply = agent.handle_message(customer, text, sender)
     _answer(agent, customer, reply, text)
+
+
+def _ask_consent(customer: str, contact: dict, message: dict) -> bool:
+    """True when this customer has not agreed yet: then they are asked, and the message waits."""
+    if not consent.needed(customer):
+        return False
+    consent.hold(customer, (contact, message))
+    send(customer, *consent.question(telegram_bot.lang_of(customer, (message.get("text") or {}).get("body") or "")))
+    return True
+
+
+def _consent_tap(agent, customer: str, yes: bool) -> None:
+    if yes:
+        consent.give(customer)
+    held = consent.take_held(customer)
+    if not yes or not held:
+        send(customer, consent.TEXTS[telegram_bot.lang_of(customer)]["again" if yes else "refused"])
+        return
+    for contact, message in held:
+        _handle(agent, customer, contact, message)
 
 
 def _tap(agent, customer: str, data: str, title: str) -> None:
@@ -308,6 +337,9 @@ def _tap(agent, customer: str, data: str, title: str) -> None:
         send(customer, signup.CLOSED)
         return
     with workers.acting_for(worker_id):
+        if consent.is_tap(query):
+            _consent_tap(agent, customer, query["data"] == consent.YES)
+            return
         lang = query["data"].partition(":")[2]
         if language_menu.is_tap(query) and lang in language.ALL:
             language_menu.save(customer, lang)
@@ -323,7 +355,7 @@ def _tap(agent, customer: str, data: str, title: str) -> None:
 def _answer(agent, customer: str, reply: str, said: str) -> None:
     jobs, buttons = list(agent.new_jobs), agent.buttons
     try:
-        send(customer, reply, buttons)
+        send(customer, telegram_bot.with_sample_note(agent, customer, reply), buttons)
     finally:  # the worker must know, also when the customer's message failed
         if jobs:
             telegram_bot.notify_worker(said, jobs)
@@ -342,10 +374,11 @@ PRIVACY = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="vi
 <p>Saatchi answers customers for electricians, plumbers and other workers, on Telegram, WhatsApp and this website.</p>
 <h2>What is saved</h2><p>Your messages, and what you tell Saatchi for a booking: name, address, the work, the time. On Telegram also your Telegram ID, on WhatsApp your number or
 WhatsApp user ID, on the website the number you enter. After the job: the invoice, whether it was paid, and your rating.</p>
-<h2>What it is used for</h2><p>To answer you, to make and remind you of bookings, and for the invoice. It is not sold and not used for advertising.</p>
+<h2>What it is used for</h2><p>To answer you, to make and remind you of bookings, and for the invoice and its payment. Before you agree, Saatchi keeps only the language you chose and whose link you opened. It is not sold and not used for advertising.</p>
 <h2>Who gets it</h2><p>The worker you write to. To run the service, messages and bookings also pass through Google Gemini (understands messages and voice notes),
 MongoDB Atlas (database), Render (server), and Telegram or Meta (WhatsApp), when you write there. A rating and its text can be shown on the worker's page.</p>
-<h2>Deleting your data</h2><p>Ask the worker you wrote to, in the same chat. The request is passed to Saatchi, and your data is deleted.</p>
+<h2>Changing your mind, and deleting your data</h2><p>Send /deletemydata in the chat with the worker. The request goes to the person who runs Saatchi, who deletes your data. The worker keeps the
+amount and the star rating of a finished job, without your name, number and address. Copies of the database are made every day for emergencies and are open only to that person. A deleted chat can still be in an older copy.</p>
 <p><a href="/">Saatchi</a></html>"""
 
 

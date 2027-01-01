@@ -113,5 +113,27 @@ Each worker's customers, bookings, work records, messages and leave days are kep
 ## Payment QR
 Set `UPI_ID` (e.g. `name@bank`) to show the worker's UPI ID and a payment QR on invoices. If it is missing or mistyped, invoices are sent without them.
 
+Who has confirmed the work but not paid is reminded on the next day and once more on the third, between 10 AM and 7 PM (`app/payments.py`). Nothing goes to somebody who answered PAID, and invoices older than a week are left alone.
+
+## Consent and deleting data
+Before the first message of a customer is saved or given to the AI model, they see what is saved and who reads it, with **Yes** and **No** (`app/consent.py`). Each worker's customers are asked once; customers from before are asked with their next message. Until then the message waits in memory. The website shows the same in a dialog, and the server refuses (428) to save anything without it. The notice of the sample worker also says that nobody comes, and so does a booking confirmation from it on Telegram and WhatsApp.
+
+A customer can send `/deletemydata`: the admin gets a message with the command that deletes them. `/customers` lists all customers of all workers for the admin, each with such a command, and `/forget_sample` stands for the whole sample worker (`app/cleanup.py`). Nothing is deleted before a tap on the button, a fresh backup arrives first, and a real worker's customer with an upcoming booking is refused. Of a real worker's finished jobs the amount and the stars stay, without the person.
+
+## Alerts
+The admin gets a Telegram message when the bot, the reminders, the database or the AI model stops working, and after a start when nobody had answered for more than 15 minutes (`app/alerts.py`, `app/caretaker.py`). The same problem is told once in 6 hours. A bot that stops with an error starts again after 30 seconds.
+
+A server that is down cannot send messages, so `.github/workflows/watch.yml` asks `/health/bot` every 30 minutes. When it fails, GitHub sends an email to the person whose workflow it is. GitHub may run it late, and switches it off in a public repository after 60 days without a commit (Actions tab, **Enable workflow**).
+
+## Backup
+Every evening at 9 the whole database goes as one file to the admin's private Telegram chat (`app/backup.py`), and at once with `/backup`. The file holds customers' names, numbers and addresses: do not forward it, and never commit it. To put back what is missing, on a computer with `MONGODB_URI` in `.env`:
+
+```
+python restore_backup.py saatchi-backup-2027-01-01-2100.json.gz
+python restore_backup.py saatchi-backup-2027-01-01-2100.json.gz --write
+```
+
+The first only shows what is missing. The second adds it, and never changes or deletes what is there. It also brings back customers who were deleted after that backup.
+
 ## Data storage
 Customers, bookings, work records and the worker inbox are kept in MongoDB when `MONGODB_URI` is set, otherwise in JSON files in `data/`. On Render the local files are reset on every redeploy, so set `MONGODB_URI` there. The first connection copies the existing JSON files into MongoDB once. Open `/health/db` to see which storage is in use and whether it is connected.
