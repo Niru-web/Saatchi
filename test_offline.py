@@ -1809,7 +1809,7 @@ class _Site:
         self.app, self.sent, self.works = FastAPI(), [], True
         web.add_to(self.app, self.agent)
         home.add_to(self.app, self.agent.worker)
-        worker_page.add_to(self.app, self.agent.worker)
+        worker_page.add_to(self.app)
         self.day = _future_day(self.agent.worker, 7).isoformat()
 
     def call(self, method, **p):
@@ -2001,11 +2001,63 @@ def test_saatchi_home_page():
                 assert html.escape(home.STORY[lang][message]) in text, (lang, message)
             files = re.findall(r'(?:src|href)="(/(?:static|ravi|chat)[^"]*)"', text)
             assert sum(".webp" in f for f in files) == 3 and all(http.get(f).status_code == 200 for f in files)
+            assert text.count('href="https://t.me/niru_saatchi_bot?start=join"') == 3 and html.escape(t["need_p"]) in text
             assert "<form" not in text and "<input" not in text
             chat = http.get("/chat", params={"lang": lang}).text
             assert site_pages.texts(worker, lang)["demo_for"] in chat and worker["business"] in chat and "Saatchi" in chat.partition("</header>")[0]
         assert http.get("/", headers={"Accept-Language": "ta"}).text == http.get("/?lang=tamil").text
         assert http.get("/static/story.json").status_code == 404
+
+
+def test_pages_of_other_workers():
+    """/w/kumar: his prices, chat and bookings, nothing of the sample, and no way from one worker's chat to the other's."""
+    site = _Site()
+    storage.add("workers", KUMAR)
+    storage.add("workers", {**KUMAR, "id": "waiting", "active": False})
+    storage.outside = None
+    try:
+        with site:
+            a = site.browser()
+            for lang in language.ALL:
+                page, chat = (a.http.get(f"/w/kumar{p}", params={"lang": lang}) for p in ("", "/chat"))
+                assert page.status_code == chat.status_code == 200
+                for text in (page.text, chat.text):
+                    shown = re.sub(r"<script type=.application/json.*?</script>", "", text, flags=re.DOTALL)
+                    assert "{{" not in text and "<!--" not in text and "Kumar Plumbing" in text, lang
+                    assert not re.search(r'Ravi|"/ravi|href="/chat', text), (lang, re.search(r'Ravi|"/ravi|href="/chat', text))
+                    assert site_pages.TEXTS[lang]["demo_for"][:12] not in shown and "start=w_kumar" in text
+                assert "Rs. 250<" in page.text and site_pages.word("Plumber", lang) in page.text
+                t = worker_page.TEXTS[lang]
+                assert not any(t[k] in page.text for k in ("warranty", "pay_p", "sunday", "where_p", "example"))  # he never said these
+                assert '<details class="danger" hidden>' in chat.text
+            assert a.http.get("/w/kumar/qr.png").headers["content-type"] == "image/png"
+            for path in ("/w/waiting", "/w/nobody", "/w/kumar/webhook/whatsapp", "/w/kumar/health/db", "/w/", "/w/KUMAR/chat"):
+                assert a.http.get(path).status_code == 404, path
+
+            at, ravis = a.http, site.browser()
+            def post(path, status=200, **body):
+                a.n += 1
+                res = at.post(f"/w/kumar/chat/{path}", json={"cid": f"kumar-{a.n}-xx", "lang": "english", **body})
+                assert res.status_code == status, res.text
+                return res.json()
+            slot = at.get("/w/kumar/chat/slots", params={"service": "tap_fix", "date": site.day}).json()["slots"]
+            assert slot[0]["time"] == "08:00" and at.get("/w/kumar/chat/slots", params={"service": "fan_install"}).status_code == 422
+            post("book", service="tap_fix", quantity=1, date=site.day, time="10:00", total=250, place={"door": "1", "street": "Main Road", "area": "Tambaram"})
+            post("contact", name="Meena", phone="98765 43210")
+            buttons = [b for m in at.get("/w/kumar/chat/state").json()["messages"] for b in m["buttons"]]
+            done = post("tap", data=next(b["data"] for b in buttons if b["text"] == "Yes, correct"))
+            assert "confirmed" in done["messages"][-1]["text"]
+            assert [c for c, t in site.sent if "NEW JOB" in t] == ["888"]
+            # Ravi's side knows nothing of it, and the same browser has another chat there
+            assert at.get("/chat/state").json()["messages"] == []
+            a.book(site.day, "10:00")
+            assert len({c for c in at.cookies}) == 2
+            with workers.acting_for("ravi"):
+                assert storage.all_docs("calendar") == []  # waits for the number
+            with workers.acting_for("kumar"):
+                assert [e["service"] for e in storage.all_docs("calendar")] == ["Tap repair x1"]
+    finally:
+        storage.outside = workers.RAVI
 
 
 def test_ticket_text():
@@ -2252,6 +2304,54 @@ def test_website_chat():
             res = c.http.get("/chat/state")
             assert res.status_code == 503 and "secret" not in res.text
             c.post("message", 503, text="hello")
+
+
+def test_limit_is_shared_between_workers():
+    """One busy worker does not use up the Gemini limit of the others."""
+    def new():
+        return limits.ModelBudget(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+
+    def as_worker(who, what, *args):
+        with workers.acting_for(who):
+            return what(*args)
+
+    now, everybody = [0.0], ["ravi", "kumar"]
+    with mock.patch.object(limits, "_everybody", lambda: everybody):
+        # Telegram: Ravi is busy, and Kumar's first customer still gets an answer
+        b = new()
+        assert [as_worker("ravi", b.telegram, True) for _ in range(14)] == [True] * 13 + [False]
+        assert as_worker("ravi", b.telegram)  # a started answer is finished
+        assert as_worker("kumar", b.telegram, True)
+        now[0] += 61
+        assert as_worker("ravi", b.telegram, True)
+        # The only worker is never stopped
+        everybody[:] = ["ravi"]
+        assert all(as_worker("ravi", b.telegram, True) for _ in range(30))
+        everybody[:] = ["ravi", "kumar"]
+
+        # Website, day: 20 requests, 5 kept for each
+        b = new()
+        with mock.patch.object(limits, "WEB_PER_DAY", 20), mock.patch.object(limits, "WEB_REQUESTS", 99):
+            assert sum(as_worker("ravi", b.web, True) for _ in range(17)) == 15
+            assert sum(as_worker("kumar", b.web, True) for _ in range(7)) == 5
+        # Website, minute: of two who wait, the one with fewer requests goes first
+        b = new()
+        for _ in range(3):
+            assert as_worker("ravi", b.web, True)
+        b._waiting["kumar"] = 1
+        assert not b._try_web(3, "ravi", everybody) and b._try_web(3, "kumar", everybody)
+        b._waiting.clear()
+        assert b._try_web(3, "ravi", everybody)
+
+    # A customer above the share is not lost: the message goes to the worker
+    _reset_data()
+    with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
+        agent = agent_module.SaatchiAgent()
+    passed = []
+    with mock.patch.object(limits.model, "telegram", return_value=False):
+        agent.handle_message("+555777001", "My fan is broken", pass_on=lambda *a: passed.append(a) or True)
+    assert passed and not agent.client.models.generate_content.called
+    assert ratings.parse("2 taps good price") is None and ratings.parse("5 super") == (5, "super")
 
 
 def test_website_limits():
@@ -3030,7 +3130,7 @@ if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
-    test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
+    test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
     test_address_form(); test_missing_part_of_a_typed_address_is_asked_once()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()
@@ -3039,7 +3139,7 @@ if __name__ == "__main__":
     test_voice_note_goes_to_the_worker_when_it_cannot_be_read(); test_returning_customer_confirms_the_address()
     test_same_work_price_and_times(); test_all_bookings_are_listed_and_cancelled()
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
-    test_website_booking(); test_website_chat(); test_website_limits(); test_mobile_numbers()
+    test_website_booking(); test_website_chat(); test_limit_is_shared_between_workers(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
     test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()

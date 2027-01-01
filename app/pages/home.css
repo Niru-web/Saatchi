@@ -18,7 +18,13 @@ h3+p,h2+p{padding-top:12px;max-width:32em}
 html:lang(ta) .hero h1{font-size:clamp(29px,8vw,46px);line-height:1.24;letter-spacing:0}html:lang(hi) .hero h1{font-size:clamp(38px,10vw,58px);line-height:1.22;letter-spacing:0}
 html:lang(ta-Latn) .hero h1{font-size:clamp(36px,9.6vw,56px);line-height:1.02;letter-spacing:-.03em}
 .lead{padding:16px 0 20px;font-size:18px;max-width:34em}
-.hero .acts .go{display:none}
+
+/* The two ways in: the worker's yellow copy and the customer's pink one */
+.choice{display:grid;padding:0}
+.choice>div{padding:36px var(--side) 40px;scroll-margin-top:12px}
+.choice>div:first-child{background:var(--yellow)}.choice>div:last-child{background:var(--pink);border-top:2px solid var(--ink)}
+.choice h2{font-size:clamp(30px,3.6vw,50px)!important}.choice .acts{padding-top:20px}
+@media (min-width:800px){.choice{grid-template-columns:1fr 1fr}.choice>div:last-child{border-top:0;border-left:2px solid var(--ink)}}
 .three{margin:28px calc(var(--side)*-1) 0;padding:0}
 .three div{padding:16px var(--side)}
 .three div:nth-child(2){background:var(--orange)}.three div:nth-child(3){background:var(--yellow)}
@@ -51,7 +57,7 @@ html:lang(ta-Latn) .hero h1{font-size:clamp(36px,9.6vw,56px);line-height:1.02;le
 .sheets h4{padding-bottom:10px}
 
 .remind{background:var(--orange);display:grid;gap:30px}
-.remind .clock{font-size:clamp(66px,19vw,104px);letter-spacing:-.05em}
+.remind .clock{font-size:clamp(66px,19vw,104px);letter-spacing:-.05em;white-space:normal}
 .remind .at{font-size:20px;font-weight:600;padding:4px 0 14px}
 .remind>div{border-top:2px solid var(--ink);padding-top:16px}
 .foot-note{font-weight:600}
@@ -109,7 +115,7 @@ html:lang(ta-Latn) .hero h1{font-size:clamp(36px,9.6vw,56px);line-height:1.02;le
   .state{grid-template-columns:1fr 1fr;align-items:end}
 }
 @media(min-width:1000px){
-  .home{padding-bottom:0}.bar{display:none}.hero .acts .go{display:inline-flex}
+  .home{padding-bottom:0}.bar{display:none}
   .acts .go,.acts .second{min-height:58px;padding-inline:28px;font-size:20px}
   .hero h1{font-size:min(7.1vw,118px);max-width:12.4em;line-height:.96}
   html:lang(ta) .hero h1{font-size:min(4.7vw,80px);max-width:17em}html:lang(hi) .hero h1{font-size:min(6.6vw,110px);line-height:1.18}html:lang(ta-Latn) .hero h1{font-size:min(6.2vw,104px);max-width:13em;line-height:.98}

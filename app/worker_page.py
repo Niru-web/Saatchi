@@ -1,18 +1,22 @@
-"""/ravi, an example of the page Saatchi makes for a worker. Facts come from data/worker.json and the verified jobs, the rules from data/knowledge/policies.md and faq.md.
+"""/w/<worker>, the page of a worker, and /ravi, an example with the sample worker. Facts come from the worker's profile and the verified jobs.
+Rules like the warranty come from data/knowledge/policies.md and faq.md and are only the sample's: the others never said them, so their page leaves them out.
 Nothing else may be claimed here: no reviews, numbers or promises that are not in the project."""
+import io
 from html import escape
 
+import qrcode
 from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pymongo.errors import PyMongoError
 
-from . import channels, language, post_job, site
+from . import channels, language, post_job, site, workers
 
 TEXTS = {
     language.ENGLISH: {
         "example": "Example: a worker's page made by Saatchi", "about": "About Saatchi",
         "home_title": "{name}, electrician in {city}", "lead": "Switch on the work you need, see the labour price, and pick a time.",
         "rates": "Labour prices", "rates_p": "For labour only. Parts are billed at the shop price, and the final price is confirmed on site.",
+        "real_title": "{name}, {areas}", "u_job": "per job", "telegram": "Write on Telegram",
         "u_visit": "per visit", "u_fan": "per fan", "u_point": "per point", "u_MCB": "per MCB", "u_inverter": "per inverter",
         "warranty": "30-day labour warranty", "warranty_p": "If the same problem comes back within 30 days, {first} fixes it at no labour cost.",
         "pay": "Pay when the job is finished", "pay_p": "UPI, GPay, PhonePe or cash.",
@@ -33,6 +37,7 @@ TEXTS = {
         "example": "Example: Saatchi senja oru worker page", "about": "Saatchi pathi",
         "home_title": "{name}, {city} electrician", "lead": "Venum-gra velaiya ON pannunga, labour vilai paarunga, neram select pannunga.",
         "rates": "Labour vilai", "rates_p": "Labour mattum. Parts shop vilaila varum, final price nerla confirm aagum.",
+        "real_title": "{name}, {areas}", "u_job": "oru velaikku", "telegram": "Telegram-la ezhudhunga",
         "u_visit": "oru visit-ku", "u_fan": "oru fan-ku", "u_point": "oru point-ku", "u_MCB": "oru MCB-ku", "u_inverter": "oru inverter-ku",
         "warranty": "30 naal labour warranty", "warranty_p": "30 naalukkulla adhe problem thirumba vandha, {first} labour kaasu illaama sari pannuvaanga.",
         "pay": "Velai mudinjadhum pay pannunga", "pay_p": "UPI, GPay, PhonePe illa cash.",
@@ -53,6 +58,7 @@ TEXTS = {
         "example": "உதாரணம்: Saatchi உருவாக்கிய பக்கம்", "about": "Saatchi பற்றி",
         "home_title": "{name}, {city} எலக்ட்ரீஷியன்", "lead": "வேண்டிய வேலையை ஆன் செய்து, கூலியைப் பார்த்து, நேரத்தைத் தேர்ந்தெடுங்கள்.",
         "rates": "கூலி விவரம்", "rates_p": "இது கூலி மட்டும். பொருட்களுக்கு கடை விலை தனி. இறுதி விலை நேரில் உறுதி செய்யப்படும்.",
+        "real_title": "{name}, {areas}", "u_job": "ஒரு வேலைக்கு", "telegram": "Telegram-ல் எழுதுங்கள்",
         "u_visit": "ஒரு முறைக்கு", "u_fan": "ஒரு ஃபேனுக்கு", "u_point": "ஒரு பாயிண்டுக்கு", "u_MCB": "ஒரு MCB-க்கு", "u_inverter": "ஒரு இன்வெர்ட்டருக்கு",
         "warranty": "30 நாள் வேலை உத்தரவாதம்", "warranty_p": "30 நாட்களுக்குள் அதே பிரச்சனை வந்தால், {first} கூலி வாங்காமல் சரி செய்வார்.",
         "pay": "வேலை முடிந்ததும் பணம்", "pay_p": "UPI, GPay, PhonePe அல்லது ரொக்கம்.",
@@ -73,6 +79,7 @@ TEXTS = {
         "example": "उदाहरण: Saatchi का बनाया एक पेज", "about": "Saatchi के बारे में",
         "home_title": "{name}, {city} में इलेक्ट्रीशियन", "lead": "जो काम चाहिए उसे ऑन कीजिए, मज़दूरी देखिए और समय चुनिए।",
         "rates": "मज़दूरी की दरें", "rates_p": "यह सिर्फ़ मज़दूरी है। सामान दुकान की कीमत पर अलग से, और अंतिम कीमत मौके पर तय होगी।",
+        "real_title": "{name}, {areas}", "u_job": "हर काम", "telegram": "Telegram पर लिखिए",
         "u_visit": "हर विज़िट", "u_fan": "हर पंखा", "u_point": "हर पॉइंट", "u_MCB": "हर MCB", "u_inverter": "हर इन्वर्टर",
         "warranty": "काम पर 30 दिन की वारंटी", "warranty_p": "30 दिन में वही खराबी फिर आए, तो {first} बिना मज़दूरी के ठीक करेंगे।",
         "pay": "काम पूरा होने पर पेमेंट", "pay_p": "UPI, GPay, PhonePe या नकद।",
@@ -128,16 +135,27 @@ def _jobs(t: dict) -> str:
             f'<div class="rating">{rating}</div>')
 
 
-def add_to(app, worker: dict) -> None:
+def add_to(app) -> None:
     @app.get(site.WORKER, response_class=HTMLResponse)
     def worker_page(request: Request):
         lang = site.of_request(request)
+        worker = workers.current()
         t = site.fill(worker, lang, TEXTS[lang])
+        if not site.is_sample(worker):
+            t["home_title"] = t["real_title"]
         needs = "".join(f'<li>{escape(t.get("w_" + w, w))}</li>' for w in worker["needs_site_visit"])
         names = "".join(f"<li>{escape(site.word(a, lang))}</li>" for a in site.areas(worker))
         html = site.render("worker", worker, lang, site.WORKER, t, rates=_rates(worker, t, lang), needs=needs, area_names=names,
-                           week_days=_week(worker, t, lang), jobs_html=_jobs(t), person=escape(worker["name"]))
+                           week_days=_week(worker, t, lang), jobs_html=_jobs(t), person=escape(worker["name"]), long=" class=long" * (max(map(len, worker["name"].split())) > 8), qr_url=f"{site.page_url(worker)}/qr.png")
         return HTMLResponse(html, headers={"Cache-Control": "no-cache", "Vary": "Accept-Language"})
+
+    @app.get("/qr.png")
+    def page_qr(request: Request):
+        """/w/<worker>/qr.png, to print or to send. It opens the worker's page."""
+        host = str(request.base_url).replace("http://", "https://", 1).rstrip("/")
+        picture = io.BytesIO()
+        qrcode.make(host + site.page_url(workers.current())).save(picture, format="PNG")
+        return Response(picture.getvalue(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
     @app.get("/profile")
     def old_profile(request: Request):

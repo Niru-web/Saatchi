@@ -57,7 +57,7 @@ from app import home, web, worker_page, workers
 agent.pass_to_worker = pass_to_worker
 web.add_to(app, agent)
 home.add_to(app, workers.profile(workers.RAVI))
-worker_page.add_to(app, workers.profile(workers.RAVI))
+worker_page.add_to(app)
 
 @app.on_event("startup")
 def start_telegram_in_background():

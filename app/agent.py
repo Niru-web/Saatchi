@@ -132,7 +132,9 @@ class SaatchiAgent:
         reply, failed = "", False
         for n in range(MAX_TOOL_ROUNDS):
             if channels.of(phone) != channels.WEB:
-                limits.model.telegram()
+                if not limits.model.telegram(first=n == 0):
+                    print("This worker's share of the Gemini limit is used")
+                    break
             elif not limits.model.web(first=n == 0):
                 print("The website's share of the Gemini limit is used")
                 break

@@ -12,7 +12,8 @@ _WORD = re.compile(r"[a-z]+")
 _COUNTED = set("""
     fan fans ceiling exhaust wall switch switches switchboard socket sockets plug plugs light lights tube tubelight bulb
     bulbs led point points mcb inverter inverters geyser geysers ac motor wire wiring board boards room rooms bhk floor
-    house houses veedu job jobs work works velai am pm mani manikku maniku o oclock hour hours minute minutes day days
+    house houses veedu tap taps pipe pipes leak leaks tank tanks sink sinks toilet toilets door doors window windows
+    wall walls coat coats lock locks shelf shelves table tables chair chairs cupboard cupboards job jobs work works velai am pm mani manikku maniku o oclock hour hours minute minutes day days
     naal week weeks month months per peru
 """.split())
 # Anywhere in the text, these make it a question or a request

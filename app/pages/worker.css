@@ -117,3 +117,9 @@ figcaption{max-width:12em;line-height:1.35}
   .how h3{font-size:36px}
   .list li{padding:15px 0;font-size:23px}.list .big{font-size:46px}.lead{font-size:24px}}
 @media(min-width:700px){.sign{position:sticky;top:0;z-index:3}.who strong{font-size:38px}}
+
+/* A real worker: the QR code of this page stands where the sample has its board */
+.hero .code{display:block;width:min(62vw,260px);height:auto;margin:0 auto 34px;border:10px solid #fff;image-rendering:pixelated}
+.tg{display:inline-flex;align-items:center;min-height:44px;color:#fff;font-weight:600;font-size:18px}
+html .home .hero h1.long{font-size:clamp(38px,11vw,90px);line-height:1;overflow-wrap:anywhere}
+.names li{overflow-wrap:anywhere}

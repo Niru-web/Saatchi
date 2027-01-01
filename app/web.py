@@ -3,6 +3,7 @@
 A visitor is known only by a long random ID in a cookie. The database keeps its hash, so nobody can open a chat with what is
 stored there. The worker's commands are not reachable from here: this file never calls telegram_bot.handle_command().
 """
+import contextvars
 import hashlib
 import json
 import re
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from pymongo.errors import PyMongoError
@@ -21,7 +23,7 @@ import telegram_bot
 from app import address_form, bookings, ticket
 
 from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
-from . import post_job, same_service, site, storage, web_chat, worker_only, worker_reply, workers
+from . import post_job, routing, same_service, signup, site, storage, web_chat, worker_only, worker_reply, workers
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
 COOKIE_DAYS = 365
@@ -154,8 +156,21 @@ def _own_page(request: Request) -> None:
         raise HTTPException(403, "Not allowed")
 
 
+_profile = contextvars.ContextVar("profile")  # of the worker this request is about, read once
+
+
+def me() -> dict:
+    return _profile.get()
+
+
+def cookie() -> str:
+    """One for each worker, so a visitor of two workers has two chats that nobody can connect."""
+    worker_id = workers.current_id()
+    return COOKIE if worker_id == workers.RAVI else f"{COOKIE}-{worker_id}"
+
+
 def add_to(app, agent) -> None:
-    router, worker = APIRouter(), workers.profile(workers.RAVI)
+    router = APIRouter()
     per_minute = limits.Window(10, 60)
     buttons_per_minute = limits.Window(30, 60)
     per_address = limits.Window(60, 60)  # many phones of one mobile network can share an address
@@ -166,33 +181,28 @@ def add_to(app, agent) -> None:
     running, running_lock = set(), threading.Lock()
     pdf_lock = threading.Lock()
 
-    card = [{"key": k, "price": v["price"], "names": {lang: site.word(v["label"], lang) for lang in language.ALL}}
-            for k, v in worker["rate_card"].items()]
-    all_texts = {lang: {**site.texts(worker, lang), "worker": worker_reply.FROM_WORKER[lang].format(worker=worker["name"])}
-                 for lang in language.ALL}
-
     def known(request: Request) -> str | None:
         """The visitor's ID, only when this server gave it out."""
-        token = request.cookies.get(COOKIE, "")
+        token = request.cookies.get(cookie(), "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             return None
         return _id_of(token) if web_chat.get(_id_of(token)) else None
 
     def visitor(request: Request, response: Response, lang: str) -> str:
-        token, customer = request.cookies.get(COOKIE, ""), known(request)
+        token, customer = request.cookies.get(cookie(), ""), known(request)
         if not customer:
             if not new_visitors.take(_ip(request)):
                 raise _refuse(429, lang, "visitors")
             token = secrets.token_urlsafe(32)
             customer = _id_of(token)
             web_chat.create(customer)
-        response.set_cookie(COOKIE, token, max_age=COOKIE_DAYS * 86400, secure=True, httponly=True, samesite="strict", path="/")
+        response.set_cookie(cookie(), token, max_age=COOKIE_DAYS * 86400, secure=True, httponly=True, samesite="strict", path="/")
         return customer
 
     def saved_address(record: dict | None) -> str:
         """To offer again. '' for a customer without a booking, and when the door number or area is missing in it."""
         address = ((record or {}).get("jobs") and record.get("address")) or ""
-        return "" if not address or address_form.missing(address, worker) else address
+        return "" if not address or address_form.missing(address, me()) else address
 
     def answer(customer: str | None, after: int = 0) -> dict:
         chat = web_chat.get(customer) if customer else None
@@ -276,9 +286,15 @@ def add_to(app, agent) -> None:
     @router.get("/chat", response_class=HTMLResponse)
     def chat_page(request: Request):
         lang = site.of_request(request)
+        worker = me()
+        card = [{"key": k, "price": v["price"], "names": {lang: site.word(v["label"], lang) for lang in language.ALL}}
+                for k, v in worker["rate_card"].items()]
+        all_texts = {lang: {**site.texts(worker, lang), "worker": worker_reply.FROM_WORKER[lang].format(worker=worker["name"])}
+                     for lang in language.ALL}
         choices = {lang: {k: address_check.TEXTS[lang][k] for k in (address_check.SAME, address_check.OTHER)} for lang in language.ALL}
-        data = {"texts": {lang: {**all_texts[lang], **choices[lang]} for lang in language.ALL}, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params}
-        return HTMLResponse(site.render("chat", worker, lang, "/chat", data=site.json_data(data)),
+        data = {"texts": {lang: {**all_texts[lang], **choices[lang]} for lang in language.ALL}, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params,
+                "base": site.chat_url(worker)}
+        return HTMLResponse(site.render("chat", worker, lang, site.CHAT, data=site.json_data(data)),
                             headers={"Cache-Control": "no-cache", "Vary": "Accept-Language"})
 
     @router.get("/static/{name:path}")
@@ -304,7 +320,7 @@ def add_to(app, agent) -> None:
         """The days to choose from, and the free times of one. free_on(date) -> ["09:00", ...]"""
         today = datetime.now(_TZ).date()
         days = [today + timedelta(days=n) for n in range(DAYS_SHOWN)]
-        days = [d for d in days if d.strftime("%a") in worker["working_hours"]["days"]]
+        days = [d for d in days if d.strftime("%a") in me()["working_hours"]["days"]]
         free = []
         for day in [d for d in days if d.isoformat() == date] if date else days:
             date = day.isoformat()
@@ -316,11 +332,11 @@ def add_to(app, agent) -> None:
 
     @router.get("/chat/slots")
     def slots(request: Request, service: str, quantity: int = 1, date: str = "", lang: str = language.ENGLISH):
-        if service not in worker["rate_card"] or not 1 <= quantity <= 20:
+        if service not in me()["rate_card"] or not 1 <= quantity <= 20:
             raise HTTPException(422, "Unknown service or quantity")
         if not slots_per_address.take(_ip(request)):
             raise _refuse(429, lang, "limit")
-        return offer(date, lang, lambda day: calendar_tool.free_slots(worker, day, _hours(service, quantity)).get("slots", []))
+        return offer(date, lang, lambda day: calendar_tool.free_slots(me(), day, _hours(service, quantity)).get("slots", []))
 
     @router.post("/chat/language", dependencies=[Depends(_own_page)])
     def choose_language(body: _Language, request: Request, response: Response):
@@ -343,7 +359,7 @@ def add_to(app, agent) -> None:
             passed = tell_worker(customer, text)
             number = not (storage.get("customers", customer) or {}).get("contact")
             lines = [first or texts["limit"], texts["passed" if passed else "number" if number else "not_passed"]]
-            return "\n\n".join(lines + [texts["ai"]] * ai_hint).format(worker=worker["name"]), "", "contact" if number else None
+            return "\n\n".join(lines + [texts["ai"]] * ai_hint).format(worker=me()["name"]), "", "contact" if number else None
 
         def act():
             command = worker_only.command_name(text)
@@ -351,11 +367,11 @@ def add_to(app, agent) -> None:
                 return language_menu.ASK, language_menu.buttons(), None
             # A finished job, in the same order as on Telegram: PAID, commands, CONFIRM and rating
             is_paid, job_id = worker_only.parse_paid(text)
-            paid = telegram_bot.customer_paid(customer, job_id, worker["name"]) if is_paid else ""
+            paid = telegram_bot.customer_paid(customer, job_id, me()["name"]) if is_paid else ""
             if paid:
                 return paid, "", None
             if command in worker_only.COMMANDS or job_id:
-                return worker_only.customer_text("refused", storage.get("customers", customer), worker["name"]), "", None
+                return worker_only.customer_text("refused", storage.get("customers", customer), me()["name"]), "", None
             handled, reply, pdf = post_job.handle_customer_post_job_reply(customer, text)
             if handled:
                 return reply, "", None, pdf.stem.removeprefix("INV-") if pdf else ""
@@ -375,7 +391,7 @@ def add_to(app, agent) -> None:
                 if passed:
                     texts = words(customer, text, body.lang)
                     if not passed[0] and not (storage.get("customers", customer) or {}).get("contact"):
-                        reply, form = f"{reply}\n\n{texts['number']}".format(worker=worker["name"]), "contact"
+                        reply, form = f"{reply}\n\n{texts['number']}".format(worker=me()["name"]), "contact"
                     reply += f"\n\n{texts['ai']}"
                 return reply, agent.buttons, form
             finally:
@@ -385,7 +401,7 @@ def add_to(app, agent) -> None:
     @router.post("/chat/book", dependencies=[Depends(_own_page)])
     def book(body: _Booking, request: Request, response: Response, tasks: BackgroundTasks):
         """Price, time and address chosen on the page. No AI, so this works when the Gemini limit is reached."""
-        service = worker["rate_card"].get(body.service)
+        service = me()["rate_card"].get(body.service)
         if not service or service["price"] * body.quantity != body.total:
             raise _refuse(409, body.lang, "price")
         try:
@@ -413,7 +429,7 @@ def add_to(app, agent) -> None:
             texts = TEXTS[lang]
             reply = agent.book_items(customer, shown, [{"service_key": body.service, "quantity": body.quantity}], body.date, body.time,
                                      _hours(body.service, body.quantity), address,
-                                     {k: texts[k].format(worker=worker["name"], limit=worker.get("auto_approve_limit", 2000))
+                                     {k: texts[k].format(worker=me()["name"], limit=me().get("auto_approve_limit", 2000))
                                       for k in ("approval", "waiting")})
             return reply, agent.buttons, contact_form()
         return turn(customer, body, shown, tasks, act)
@@ -451,7 +467,7 @@ def add_to(app, agent) -> None:
                 texts = words(customer)
                 if yes:
                     for held in web_chat.take_held(customer):
-                        reply += "\n\n" + texts["passed" if tell_worker(customer, held) else "not_passed"].format(worker=worker["name"])
+                        reply += "\n\n" + texts["passed" if tell_worker(customer, held) else "not_passed"].format(worker=me()["name"])
                 return reply, agent.buttons, "" if yes else contact_form()
             found = ticket.parse_tap(query)
             if found:
@@ -477,7 +493,7 @@ def add_to(app, agent) -> None:
         if not event:
             raise HTTPException(404, bookings.status_text(customer or "", lang))
         hours = (datetime.fromisoformat(event["end"]) - datetime.fromisoformat(event["start"])).total_seconds() / 3600
-        return offer(date, lang, lambda day: [s for s in calendar_tool.free_slots(worker, day, hours, event["id"]).get("slots", [])
+        return offer(date, lang, lambda day: [s for s in calendar_tool.free_slots(me(), day, hours, event["id"]).get("slots", [])
                                               if f"{day}T{s}" != event["start"][:16]])
 
     @router.post("/chat/move", dependencies=[Depends(_own_page)])
@@ -499,7 +515,7 @@ def add_to(app, agent) -> None:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        if request.url.path not in (site.HOME, site.WORKER) and not request.url.path.startswith(("/chat", "/static")):
+        if request.url.path not in (site.HOME, site.WORKER, "/qr.png") and not request.url.path.startswith(("/chat", "/static")):
             return await call_next(request)
         size = request.headers.get("content-length", "")
         if request.method == "POST" and (not size.isdecimal() or int(size) > MAX_BODY):
@@ -516,8 +532,27 @@ def add_to(app, agent) -> None:
 
     @app.middleware("http")
     async def whose(request: Request, call_next):
-        """Every page is about Ravi so far. Added last, so it is around everything else, also the WhatsApp address."""
-        with workers.acting_for(workers.RAVI):
-            return await call_next(request)
+        """Whose page this is: /w/<worker>, /w/<worker>/chat and everything below it, otherwise Ravi's. The rest of the code sees
+        the address without /w/<worker>, and only this worker's data. Added last, so it is around everything else."""
+        worker_id, path = workers.RAVI, request.url.path
+        if path.startswith("/w/"):
+            worker_id, slash, rest = path[3:].partition("/")
+            path = slash + rest if rest else site.WORKER
+            try:
+                found = (path in (site.WORKER, "/qr.png", site.CHAT) or path.startswith(site.CHAT + "/")) \
+                    and await run_in_threadpool(routing.is_open, worker_id)
+            except PyMongoError as e:
+                print("Database error:", type(e).__name__)
+                return HTMLResponse("Please try again in a few minutes.", 503, _HEADERS)
+            if not found:
+                return HTMLResponse(f"<!DOCTYPE html><meta name=viewport content=\"width=device-width\"><title>Saatchi</title><p>"
+                                    f"{signup.NO_LINK.replace(chr(10), '<p>')}<p><a href=\"/\">Saatchi</a>", 404, _HEADERS)
+            request.scope.update(path=path, raw_path=path.encode())
+        with workers.acting_for(worker_id):
+            token = _profile.set(await run_in_threadpool(workers.current))
+            try:
+                return await call_next(request)
+            finally:
+                _profile.reset(token)
 
     app.include_router(router)
