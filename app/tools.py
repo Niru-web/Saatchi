@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import address_check, bookings, calendar_tool, config, contact_check, language, same_service, storage
+from . import address_check, address_form, bookings, calendar_tool, config, contact_check, language, same_service, storage, ticket
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -236,6 +236,24 @@ class ToolRunner:
             return bookings.status_text(self.phone, self.lang)
         return "\n\n".join(self.replies) or texts["taken"]
 
+    def answer_ticket(self, action: str, job_id: str, date: str = "", start_time: str = "") -> str:
+        """A button on a website ticket, see ticket.py. Returns the reply."""
+        event = next((e for e in bookings.upcoming(self.phone) if e["id"] == job_id), None)
+        if action in (ticket.CANCEL, ticket.NO):
+            if not event:  # cancelled, started or finished in the meantime
+                return bookings.status_text(self.phone, self.lang)
+            reply, self.buttons = ticket.question(event, action, self.lang)
+            return reply
+        if action == ticket.YES:
+            self._cancel_booking(job_id)
+            return "\n\n".join(self.replies) or bookings.status_text(self.phone, self.lang)
+        result = self._reschedule_booking(date, start_time, job_id)
+        if event and result.get("result") != bookings.TOO_LATE:
+            self.buttons = ticket.buttons(job_id, self.lang)
+        if not self.replies and not event:
+            return bookings.status_text(self.phone, self.lang)
+        return "\n\n".join(self.replies) or same_service.TEXTS[self.lang]["taken"]
+
     def answer_contact(self) -> str:
         """The customer confirmed the number. Goes on with the booking that waited for it."""
         check = self.record.pop("contact_check")
@@ -247,7 +265,7 @@ class ToolRunner:
         return "\n\n".join(self.replies) or address_check.TEXTS[self.lang]["taken"]
 
     def book_items(self, items: list[dict], date: str, start_time: str, hours: float, address: str, texts: dict) -> str:
-        """A booking put together on the website, where the customer saw the price. Returns the reply.
+        """A booking put together on the website, where the customer saw the price and chose the address. Returns the reply.
         texts: "approval" and "waiting", for work that the worker must accept first."""
         quote = self._booking_quote(items)
         if quote["labour_total"] is None or quote["labour_total"] > self.worker.get("auto_approve_limit", 2000):
@@ -262,7 +280,7 @@ class ToolRunner:
                 return texts["approval"]
         self.price_seen = quote["labour_total"]
         self._check_and_book({"date": date, "start_time": start_time, "service": ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"]),
-                              "quote": quote, "duration_hours": hours, "details": ""}, address)
+                              "quote": quote, "duration_hours": hours, "details": "", "address_ok": True}, address)
         return "\n\n".join(self.replies) or address_check.TEXTS[self.lang]["taken"]
 
     def _booking_quote(self, items) -> dict | None:
@@ -304,6 +322,7 @@ class ToolRunner:
 
     def _check_and_book(self, booking: dict, address: str) -> dict:
         """Book, or first ask the customer: another one or move the old one, then the address. Both only for a free time."""
+        address = address_check.tidy(address)
         free = calendar_tool.free_slots(self.worker, booking["date"], booking["duration_hours"])
         if "error" in free:
             return free
@@ -316,6 +335,13 @@ class ToolRunner:
                 result["reason"] = f"this customer already has {own[0]} at this time"
             return result
         quote = booking["quote"]
+        known = [j["address"] for j in self.record["jobs"] if j.get("address")]  # the customer confirms these in another question
+        if not booking.get("address_ok") and not any(address_check.similar(address, a) for a in known):
+            parts = address_form.missing(address, self.worker)
+            if parts and not address_form.current(self.record):
+                self.finished = True
+                self.replies.append(address_form.ask(self.record, address, booking, parts, self.lang, self.worker["name"]))
+                return {"booked": False, "reason": "the customer is being asked for the missing part of the address"}
         if contact_check.needed(self.record):
             self.finished = self.needs_contact = True
             self.replies.append(contact_check.wait(self.record, booking, address, self.lang, self.worker["name"]))
@@ -326,7 +352,7 @@ class ToolRunner:
             self.buttons = same_service.buttons(check, self.lang)
             self.replies.append(check["text"])
             return {"booked": False, "reason": "the customer is being asked whether to add another booking or move the old one"}
-        confirmed = self._confirmed_address(address)
+        confirmed = address if booking.get("address_ok") else self._confirmed_address(address)
         if confirmed is None:
             return self._ask_address(address, booking)
         if quote["labour_total"] not in (None, self.price_seen) and not self._price_was_shown(quote["labour_total"]):
@@ -346,7 +372,7 @@ class ToolRunner:
                 "job_id": result["job_id"], "date": b["date"], "time": b["start_time"],
                 "service": b["service"], "address": address, "status": "booked",
             })
-            for check in ("address_check", "service_check"):  # the next booking is asked again
+            for check in ("address_check", "address_missing", "service_check"):  # the next booking is asked again
                 self.record.pop(check, None)
             if address:
                 self.record["address"] = address  # shown in the next question. Every job keeps its own address
@@ -454,7 +480,7 @@ class ToolRunner:
         if name:
             self.record["name"] = name
         if address:
-            self.record["address"] = address
+            self.record["address"] = address_check.tidy(address)
         if preference and preference not in self.record["preferences"]:
             self.record["preferences"].append(preference)
         if note:

@@ -23,6 +23,7 @@ from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
+from app import address_form, ticket
 import make_story
 import telegram_bot
 
@@ -72,7 +73,7 @@ def test_calendar_and_quote():
     record = {"_id": "+919000000009", "jobs": [], "address": None, "preferences": [], "notes": [], "open_tickets": [],
               "turns": [PRICE_SHOWN]}
     runner = ToolRunner(worker, record)
-    res = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "Fan install", "address": "Velachery",
+    res = runner.run("book_job", {"date": ds, "start_time": "10:00", "service": "Fan install", "address": "12 Main Road, Velachery",
                                   "items": ONE_FAN})
     assert res["booked"], res
     assert "10:00" not in calendar_tool.free_slots(worker, ds)["slots"]
@@ -453,7 +454,7 @@ def test_agent_never_claims_a_change_that_did_not_happen():
         return agent.handle_message(PHONE, message)
 
     day = _future_day(worker).isoformat()
-    args = {"date": day, "start_time": "10:00", "service": "Fan", "address": "Adyar", "items": ONE_FAN}
+    args = {"date": day, "start_time": "10:00", "service": "Fan", "address": "12 Main Road, Adyar", "items": ONE_FAN}
     assert "Labour Rs. 350" in turn("Fan evlo?", "Labour Rs. 350")
     assert "JOB-" in turn("Naalaiku 10 mani", [("book_job", args)]) and len(agent.new_jobs) == 1
     job = agent.new_jobs[0]
@@ -823,7 +824,7 @@ def _check_storage():
     d = date.today() + timedelta(days=7)
     while d.strftime("%a") not in worker["working_hours"]["days"]:
         d += timedelta(days=1)
-    job = runner.run("book_job", {"date": d.isoformat(), "start_time": "10:00", "service": "Fan", "address": "Adyar",
+    job = runner.run("book_job", {"date": d.isoformat(), "start_time": "10:00", "service": "Fan", "address": "12 Main Road, Adyar",
                                   "items": ONE_FAN})
     res = runner.run("escalate_to_worker", {"kind": "job", "reason": "Above limit", "summary": "15 fans",
                                             "items": [{"service_key": "fan_install", "quantity": 15}]})
@@ -1145,7 +1146,7 @@ def test_ai_language():
             worker, day.isoformat())["slots"]
         assert free.get("day_for_customer") == (language.day_text(day, lang) if lang in ("tamil", "hindi") else None)
         runner = ToolRunner(worker, {**CustomerMemory().load(f"+91900000000{language.ALL.index(lang)}"), "turns": [PRICE_SHOWN]}, lang)
-        booked = runner.run("book_job", {"date": day.isoformat(), "start_time": free["slots"][0], "service": "Fan", "address": "Adyar",
+        booked = runner.run("book_job", {"date": day.isoformat(), "start_time": free["slots"][0], "service": "Fan", "address": "12 Main Road, Adyar",
                                          "items": ONE_FAN})
         assert language.day_text(day, lang) in runner.replies[0] and booked["date"] == day.isoformat()
     assert language.day_text(date(2027, 1, 5), "hindi") == "5 जनवरी (मंगलवार)"
@@ -1213,7 +1214,7 @@ def test_unanswered_message_goes_to_the_worker():
         _reset_data()  # a first booking: a returning customer is asked about the address instead
         storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang, "turns": [PRICE_SHOWN]})
         reply = turn(message, tool("book_job", {"date": day.isoformat(), "start_time": f"{hour}:00", "service": "Light",
-                                                "address": "Adyar", "items": [{"service_key": "light_install", "quantity": 1}]}), limit)
+                                                "address": "12 Main Road, Adyar", "items": [{"service_key": "light_install", "quantity": 1}]}), limit)
         event = storage.get("calendar", agent.new_jobs[0])
         assert event["id"] in reply and bookings.when(event["start"], lang) in reply and not sent, reply
         assert language.detect(reply) == lang
@@ -1428,7 +1429,7 @@ def test_same_work_price_and_times():
             return agent.handle_message(PHONE, message), results
 
     def book(at, quantity=2, key="fan_install", service="Fan installation", **more):
-        return "book_job", {"date": day, "start_time": at, "service": service, "address": "Adyar",
+        return "book_job", {"date": day, "start_time": at, "service": service, "address": "12 Main Road, Adyar",
                             "items": [{"service_key": key, "quantity": quantity}], **more}
 
     def booked():
@@ -1458,7 +1459,7 @@ def test_same_work_price_and_times():
         job = agent.new_jobs[0]
         event = storage.get("calendar", job)
         assert booked() == ["10:00"] and event["labour_total"] == 700 and event["items"][0]["qty"] == 2
-        assert all(w in reply for w in (job, "10:00 AM", "Rs. 700", "2 x Ceiling fan installation", "Adyar")), reply
+        assert all(w in reply for w in (job, "10:00 AM", "Rs. 700", "Ceiling fan installation\n", ": 2\n", "Adyar")), reply
         assert language.detect(reply) == lang
 
         # The same work again: shown, two buttons, nothing changed
@@ -1577,7 +1578,7 @@ def test_all_bookings_are_listed_and_cancelled():
         # The misleading old reply is in the chat
         storage.add("customers", {**CustomerMemory().load(PHONE), "language": lang, "turns": [
             {"role": "assistant", "text": "You have one booking: JOB-SOON", "at": datetime.now(tz).isoformat()}]})
-        turn("Fan at 11", [("book_job", {"date": day, "start_time": "11:00 AM", "service": "Fan", "address": "Adyar", "items": ONE_FAN})])
+        turn("Fan at 11", [("book_job", {"date": day, "start_time": "11:00 AM", "service": "Fan", "address": "12 Main Road, Adyar", "items": ONE_FAN})])
         data = next(b for row in json.loads(agent.buttons)["inline_keyboard"] for b in row if moved in b["callback_data"])
         assert agent.booking_tap(PHONE, same_service, *same_service.parse_tap({"data": data["callback_data"]}))[0]
         assert storage.get("calendar", moved)["start"][11:16] == "11:00"
@@ -1716,7 +1717,7 @@ def test_many_customers_at_the_same_time():
     with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
         agent = agent_module.SaatchiAgent()
     both = threading.Barrier(2, timeout=10)
-    function = mock.Mock(args={"date": day, "start_time": "10:00 AM", "service": "Fan", "address": "Adyar", "items": ONE_FAN})
+    function = mock.Mock(args={"date": day, "start_time": "10:00 AM", "service": "Fan", "address": "12 Main Road, Adyar", "items": ONE_FAN})
     function.name = "book_job"
     content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
 
@@ -1850,8 +1851,9 @@ class _Browser:
     def state(self):
         return self.http.get("/chat/state").json()
 
-    def book(self, day, time, status=200, service="fan_install", quantity=2, total=700, address="12 Gandhi Street, Adyar", **more):
-        return self.post("book", status, service=service, quantity=quantity, date=day, time=time, address=address, total=total, **more)
+    def book(self, day, time, status=200, service="fan_install", quantity=2, total=700, **more):
+        where = {} if "address" in more or "place" in more else {"place": {"door": "12", "street": "Gandhi Street", "area": "Adyar"}}
+        return self.post("book", status, service=service, quantity=quantity, date=day, time=time, total=total, **where, **more)
 
     def tap(self, label):
         data = [b["data"] for m in self.state()["messages"] for b in m["buttons"] if b["text"] == label][-1]
@@ -1926,8 +1928,8 @@ def test_website_booking():
         assert a.http.post("/chat/message", json={**body, "text": "x" * 30000}).status_code == 413
 
         # The other questions: another booking or move it, then the address
-        assert "12 Gandhi Street" in a.tap("Add another") and "booking is confirmed" in a.tap("Same address")
-        assert len(storage.all_docs("calendar")) == 2 and not [m for m in a.state()["messages"] if m["buttons"]]
+        assert "booking is confirmed" in a.tap("Add another")  # the address was chosen on the page
+        assert len(storage.all_docs("calendar")) == 2
         # Moved and cancelled for real
         assert "cancel" in a.say("cancel all my bookings").lower()
         assert all(e["status"] == "cancelled" for e in storage.all_docs("calendar")) and len(site.to_worker("CANCEL")) >= 1
@@ -2005,6 +2007,167 @@ def test_saatchi_home_page():
         assert http.get("/static/story.json").status_code == 404
 
 
+def test_ticket_text():
+    """Work, quantity and "labour only, parts extra" once each."""
+    event = {"id": "JOB-A", "service": "Fan repair (labour only) x2", "address": "12, Adyar", "start": "2027-01-05T11:00:00+05:30",
+             "items": [{"service_key": "fan_repair", "item": "Fan repair (labour only)", "qty": 2}], "labour_total": 600}
+    for lang, once in (("english", ("Fan repair", "Quantity: 2", "labour only", "parts extra", "Rs. 600")), ("tanglish", ("Fan repair", "Ennikkai: 2", "parts extra")),
+                       ("tamil", ("Fan repair", "எண்ணிக்கை: 2", "கூலி")), ("hindi", ("Fan repair", "संख्या: 2", "मज़दूरी"))):
+        text = bookings.text(bookings.BOOKED, lang, "Ravi", event)
+        assert all(text.count(w) == 1 for w in once) and "x2" not in text and "2 x" not in text, text
+    fan, light = ({"service_key": k, "item": i, "qty": q} for k, i, q in (("fan_install", "Ceiling fan installation", 2), ("light_install", "Light fitting", 1)))
+    text = bookings.text(bookings.BOOKED, "english", "Ravi", {**event, "items": [fan, light], "labour_total": 850})
+    assert "Work: Ceiling fan installation x2, Light fitting x1\n" in text and "Quantity" not in text and "Rs. 850 (labour only, parts extra)" in text
+    other = {"service_key": "other", "item": "Other work", "qty": 1}
+    text = bookings.text(bookings.BOOKED, "english", "Ravi", {**event, "service": "Geyser wiring x1", "items": [other], "labour_total": None})
+    assert "Work: Geyser wiring\n" in text and "Quantity: 1\nThe labour price is confirmed on site." in text
+    old = bookings.text(bookings.BOOKED, "english", "Ravi", {k: v for k, v in event.items() if k not in ("items", "labour_total")})
+    assert "Work: Fan repair x2\n" in old and "Quantity" not in old
+    assert address_check.tidy(" 12 Gandhi Street ,  Adyar , Chennai") == "12 Gandhi Street, Adyar, Chennai"
+
+
+def test_ticket_buttons():
+    """Change time and cancel on the website ticket: after a question, by the rules of bookings.py, only for the own booking."""
+    with _Site() as site:
+        a, b = site.browser(), site.browser()
+        a.book(site.day, "10:00")
+        a.contact()
+        b.contact(name="Kumar")
+        job = storage.all_docs("calendar")[0]
+        slip = a.state()["messages"][-1]
+        assert slip["kind"] == "slip" and [x["text"] for x in slip["buttons"]] == ["Change time", "Cancel booking"]
+
+        def now(job_id=job["id"]):
+            return storage.get("calendar", job_id)
+
+        # Cancel asks first. "No" changes nothing and gives the buttons back
+        assert "really want to cancel" in a.tap("Cancel booking") and now()["status"] == "booked"
+        assert "stays as it is" in a.tap("No, keep it") and now()["status"] == "booked" and not site.to_worker("CANCEL")
+        assert [x["text"] for x in a.state()["messages"][-1]["buttons"]] == ["Change time", "Cancel booking"]
+
+        # The times: with the length of this booking (2 fans, 2 hours), without its own time. Nobody else gets them
+        def times(browser, **more):
+            return browser.http.get("/chat/move-slots", params={"job_id": job["id"], **more})
+        slots = [s["time"] for s in times(a, date=site.day).json()["slots"]]
+        assert "10:00" not in slots and "11:00" in slots and slots[-1] == "16:00"
+        assert times(b).status_code == times(site.browser()).status_code == 404 and job["id"] not in times(b).text
+        b.post("move", job_id=job["id"], date=site.day, time="12:00")
+        site.browser().post("move", 404, job_id=job["id"], date=site.day, time="12:00")
+        b.post("tap", data=f"ticket:yes:{job['id']}")
+        assert now() == job and a.http.post("/chat/move", json={}, headers={"Origin": "https://evil.test"}).status_code == 403
+
+        # Moved for real, and the worker knows. A time that is taken meanwhile changes nothing
+        reply = a.post("move", job_id=job["id"], date=site.day, time="14:00")["messages"]
+        assert "booking is moved" in reply[-1]["text"] and now()["start"][11:16] == "14:00" and len(site.to_worker("BOOKING MOVED")) == 1
+        assert reply[-1]["buttons"] and len(a.state()["open"]) == 1  # only the newest ones are left
+        calendar_tool.book(site.agent.worker, PHONE, site.day, "09:00", 1, "Fan", "Adyar", "")
+        reply = a.post("move", job_id=job["id"], date=site.day, time="09:00")["messages"][-1]
+        assert "changed nothing" in reply["text"] and reply["buttons"] and now()["start"][11:16] == "14:00"
+        for bad in ("2027-02-30", "x"):
+            a.post("move", 422, job_id=job["id"], date=bad, time="09:00")
+
+        # Less than 2 hours before: the worker decides
+        soon, moved = datetime.now(calendar_tool._TZ) + timedelta(hours=1), now()
+        storage.update("calendar", {**now(), "start": soon.isoformat(), "end": (soon + timedelta(hours=2)).isoformat()})
+        a.tap("Cancel booking")
+        assert "less than 2 hours" in a.tap("Yes, cancel it") and now()["status"] == "booked" and site.to_worker("Cancel: " + job["id"])
+        storage.update("calendar", {**now(), "start": moved["start"], "end": moved["end"]})
+
+        # Cancelled only after "Yes". An old button afterwards tells the truth
+        a.say("hello")
+        a.book(site.day, "16:00", service="fan_repair", quantity=1, total=300)
+        second = storage.all_docs("calendar")[-1]["id"]
+        a.tap("Cancel booking")
+        assert "booking is cancelled" in a.tap("Yes, cancel it") and now(second)["status"] == "cancelled" and now()["status"] == "booked"
+        assert len(site.to_worker("BOOKING CANCELLED")) == 1 and times(a).status_code == 200
+        assert a.http.get("/chat/move-slots", params={"job_id": second}).status_code == 404
+        # The AI model sees the question, so a typed "yes" makes sense to it
+        assert any("really want to cancel" in t["text"] for t in storage.get("customers", a.id)["turns"])
+        assert site.model.call_count == 1
+        assert all(set(t) == set(ticket.TEXTS["english"]) for t in ticket.TEXTS.values()) and set(ticket.TEXTS) == set(language.ALL)
+
+
+def test_name_and_number_go_only_to_the_worker():
+    """What the form on the website promises."""
+    with _Site() as site:
+        a = site.browser()
+        a.book(site.day, "10:00")
+        a.contact(name="Meenakshi")
+        a.say("When do you come?")
+        asked = str(site.model.call_args)
+        assert "When do you come?" in asked and "Meenakshi" not in asked and "98765" not in asked and "43210" not in asked
+        assert site.to_worker("Meenakshi") and all(c == "777" for c, _ in site.sent)
+        storage.add("work_records", {"job_id": "JOB-W", "customer_chat_id": a.id, "customer_name": "Meenakshi", "service": "Fan",
+                                     "verified_at": "2026-12-30 10:00", "rating": 5, "review": "Good work"})
+        page = a.http.get("/ravi?lang=english").text
+        assert "Good work" in page and "Customer, 5/5" in page and "Meenakshi" not in page
+    # Telegram customers are still greeted by name
+    assert "Name: Meena" in context._memory_block({**CustomerMemory().load(PHONE), "name": "Meena"})
+
+
+def test_address_form():
+    with _Site() as site:
+        a = site.browser()
+        place = {"door": "A-11", "building": "Premier Mills", "street": "Gandhi Street", "area": "Velachery", "landmark": "", "pin": ""}
+        # A required field is empty, or the PIN code is wrong: said in the page's language, and nothing is saved
+        for change, word in (({"door": " "}, "door or flat number"), ({"street": ","}, "street"), ({"area": ""}, "area"), ({"pin": "60004"}, "6 digits"),
+                             ({"pin": "abcdef"}, "6 digits"), ({"pin": "000042"}, "6 digits")):
+            res = a.http.post("/chat/book", json={"cid": "12345678", "lang": "english", "service": "fan_install", "quantity": 2, "date": site.day,
+                                                  "time": "10:00", "total": 700, "place": {**place, **change}})
+            assert res.status_code == 422 and word in res.json()["detail"], res.text
+        a.book(site.day, "10:00", 422, address="Somewhere")  # not a saved address
+        assert not storage.all_docs("web_chats") and a.state()["address"] == ""
+
+        a.book(site.day, "10:00", place={**place, "street": " Gandhi  Street , "})
+        assert "A-11, Premier Mills, Gandhi Street, Velachery\n" in a.contact() + "\n"
+        assert storage.all_docs("calendar")[0]["address"] == "A-11, Premier Mills, Gandhi Street, Velachery"
+        assert "Address: A-11, Premier Mills, Gandhi Street, Velachery\n" in site.to_worker("NEW JOB")[0]
+
+        # Again: the saved address is offered, only to this browser, and not asked a second time in the chat
+        saved = a.state()["address"]
+        assert saved == "A-11, Premier Mills, Gandhi Street, Velachery" and site.browser().state()["address"] == ""
+        light = {"service": "light_install", "quantity": 1, "total": 150}
+        assert "booking is confirmed" in a.book(site.day, "13:00", address=saved, **light)["messages"][-1]["text"]
+        reply = a.book(site.day, "14:00", place={**place, "door": "5", "building": "", "landmark": "Near the temple", "pin": "600 042"},
+                       service="mcb_replace" if "mcb_replace" in site.agent.worker["rate_card"] else "fan_repair",
+                       quantity=1, total=site.agent.worker["rate_card"].get("mcb_replace", site.agent.worker["rate_card"]["fan_repair"])["price"])
+        full = "5, Gandhi Street, Velachery, Near the temple, 600042"
+        assert full in reply["messages"][-1]["text"] and a.state()["address"] == full
+        a.book(site.day, "16:00", 422, address=saved, **light)  # an old page with the old address
+        # A saved address without a door number is not offered: the form asks for it
+        storage.change_if("customers", a.id, {}, {"address": "Velachery"})
+        assert a.state()["address"] == ""
+
+
+def test_missing_part_of_a_typed_address_is_asked_once():
+    _reset_data()
+    worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    for address, parts in (("12 Gandhi Street, Adyar", []), ("A-11, Premier Mills, Gandhi Street, Velachery", []), ("Flat B, Lake Road, Guindy", []),
+                           ("12/3 2nd Cross Street, Mylapore", []), ("12, Gandhi Nagar", []), ("7 Gandhi St Velacheri", []), ("१२ गांधी रोड, अड्यार", []),
+                           ("Adyar", ["door"]), ("2nd Street, Adyar", ["door"]), ("Gandhi Street, Velachery 600042", ["door"]),
+                           ("12 Gandhi Street", ["area"]), ("12 Gandhi Street, Chennai", ["area"]), ("12, Lake Apartments, near the temple", ["area"]),
+                           ("", ["door", "area"]), ("Gandhi Street", ["door", "area"])):
+        assert address_form.missing(address, worker) == parts, (address, address_form.missing(address, worker))
+
+    day = _future_day(worker).isoformat()
+    for n, lang in enumerate(language.ALL):
+        record = {**CustomerMemory().load(f"+91900000020{n}"), "language": lang, "turns": [{**PRICE_SHOWN, "at": datetime.now(calendar_tool._TZ).isoformat()}]}
+        args = {"date": day, "start_time": f"{10 + n}:00", "service": "Fan", "items": ONE_FAN}
+
+        def book(address):
+            runner = ToolRunner(worker, record, lang)
+            return runner.run("book_job", {**args, "address": address}), runner
+        # Also when the AI saved the same address in the profile just before
+        ToolRunner(worker, record, lang).run("update_customer_profile", {"address": "Gandhi Street , Adyar"})
+        assert record["address"] == "Gandhi Street, Adyar"
+        res, runner = book("Gandhi Street, Adyar")
+        assert not res["booked"] and runner.finished and language.detect(runner.replies[0]) == lang, runner.replies
+        assert "Gandhi Street, Adyar" in context._memory_block(record) and "asked for the missing part" in context._memory_block(record)
+        # Answered, or not: booked now, not asked again. The next booking can be asked again
+        res, runner = book("12 Gandhi Street, Adyar" if n % 2 else "Gandhi Street, Adyar")
+        assert res["booked"] and "address_missing" not in record, res
+
+
 def test_website_chat():
     with _Site() as site:
         a = site.browser()
@@ -2020,8 +2183,10 @@ def test_website_chat():
             words = site_pages.texts(worker, lang)
             assert set(words) == set(site_pages.texts(worker, language.ENGLISH)) and not re.search(r"\{(?!n\})", "".join(words.values())), lang
             used = set(re.findall(r'data-t="(\w+)"', (site_pages.PAGES / "chat.html").read_text(encoding="utf-8"))) | set(re.findall(r'\bt\("(\w+)"', script))
-            assert used <= set(words), used - set(words)
             page = a.http.get("/chat", params={"lang": lang}).text
+            shown = json.loads(re.search(r'id="data">(.*?)</script>', page, re.S).group(1))["texts"][lang]
+            assert used | {"e_door", "e_street", "e_area", "e_pin", "pick_address"} <= set(shown), used - set(shown)
+            assert shown["bot"] == "Saatchi" and "Saatchi" in shown["hello"] and "Ravi Kumar" in shown["contact_why"]
             assert f'<html lang="{site_pages.CODES[lang]}">' in page and "{{" not in page and words["panel"] in page
         for lang in (language.TAMIL, language.HINDI):  # nothing on the rate card is left in English letters only
             for v in worker["rate_card"].values():
@@ -2069,7 +2234,7 @@ def test_website_chat():
 
         # The model books too, but never without a number
         c = site.browser()
-        function = mock.Mock(args={"date": site.day, "start_time": "4:00 PM", "service": "Fan", "address": "Adyar main road", "items": ONE_FAN})
+        function = mock.Mock(args={"date": site.day, "start_time": "4:00 PM", "service": "Fan", "address": "12 Main Road, Adyar", "items": ONE_FAN})
         function.name = "book_job"
         content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
         site.model.side_effect = lambda **_: mock.Mock(function_calls=[function], candidates=[mock.Mock(content=content)])
@@ -2327,6 +2492,8 @@ if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
+    test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
+    test_address_form(); test_missing_part_of_a_typed_address_is_asked_once()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_past_jobs_are_not_upcoming(); test_notdone(); test_invoice_upi_id()
     test_chosen_language_in_every_message(); test_ai_language(); test_hindi_ratings(); test_invoice_pdf_stays_in_english()

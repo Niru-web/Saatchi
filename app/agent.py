@@ -210,6 +210,15 @@ class SaatchiAgent:
             bookings.sync_jobs(record)
             return self._by_code(record, shown, lambda runner: runner.book_items(*booking))
 
+    def ticket_tap(self, raw_id: str, shown: str, *answer) -> str:
+        """A button on a website ticket. answer: see ToolRunner.answer_ticket()"""
+        phone = channels.customer_id(raw_id)
+        with customer_lock(phone):
+            self.new_jobs, self.buttons, self.needs_contact = [], "", False
+            record = self.memory.load(phone)
+            bookings.sync_jobs(record)
+            return self._by_code(record, shown, lambda runner: runner.answer_ticket(*answer))
+
     def give_contact(self, raw_id: str, name: str, phone: str) -> tuple[str, str]:
         """Show the number back to the customer: (question, buttons). Not added to the turns, which the AI model reads."""
         customer_id = channels.customer_id(raw_id)

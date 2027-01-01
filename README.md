@@ -36,6 +36,8 @@ Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker
 ## Address of a repeat booking
 When a customer who has booked before books again, the bot shows the saved address and asks whether the work is there, with the buttons **Same address** and **Different address** (`app/address_check.py`). Nothing is booked until they answer; typing the answer works too, which is how WhatsApp customers do it. Every booking keeps its own address, and the newest one is shown the next time.
 
+If a typed address seems to have no door number or no area, the bot asks for it once before booking (`app/address_form.py`). Without an answer to that, the address is used as it is.
+
 ## Questions about all bookings
 "What are my bookings?" and "Cancel all my bookings" are answered by code from the live calendar, never from the chat history (`app/booking_requests.py`). Clear messages do not use the AI at all; for other wordings the AI calls a tool that does the same. After "cancel all" the customer gets a result for each booking: cancelled, too late and passed to the worker, or failed.
 
@@ -62,6 +64,9 @@ A customer's ID says where they write from: Telegram, the website or WhatsApp (`
 - **Example page:** `/ravi` (`app/worker_page.py`) is the page of the sample worker with the rate card, rules, areas and verified jobs. `/profile` leads there. `/health` answers with a short status for monitoring.
 - **Design:** a carbon-copy bill book. Pink is the customer's copy, yellow the worker's, and orange, where the two meet, is Saatchi. Texts in four languages, header and footer are in `app/site.py`, the look in `app/pages/site.css`; `/ravi` has its own look in `worker.css`. The Anek fonts (`app/pages/fonts/`, SIL Open Font License) are cut to the letters the pages need, and a page loads only those of its language.
 - **Who is writing:** a long random ID in a secure cookie that page scripts cannot read. The database keeps only its hash. A phone number never opens a chat.
+- **Ticket:** a confirmed booking has the buttons **Change time** and **Cancel booking** (`app/ticket.py`). Cancelling asks first. Both use the rules and messages of `app/bookings.py`, so less than 2 hours before the job the worker decides.
+- **Address form:** door number, street and area are required; building, landmark and PIN code are optional (`app/address_form.py`). It is saved as one line. A returning customer first sees the saved address with **Same address** and **Different address**.
+- **Name and mobile number** go only to the worker: the AI model does not get them, and a website customer's review on `/ravi` is shown without the name.
 - **Name and mobile number** are asked before a booking, shown back to confirm, and marked "not verified" in the worker's alert (`app/contact_check.py`). They are not part of the chat history the AI reads.
 - **"Price and booking"** on the page works without the AI, so a customer can finish a booking also when the Gemini limit is reached.
 - **Limits** (`app/limits.py`, `app/web.py`): the website starts a Gemini request only while Telegram and the website together made fewer than 10 in the last minute, and at most 300 a day. One customer can send 10 messages a minute and 100 a day. Above a limit the customer is told so, and the worker gets the message once there is a number to call.

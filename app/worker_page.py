@@ -6,7 +6,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pymongo.errors import PyMongoError
 
-from . import language, post_job, site
+from . import channels, language, post_job, site
 
 TEXTS = {
     language.ENGLISH: {
@@ -103,6 +103,13 @@ def _week(worker: dict, t: dict, lang: str) -> str:
                    f'<span class="off"> {escape(t["open" if d in days else "shut"])}</span></li>' for d in site.WEEK)
 
 
+def _first_name(record: dict) -> str:
+    """Not for website customers: their form says that only the worker gets the name."""
+    if channels.of(str(record.get("customer_chat_id") or "")) == channels.WEB:
+        return "Customer"
+    return str(record.get("customer_name") or "Customer").split(" ")[0]
+
+
 def _jobs(t: dict) -> str:
     """Verified jobs and ratings. The page also opens when the database does not answer: Render checks this address."""
     try:
@@ -112,7 +119,7 @@ def _jobs(t: dict) -> str:
         return f'<p class="count">{escape(t["down"])}</p>'
     if stats["review_count"]:
         words = t["rating_1"] if stats["review_count"] == 1 else t["ratings"].replace("{n}", str(stats["review_count"]))
-        quotes = "".join(f'<li><p>{escape(str(r.get("review") or ""))}</p><small>{escape(str(r.get("customer_name") or "Customer").split(" ")[0])}, '
+        quotes = "".join(f'<li><p>{escape(str(r.get("review") or ""))}</p><small>{escape(_first_name(r))}, '
                          f'{r["rating"]}/5, {escape(str(r.get("service") or ""))}</small></li>' for r in stats["recent_reviews"])
         rating = f'<p class="stars"><strong class="big">{stats["avg_rating"]}</strong> {escape(words)}</p><ul class="quotes">{quotes}</ul>'
     else:

@@ -45,8 +45,47 @@
           <label for="day" data-t="day">{{day}}</label>
           <select id="day"></select>
           <fieldset><legend data-t="time">{{time}}</legend><div id="times" class="times"></div></fieldset>
-          <label for="address" data-t="address">{{address}}</label>
-          <textarea id="address" rows="2" maxlength="300" autocomplete="street-address"></textarea>
+          <fieldset id="address">
+            <legend data-t="address">{{address}}</legend>
+            <div id="saved" hidden>
+              <p id="saved-text"></p>
+              <div class="times">
+                <label><input type="radio" name="where" value="same"><span data-t="same"></span></label>
+                <label><input type="radio" name="where" value="other"><span data-t="other"></span></label>
+              </div>
+              <p id="e-where" class="err" role="alert"></p>
+            </div>
+            <div id="place" class="place">
+              <div class="f-door">
+                <label for="a-door"><span data-t="door">{{door}}</span></label>
+                <input id="a-door" name="door" maxlength="60" autocomplete="address-line1" aria-describedby="e-door" aria-required="true">
+                <p id="e-door" class="err" role="alert"></p>
+              </div>
+              <div class="f-building">
+                <label for="a-building"><span data-t="building">{{building}}</span> <small>(<span data-t="optional">{{optional}}</span>)</small></label>
+                <input id="a-building" name="building" maxlength="60" autocomplete="off">
+              </div>
+              <div class="f-street">
+                <label for="a-street"><span data-t="street">{{street}}</span></label>
+                <input id="a-street" name="street" maxlength="80" autocomplete="address-line2" aria-describedby="e-street" aria-required="true">
+                <p id="e-street" class="err" role="alert"></p>
+              </div>
+              <div class="f-area">
+                <label for="a-area"><span data-t="area">{{area}}</span></label>
+                <input id="a-area" name="area" maxlength="50" autocomplete="address-level3" aria-describedby="e-area" aria-required="true">
+                <p id="e-area" class="err" role="alert"></p>
+              </div>
+              <div class="f-landmark">
+                <label for="a-landmark"><span data-t="landmark">{{landmark}}</span> <small>(<span data-t="optional">{{optional}}</span>)</small></label>
+                <input id="a-landmark" name="landmark" maxlength="60" autocomplete="off">
+              </div>
+              <div class="f-pin">
+                <label for="a-pin"><span data-t="pin">{{pin}}</span> <small>(<span data-t="optional">{{optional}}</span>)</small></label>
+                <input id="a-pin" name="pin" maxlength="10" autocomplete="postal-code" inputmode="numeric" aria-describedby="e-pin">
+                <p id="e-pin" class="err" role="alert"></p>
+              </div>
+            </div>
+          </fieldset>
           <button id="book" class="go" data-t="book">{{book}}</button>
         </div>
         <p id="booking-note" class="note" role="status"></p>
@@ -64,12 +103,24 @@
     <div id="log" role="log" aria-live="polite"></div>
     <form id="contact" hidden>
       <h3 data-t="contact">{{contact}}</h3>
+      <p class="small" data-t="contact_why">{{contact_why}}</p>
       <label for="name" data-t="name">{{name}}</label>
       <input id="name" maxlength="60" autocomplete="name">
       <label for="phone" data-t="phone">{{phone}}</label>
       <input id="phone" type="tel" maxlength="20" autocomplete="tel">
       <button class="go" data-t="save">{{save}}</button>
       <p id="contact-note" class="note" role="status"></p>
+    </form>
+    <form id="move" hidden>
+      <h3 data-t="move">{{move}}</h3>
+      <label for="move-day" data-t="day">{{day}}</label>
+      <select id="move-day"></select>
+      <fieldset><legend data-t="time">{{time}}</legend><div id="move-times" class="times"></div></fieldset>
+      <div class="row">
+        <button class="yes" data-t="move">{{move}}</button>
+        <button type="button" id="keep" data-t="keep">{{keep}}</button>
+      </div>
+      <p id="move-note" class="note" role="status"></p>
     </form>
     <p id="status" class="note" role="status"></p>
     <p class="small own"><span data-t="private">{{private}}</span> <button type="button" id="change" class="link" data-t="change" hidden>{{change}}</button></p>
