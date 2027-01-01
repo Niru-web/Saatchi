@@ -9,3 +9,4 @@ venv/
 .env
 
 data/web_chats.json
+data/worker_replies.json

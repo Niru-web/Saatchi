@@ -31,7 +31,7 @@ The invoice PDF is always in English, because ReportLab does not draw Tamil and 
 The Telegram bot reminds the customer between 6 PM and 10 PM the evening before a job, and again 1 hour before it (`app/reminders.py`). Render stops a free service after 15 minutes without visitors, so the app visits its own public URL every 10 minutes. That uses up to 744 of the 750 free instance hours a Render workspace gets each month, so keep only one free service in the workspace.
 
 ## One-tap worker approval
-Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker.json`, or an emergency goes to the worker's Telegram chat (`WORKER_CHAT_ID`) with **YES** and **NO** buttons. One tap sends the answer to the customer, and the agent remembers it for 14 days (`app/approvals.py`). Complaints and questions are sent without buttons.
+Work that needs a site visit, a quote above `auto_approve_limit` in `data/worker.json`, or an emergency goes to the worker's Telegram chat (`WORKER_CHAT_ID`) with **YES** and **NO** buttons. One tap sends the answer to the customer, and the agent remembers it for 14 days (`app/approvals.py`). Complaints and questions are sent without them.
 
 ## Address of a repeat booking
 When a customer who has booked before books again, the bot shows the saved address and asks whether the work is there, with the buttons **Same address** and **Different address** (`app/address_check.py`). Nothing is booked until they answer; typing the answer works too, which is how WhatsApp customers do it. Every booking keeps its own address, and the newest one is shown the next time.
@@ -46,6 +46,9 @@ When a customer who has booked before books again, the bot shows the saved addre
 
 ## When the AI cannot answer
 If the AI model gives no answer, for example because the Gemini limit is reached, the customer's name and message (or voice note) are sent to the worker. The customer is told that the message was passed on only if that send worked; otherwise they are asked to send it again in a few minutes.
+
+## The worker answers a customer
+Every customer message that reaches the worker on Telegram has a **Reply** button (`app/worker_reply.py`). After a tap, the worker's next text or voice note is shown back with the customer's name, contact and message, and goes out only after a tap on **Anuppu** (send). A voice note is sent as the text Saatchi understood, which the worker sees first. The answer is saved together with its customer before it is shown, so it cannot go to anybody else. On the website it appears in the chat under the worker's name, and the worker is told that the customer sees it when they open the page. An unused tap ends after 1 hour; commands like `/done` still work meanwhile. WhatsApp customers have no button yet.
 
 ## Worker-only commands
 `/done JOB-XXXX 700 notes`, `/notdone JOB-XXXX`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.

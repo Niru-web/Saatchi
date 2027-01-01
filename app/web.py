@@ -20,7 +20,7 @@ from pymongo.errors import PyMongoError
 import telegram_bot
 
 from . import address_check, approvals, calendar_tool, channels, config, contact_check, language, language_menu, limits
-from . import post_job, same_service, site, storage, web_chat, worker_only
+from . import post_job, same_service, site, storage, web_chat, worker_only, worker_reply
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
 COOKIE_DAYS = 365
@@ -151,7 +151,8 @@ def add_to(app, agent) -> None:
 
     card = [{"key": k, "price": v["price"], "names": {lang: site.word(v["label"], lang) for lang in language.ALL}}
             for k, v in worker["rate_card"].items()]
-    all_texts = {lang: site.texts(worker, lang) for lang in language.ALL}
+    all_texts = {lang: {**site.texts(worker, lang), "worker": worker_reply.FROM_WORKER[lang].format(worker=worker["name"])}
+                 for lang in language.ALL}
 
     def known(request: Request) -> str | None:
         """The visitor's ID, only when this server gave it out."""
@@ -195,7 +196,7 @@ def add_to(app, agent) -> None:
             return False
         if not to_worker.take(customer) or not to_worker_all.take():
             return False
-        return telegram_bot.pass_to_worker(record.get("name") or "", contact_check.worker_line(record), text)
+        return telegram_bot.pass_to_worker(record.get("name") or "", contact_check.worker_line(record), text, customer)
 
     def turn(customer: str, body: _Sent, shown: str, tasks: BackgroundTasks, act, tapped: str = "") -> dict:
         """act() -> (reply, buttons, form or None[, job ID of an invoice]). One at a time for each customer."""
@@ -338,7 +339,7 @@ def add_to(app, agent) -> None:
             try:
                 passed = []
 
-                def pass_on(name, sender, message):
+                def pass_on(name, sender, message, customer_id):
                     passed.append(tell_worker(customer, message))
                     return passed[-1]
                 reply = agent.handle_message(customer, text, pass_on=pass_on)

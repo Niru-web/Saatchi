@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, same_service, storage, worker_day, worker_only
+from app import address_check, approvals, bookings, channels, contact_check, language, language_menu, limits, reminders, same_service, storage, worker_day, worker_only, worker_reply
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -148,16 +148,23 @@ def notify_worker(customer_msg: str, job_ids: list[str]):
         print("Worker alert failed:", e)
 
 
-def pass_to_worker(name: str, sender: str, message: str) -> bool:
+def pass_to_worker(name: str, sender: str, message: str, customer_id: str) -> bool:
     """A customer's message that the AI could not answer. True only when Telegram accepted it."""
     if not TOKEN or not WORKER_CHAT_ID:
         return False
     lines = ["📩 BOT-AALA BADHIL SOLLA MUDIYALA", "", f"Customer: {name or sender or 'Pudhu customer'}"]
     if name and sender:
         lines.append(f"Contact: {sender}")
-    lines += ["", f"Message: {message[:3000]}", "", "Neenga customer-kitta neradiya pesunga."]
+    buttons, hint = {}, "Neenga customer-kitta neradiya pesunga."
+    if worker_reply.can_reach(customer_id):
+        try:
+            button = worker_reply.button(worker_reply.save_message(customer_id, name, sender, message))
+            buttons, hint = {"reply_markup": json.dumps({"inline_keyboard": [[button]]})}, "Badhil anuppa Reply tap pannunga."
+        except Exception as e:  # database not reachable: the message still goes to the worker, without the button
+            print("Saving the passed message failed:", type(e).__name__)
+    lines += ["", f"Message: {message[:3000]}", "", hint]
     try:
-        return bool(call("sendMessage", chat_id=WORKER_CHAT_ID, text="\n".join(lines)).get("ok"))
+        return bool(call("sendMessage", chat_id=WORKER_CHAT_ID, text="\n".join(lines), **buttons).get("ok"))
     except Exception as e:
         print("Passing the message to the worker failed:", type(e).__name__)
         return False
@@ -177,7 +184,7 @@ def pass_voice_to_worker(chat_id, message: dict) -> bool:
         name = (storage.get("customers", f"+{chat_id}") or {}).get("name") or ""
     except Exception:
         name = ""
-    return pass_to_worker(name, sender_of(message.get("from") or {}), "(voice note, mela irukku)")
+    return pass_to_worker(name, sender_of(message.get("from") or {}), "(voice note, mela irukku)", f"+{chat_id}")
 
 
 def handle_booking_tap(agent: SaatchiAgent, query: dict) -> None:
@@ -378,6 +385,8 @@ def main():
                         handle_booking_tap(agent, query)
                     elif worker_day.is_leave_tap(query):
                         worker_day.handle_tap(call, query, from_worker)
+                    elif worker_reply.is_tap(query):
+                        worker_reply.handle_tap(call, query, from_worker, agent.worker["name"])
                     else:
                         approvals.handle_tap(call, query, WORKER_CHAT_ID, agent.worker["name"])
                 except Exception as e:
@@ -410,14 +419,19 @@ def main():
 
             try:
                 user_id = str((message.get("from") or {}).get("id") or "")
+                # "naalaiku" counts from when it was sent, also when the bot reads it after midnight
+                sent_at = datetime.fromtimestamp(message["date"], timezone.utc) if message.get("date") else None
+                # The worker's answer to a customer, after a tap on "Reply"
+                if (worker_only.is_worker(user_id, chat_id, WORKER_CHAT_ID)
+                        and worker_reply.handle_message(call, chat_id, text, sent_at)):
+                    continue
+
                 # /start and /language
                 if language_menu.handle_message(call, str(chat_id), text, worker_only.is_worker(
                         user_id, chat_id, WORKER_CHAT_ID), agent.worker["name"]):
                     continue
 
                 # 1. Worker-only commands (/done, /notdone, /summary, PAID, leave): customers are refused
-                # "naalaiku" counts from when it was sent, also when the bot reads it after midnight
-                sent_at = datetime.fromtimestamp(message["date"], timezone.utc) if message.get("date") else None
                 if handle_command(str(chat_id), user_id, text, agent.worker["name"], sent_at):
                     continue
 

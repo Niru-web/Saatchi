@@ -71,7 +71,7 @@ function line(who, m) {
 }
 
 function finish(box, ...parts) {
-  if (parts[0].dataset.who === "you") box.className = "you";
+  if (parts[0].dataset.who !== "bot") box.className = parts[0].dataset.who;
   box.append(...parts);
   $("log").append(box);
   return box;
@@ -98,7 +98,7 @@ function show(data) {
   for (const m of data.messages) {
     if (m.n <= newest) continue;
     newest = m.n;
-    last = line(m.role === "customer" ? "you" : "bot", m);
+    last = line(m.role === "customer" ? "you" : m.kind === "worker" ? "worker" : "bot", m);
     if (m.buttons.length) {
       const row = el("div");
       row.className = "row";
