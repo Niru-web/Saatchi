@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import calendar_tool, config, language, reminders, storage
+from . import calendar_tool, config, language, reminders, same_person, storage
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -199,7 +199,8 @@ def upcoming(phone: str, now: datetime | None = None) -> list[dict]:
     """Booked, not started yet, and not closed with /done. Only these may be shown as bookings or changed."""
     now = now or datetime.now(_TZ)
     done = {r["job_id"] for r in storage.all_docs("work_records")}
-    events = [e for e in storage.all_docs("calendar") if e.get("phone") == phone and e.get("status") == "booked"
+    mine = same_person.ids(phone)  # also what they booked on another channel
+    events = [e for e in storage.all_docs("calendar") if e.get("phone") in mine and e.get("status") == "booked"
               and datetime.fromisoformat(e["start"]) > now and e["id"] not in done]
     return sorted(events, key=lambda e: datetime.fromisoformat(e["start"]))
 
@@ -214,7 +215,7 @@ def _find(phone: str, job_id: str, now: datetime) -> tuple[str, dict | None]:
             return NOT_FOUND, None
         job_id = mine[0]["id"]
     event = storage.get("calendar", job_id)
-    if not event or event.get("phone") != phone:
+    if not event or event.get("phone") not in same_person.ids(phone):
         return NOT_FOUND, None
     if event["status"] == "cancelled":
         return ALREADY_CANCELLED, event
@@ -290,9 +291,9 @@ def move(worker: dict, phone: str, date_str: str, start_hm: str, job_id: str = "
 
 def sync_jobs(record: dict) -> None:
     """Make the jobs in the customer's memory match the calendar, which is what really counts."""
-    jobs = {j["job_id"]: j for j in record["jobs"]}
+    jobs, mine = {j["job_id"]: j for j in record["jobs"]}, same_person.ids_of(record)
     for e in storage.all_docs("calendar"):
-        if e.get("phone") != record["_id"]:
+        if e.get("phone") not in mine:
             continue
         if e["id"] not in jobs:
             jobs[e["id"]] = {"job_id": e["id"], "service": e["service"], "address": e["address"]}
@@ -345,7 +346,8 @@ def checked_reply(reply: str, phone: str, lang: str) -> str:
     if not claims:
         return reply
     named = [storage.get("calendar", j) for j in set(re.findall(r"JOB-\w+", reply.upper()))]
-    mine = [e for e in named if e and e.get("phone") == phone]
+    me = same_person.ids(phone)
+    mine = [e for e in named if e and e.get("phone") in me]
     if named and len(mine) == len(named):
         # Talking about an earlier change that really happened
         if ((CANCELLED not in claims or all(e["status"] == "cancelled" for e in mine))

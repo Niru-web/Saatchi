@@ -26,7 +26,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 import telegram_bot
 
 from . import address_check, channels, cleanup, config, consent, contact_check, language, language_menu, limits, post_job, routing, same_service
-from . import signup, site, storage, web, worker_only, workers
+from . import signup, site, storage, web, web_code, worker_only, workers
 from .agent import not_finished_text
 
 API = "https://graph.facebook.com/v23.0"
@@ -303,6 +303,10 @@ def _text(agent, customer: str, sender: str, text: str, contact: dict, message: 
         return
     if _ask_consent(customer, contact, message):
         return
+    answer = web_code.asked(customer, text, telegram_bot.lang_of(customer))
+    if answer:
+        send(customer, *answer)
+        return
     reply = agent.handle_message(customer, text, sender)
     _answer(agent, customer, reply, text)
 
@@ -373,7 +377,8 @@ PRIVACY = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="vi
 <h1>Privacy at Saatchi</h1>
 <p>Saatchi answers customers for electricians, plumbers and other workers, on Telegram, WhatsApp and this website.</p>
 <h2>What is saved</h2><p>Your messages, and what you tell Saatchi for a booking: name, address, the work, the time. On Telegram also your Telegram ID, on WhatsApp your number or
-WhatsApp user ID, on the website the number you enter. After the job: the invoice, whether it was paid, and your rating.</p>
+WhatsApp user ID, on the website the number you enter. If Telegram or WhatsApp confirms the same number, or you enter a code from there on the website,
+your details and bookings with that worker are used in all these chats. After the job: the invoice, whether it was paid, and your rating.</p>
 <h2>What it is used for</h2><p>To answer you, to make and remind you of bookings, and for the invoice and its payment. Before you agree, Saatchi keeps only the language you chose and whose link you opened. It is not sold and not used for advertising.</p>
 <h2>Who gets it</h2><p>The worker you write to. To run the service, messages and bookings also pass through Google Gemini (understands messages and voice notes),
 MongoDB Atlas (database), Render (server), and Telegram or Meta (WhatsApp), when you write there. A rating and its text can be shown on the worker's page.</p>

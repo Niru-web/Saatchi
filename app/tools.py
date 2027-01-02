@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import address_check, address_form, bookings, calendar_tool, config, contact_check, language, same_service, storage, ticket, workers
+from . import address_check, address_form, bookings, calendar_tool, config, contact_check, language, same_person, same_service, storage, ticket, workers
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -271,6 +271,11 @@ class ToolRunner:
         check = self.record.pop("contact_check")
         self.record["name"] = check["name"] or self.record.get("name")
         self.record["contact"] = {"phone": check["phone"], "verified": check.get("verified", False), "at": _now()}
+        if same_person.number(self.record):  # from now on they are the same person as on another channel, also in this turn
+            storage.create("customers", self.record)
+            storage.change_if("customers", self.phone, {}, {"contact": self.record["contact"]})
+            same_person.fill(self.record)
+            bookings.sync_jobs(self.record)
         self._tell_contact()
         if "booking" not in check:
             return contact_check.TEXTS[self.lang]["saved"]

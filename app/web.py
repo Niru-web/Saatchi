@@ -23,7 +23,7 @@ import telegram_bot
 from app import address_form, bookings, ticket
 
 from . import address_check, approvals, calendar_tool, channels, cleanup, config, consent, contact_check, language, language_menu, limits
-from . import post_job, routing, same_service, signup, site, storage, web_chat, worker_only, worker_reply, workers
+from . import post_job, routing, same_service, signup, site, storage, web_chat, web_code, worker_only, worker_reply, workers
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
 COOKIE_DAYS = 365
@@ -240,6 +240,23 @@ def add_to(app, agent) -> None:
             return False
         return telegram_bot.pass_to_worker(record.get("name") or "", contact_check.worker_line(record), text, customer)
 
+    def send_held(customer: str) -> str:
+        """There is a number now: the messages that waited for it go to the worker. Returns what to add to the reply."""
+        texts = words(customer)
+        return "".join("\n\n" + texts["passed" if tell_worker(customer, held) else "not_passed"].format(worker=me()["name"]) for held in web_chat.take_held(customer))
+
+    def use_code(customer: str, code: str, lang: str) -> tuple:
+        """They are a customer of Telegram or WhatsApp too, see web_code.py."""
+        phone, wrong = web_code.use(customer, code)
+        if not phone:
+            return web_code.TEXTS[lang][wrong].format(worker=me()["name"]), "", None
+        check = contact_check.current(storage.get("customers", customer) or {}) or {}
+        waited = "booking" in check
+        reply = agent.give_phone(customer, check.get("name") or "", phone, True)
+        if not waited:  # instead of "your number is saved"
+            reply = bookings.list_text(customer, lang)
+        return f"{web_code.TEXTS[lang]['linked']}\n\n{reply}{send_held(customer)}", agent.buttons, ""
+
     def turn(customer: str, body: _Sent, shown: str, tasks: BackgroundTasks, act, tapped: str = "") -> dict:
         """act() -> (reply, buttons, form or None[, job ID of an invoice]). One at a time for each customer."""
         with running_lock:
@@ -374,7 +391,10 @@ def add_to(app, agent) -> None:
             return "\n\n".join(lines + [texts["ai"]] * ai_hint).format(worker=me()["name"]), "", "contact" if number else None
 
         def act():
-            command = worker_only.command_name(text)
+            command, code = worker_only.command_name(text), web_code.typed(text)
+            if code:
+                record = storage.get("customers", customer)
+                return use_code(customer, code, language.of_customer(record) if record or body.lang not in language.ALL else body.lang)
             asked = cleanup.asked_by_customer(customer, text, body.lang if body.lang in language.ALL else "")
             if asked:
                 return asked, "", None
@@ -479,10 +499,8 @@ def add_to(app, agent) -> None:
             found = contact_check.parse_tap(query)
             if found:
                 yes, reply = agent.contact_tap(customer, *found)
-                texts = words(customer)
                 if yes:
-                    for held in web_chat.take_held(customer):
-                        reply += "\n\n" + texts["passed" if tell_worker(customer, held) else "not_passed"].format(worker=me()["name"])
+                    reply += send_held(customer)
                 return reply, agent.buttons, "" if yes else contact_form()
             found = ticket.parse_tap(query)
             if found:

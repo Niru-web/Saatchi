@@ -142,6 +142,9 @@ class _JsonBackend:
         return next((c for c in self.all("customers")
                      if any(j.get("job_id") == job_id for j in c.get("jobs", []))), None)
 
+    def find_customers_by_phone(self, phone):
+        return [c for c in self.all("customers") if (c.get("contact") or {}).get("phone") == phone and c["contact"].get("verified") is True]
+
     def ping(self):
         pass
 
@@ -236,6 +239,9 @@ class _MongoBackend:
     def find_customer_by_job(self, job_id):
         return self._clean("customers", self.db["customers"].find_one({"jobs.job_id": job_id, **self._mine("customers")}))
 
+    def find_customers_by_phone(self, phone):
+        return [self._clean("customers", d) for d in self.db["customers"].find({"contact.phone": phone, "contact.verified": True, **self._mine("customers")})]
+
     def ping(self):
         self.db.command("ping")
 
@@ -300,6 +306,12 @@ def delete(name: str, key: str) -> None:
 
 def find_customer_by_job(job_id: str) -> dict | None:
     return _backend().find_customer_by_job(job_id)
+
+
+def find_customers_by_phone(phone: str) -> list[dict]:
+    """The current worker's customers whose number is proven, see same_person.py. A number that was only typed is never found."""
+    on_whatsapp = get("customers", f"whatsapp:{phone}")
+    return _backend().find_customers_by_phone(phone) + ([on_whatsapp] if on_whatsapp else [])
 
 
 def snapshot() -> dict[str, list[dict]] | None:

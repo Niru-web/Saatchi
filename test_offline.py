@@ -23,7 +23,7 @@ from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
-from app import address_form, letters, alerts, backup, caretaker, cleanup, consent, payments, ticket, work_entry, worker_jobs
+from app import address_form, letters, alerts, backup, caretaker, cleanup, consent, payments, same_person, ticket, web_code, work_entry, worker_jobs
 import restore_backup
 import make_story
 import telegram_bot
@@ -3069,8 +3069,15 @@ def test_website_after_the_job():
 def test_mobile_numbers():
     for raw in ("9876543210", "+91 98765 43210", "919876543210", "09876543210", "98765-43210", "९८७६५४३२१०", "௯௮௭௬௫௪௩௨௧௦"):
         assert contact_check.mobile(raw) == "+919876543210", raw
-    for raw in ("", "987654321", "98765432101", "1234567890", "+44 9876543210", "9876543210 x", "+1 9876543210"):
+    for raw in ("", "987654321", "98765432101", "1234567890", "+91 1234567890", "9876543210 x", "+1 98765", "+0 9876543210"):
         assert contact_check.mobile(raw) is None, raw
+    for raw in ("+65 9123 4567", "0065 91234567", "+65-9123-4567"):
+        assert contact_check.mobile(raw) == "+6591234567", raw
+    assert contact_check.mobile("07400 123456", "GB") == contact_check.mobile("+44 7400 123456") == "+447400123456" and contact_check.mobile("020 7946 0958", "GB") is None
+    assert contact_check.mobile("(415) 555-2671", "US") == "+14155552671" and contact_check.spaced("+447400123456") == "+44 7400 123456"
+    # Telegram leaves out the "+". A Singapore number has ten digits too, and must not become somebody's number in India
+    assert contact_check.shared("6591234567", own=True) == "+6591234567" and contact_check.shared("919876543210", own=True) == "+919876543210"
+    assert contact_check.shared("98765 43210", own=False) == "+919876543210"
 
 
 def test_hindi_ratings():
@@ -4417,7 +4424,7 @@ def test_number_on_telegram():
     try:
         with mock.patch.object(contact_check, "ASKED", (contact_check.channels.WEB, contact_check.channels.TELEGRAM)):
             for how, line in (("button", "+91 98765 43210 (Telegram)"), ("typed", "+91 98765 43210 (Telegram, not verified)"), ("other", "+91 98765 43210 (Telegram, not verified)"),
-                              ("abroad", "+14155550100 (Telegram)")):
+                              ("abroad", "+1 415-555-0100 (Telegram)")):
                 bot = fresh()
                 sent = bot.say(MEENA, "Book a fan at 10")
                 assert len(sent) == 1 and "mobile number" in sent[0][1] and "form" not in sent[0][1] and not storage.all_docs("calendar"), sent
@@ -4453,6 +4460,160 @@ def test_number_on_telegram():
         limits.model = old
 
 
+NUMBER = "+919876543210"
+
+
+def _proven(customer_id, verified=True, **more):
+    """A customer whose number Telegram confirmed, or who only typed it."""
+    record = {**CustomerMemory().load(customer_id), "contact": {"phone": NUMBER, "verified": verified, "at": "2027-01-01T10:00:00+05:30"}, **more}
+    CustomerMemory().save(record)
+    return record
+
+
+def _job(customer_id, day, hour="10:00", address="12, Gandhi Street, Adyar"):
+    job = calendar_tool.book(workers.current(), customer_id, day, hour, 1, "Fan repair", address, "")
+    record = CustomerMemory().load(customer_id)
+    bookings.sync_jobs(record)
+    CustomerMemory().save({**record, "address": address})
+    return job["job_id"]
+
+
+def test_same_person_on_every_channel():
+    """Booked on Telegram, then writes on WhatsApp with the same number: known there, and can change the booking."""
+    with _WhatsApp() as wa:
+        day = _future_day(workers.current(), 7).isoformat()
+        _proven(f"+{MEENA}", name="Meena", language="english", preferences=["evenings"], notes=[{"text": "has a dog", "at": "x"}])
+        job = _job(f"+{MEENA}", day)
+        stranger = calendar_tool.book(workers.current(), "+4444", day, "14:00", 1, "Wiring", "Secret Street", "")["job_id"]
+        me = f"whatsapp:{NUMBER}"
+        record = wa.agent._load(me)
+        block = context._memory_block(record)
+        assert all(w in block for w in ("Name: Meena", "Gandhi Street", "evenings", "has a dog", job)) and stranger not in block and "Secret" not in block
+        assert [e["id"] for e in bookings.upcoming(me)] == [job]
+        CustomerMemory().save(record)
+        # The work is finished: the one who booked it is asked, although both memories have the job now
+        assert post_job.find_job_owner(job)[0] == str(MEENA)
+        # No number shown, another number, or another worker: a stranger
+        for other in ("whatsapp:IN.55", "whatsapp:+919876543211", "whatsapp:+19876543210"):
+            assert same_person.ids(other) == {other} and not wa.agent._load(other)["jobs"]
+        _add_kumar()
+        with workers.acting_for("kumar"):
+            assert not wa.agent._load(me)["jobs"] and wa.agent._load(me)["name"] is None and same_person.ids(me) == {me}
+        assert bookings.cancel(me, stranger)["result"] == bookings.NOT_FOUND
+        assert bookings.cancel(me, job)["result"] == bookings.CANCELLED and storage.get("calendar", job)["phone"] == f"+{MEENA}"
+
+
+def test_typed_number_opens_nothing():
+    """Somebody types another person's number on the website: they see and change nothing, and the real customer does not get theirs."""
+    with _Site() as site:
+        _proven(f"+{MEENA}", name="Meenakshi", address="99, Secret Street, Adyar", notes=[{"text": "key under the mat", "at": "x"}])
+        job = _job(f"+{MEENA}", site.day, "14:00", "99, Secret Street, Adyar")
+        a, b = site.browser(), site.browser()
+        for browser, phone in ((a, "98765 43210"), (b, "91234 56789")):
+            browser.book(site.day, "10:00" if browser is a else "11:00", quantity=1, total=350)
+            browser.contact(name="Thief", phone=phone)
+        known, unknown = (re.sub(r"JOB-\w+|1[01]:00|\+91 \d+ \d+|\d{4}-\d\d-\d\dT[\d:+]+", "", "".join(m["text"] for m in x.state()["messages"])) for x in (a, b))
+        assert known == unknown  # not even a hint that the number is known
+        a.say("What is my address?")
+        asked = str(site.model.call_args)
+        assert not any(w in asked + str(a.state()) for w in ("Secret", "Meenakshi", "under the mat", job))
+        assert bookings.cancel(a.id, job)["result"] == bookings.NOT_FOUND and same_person.ids(a.id) == {a.id}
+        assert same_person.ids(f"+{MEENA}") == {f"+{MEENA}"} and len(bookings.upcoming(f"+{MEENA}")) == 1
+        # The same on Telegram: a number that was typed, or one of a forwarded contact
+        _proven("+4444", verified=False)
+        assert same_person.ids("+4444") == {"+4444"}
+    for more, proven in (({}, True), ({"forward_origin": {"type": "user"}}, False)):
+        _reset_data()
+        bot = _Bot()
+        bot.run(message={"chat": {"id": MEENA}, "from": {"id": MEENA, "first_name": "Meena"}, "contact": {"phone_number": "919876543210", "user_id": MEENA}, **more})
+        assert storage.get("customers", f"+{MEENA}")["contact"]["verified"] is proven
+
+
+def test_website_code():
+    """/webcode on Telegram, typed on the website: the same person."""
+    with _Site() as site, mock.patch.object(web_code, "_wrong", limits.Window(5, 3600)), mock.patch.object(web_code, "_wrong_all", limits.Window(30, 3600)):
+        bot = _Bot()
+
+        def code():
+            return re.search(r"WEB-\d{6}", bot.say(MEENA, "/webcode")[0][1])[0]
+        storage.add("customers", {**CustomerMemory().load(f"+{MEENA}"), "language": "english"})
+        assert "mobile number" in bot.say(MEENA, "/webcode")[0][1] and "request_contact" in bot.calls[-1][2]["reply_markup"]
+        _proven(f"+{MEENA}", name="Meenakshi", language="english")
+        job = _job(f"+{MEENA}", site.day, "14:00")
+        # A booking is waiting for a number: the code is enough, and the saved address is offered
+        a = site.browser()
+        a.book(site.day, "10:00")
+        old, new = code(), code()
+        assert "wrong" in a.say(old) and job not in str(a.state())  # only the newest one counts
+        reply = a.say(new.lower().replace("-", " "))
+        assert "Welcome back" in reply and site.model.call_count == 0, reply
+        state = a.state()
+        assert state["has_contact"] and state["form"] == "" and "Gandhi Street" in state["address"]
+        assert {e["id"] for e in bookings.upcoming(a.id)} >= {job} and same_person.ids(a.id) == {a.id, f"+{MEENA}"}
+        assert web_code.TEXTS["english"]["linked"] not in site.browser().say(new)  # it works once
+        # Without a waiting booking: the bookings are shown. The AI model hears neither name nor number
+        b = site.browser()
+        assert job in b.say(code())
+        b.say("Hi")
+        asked = str(site.model.call_args)
+        assert job in asked and "Meenakshi" not in asked and "43210" not in asked and "WEB-" not in asked
+        # Too old, for another worker, and guessing
+        late = code()
+        with mock.patch.object(web_code.time, "monotonic", lambda: 10 ** 9):
+            assert web_code.use("x", late[4:]) == ("", "wrong")
+        right = code()
+        _add_kumar()
+        with workers.acting_for("kumar"):
+            assert web_code.use("y", right[4:]) == ("", "wrong")
+        c = site.browser()
+        wrong = f"WEB-{(int(right[4:]) + 1) % 1000000:06}"
+        assert all("wrong" in c.say(wrong) for _ in range(5)) and "Too many" in c.say(wrong) and "Too many" in c.say(right)
+        # Changing the number on the website to one that is only typed ends it
+        b.contact(phone="91234 56789")
+        assert same_person.ids(b.id) == {b.id}
+        for pin in ("600020", "web", "WEB-12345", "my code is WEB-123456"):
+            assert web_code.typed(pin) == ""
+    for lang in language.ALL:
+        assert set(web_code.TEXTS[lang]) == set(web_code.TEXTS["english"])
+
+
+def test_deleting_a_person_of_two_channels():
+    _reset_data()
+    day = _future_day(workers.current(), 7).isoformat()
+    _proven(f"+{MEENA}", name="Meena")
+    _job(f"+{MEENA}", day)
+    CustomerMemory().save({**CustomerMemory().load(f"whatsapp:{NUMBER}"), "name": "Meena"})
+    _proven("+4444", verified=False, name="Typed the same number")
+    wanted = cleanup.code(workers.RAVI, f"whatsapp:{NUMBER}")
+    question = cleanup._question(wanted)[0]
+    assert "telegram, whatsapp" in question and "Customers: 2, bookings: 1" in question, question
+    with mock.patch.object(cleanup, "send_backup", lambda: True):
+        cleanup._delete(wanted)
+    assert [c["_id"] for c in storage.all_docs("customers")] == ["+4444"] and not storage.all_docs("calendar")
+
+
+def test_same_person_mongodb():
+    uri = os.getenv("TEST_MONGODB_URI")
+    if not uri:
+        return
+    _reset_data()
+    with mock.patch.object(storage, "DB_NAME", "saatchi_test"), mock.patch.object(config, "MONGODB_URI", uri), mock.patch.object(storage, "_mongo", None):
+        db = storage._backend().db
+        try:
+            _add_kumar()
+            for worker_id in (workers.RAVI, "kumar"):
+                with workers.acting_for(worker_id):
+                    me = f"+{MEENA}{len(worker_id)}"
+                    _proven(me, name=worker_id)
+                    _proven("+4444", verified=False)
+                    CustomerMemory().save(CustomerMemory().load(f"whatsapp:{NUMBER}"))
+                    job = _job(me, _future_day(workers.current(), 7).isoformat())
+                    assert same_person.ids(f"whatsapp:{NUMBER}") == {me, f"whatsapp:{NUMBER}"} and same_person.ids("+4444") == {"+4444"}
+                    assert [e["id"] for e in bookings.upcoming(f"whatsapp:{NUMBER}")] == [job]
+        finally:
+            db.client.drop_database("saatchi_test")
+
+
 if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
@@ -4476,4 +4637,5 @@ if __name__ == "__main__":
     test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()
     test_consent_in_the_chats(); test_consent_on_the_website(); test_bot_goes_on_after_an_error(); test_alerts(); test_payment_reminders(); test_cleanup()
     test_done_needs_a_real_booking(); test_length_of_a_job(); test_number_on_telegram()
+    test_same_person_on_every_channel(); test_typed_number_opens_nothing(); test_website_code(); test_deleting_a_person_of_two_channels(); test_same_person_mongodb()
     print("All offline tests passed")
