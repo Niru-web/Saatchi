@@ -173,6 +173,8 @@ class SaatchiAgent:
         by_model = bool(reply) and not runner.replies
         if by_model:
             reply = language.am_pm(bookings.checked_reply(reply, phone, lang))
+            if runner.needs_contact:  # the worker was asked something, and has nobody to call yet
+                reply += "\n\n" + contact_check.TEXTS[lang]["call"].format(worker=self.worker["name"])
         elif not reply:
             reply = runner.waiting or self._not_finished(record, message, sender, runner, pass_on)
 

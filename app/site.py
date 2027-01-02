@@ -50,6 +50,8 @@ _WORDS = {
 }
 _WORDS[language.TAMIL].update({"Plumber": "பிளம்பர்", "Painter": "பெயிண்டர்", "Carpenter": "தச்சர்", "AC technician": "AC டெக்னீஷியன்"})
 _WORDS[language.HINDI].update({"Plumber": "प्लंबर", "Painter": "पेंटर", "Carpenter": "बढ़ई", "AC technician": "AC टेक्नीशियन"})
+_WORDS[language.TAMIL].update({"Mason": "கொத்தனார்", "Tile worker": "டைல்ஸ் வேலை", "Welder": "வெல்டர்", "Appliance repair": "வீட்டு சாதன ரிப்பேர்", "Cleaner": "சுத்தம் செய்பவர்"})
+_WORDS[language.HINDI].update({"Mason": "राजमिस्त्री", "Tile worker": "टाइल मिस्त्री", "Welder": "वेल्डर", "Appliance repair": "घरेलू मशीन रिपेयर", "Cleaner": "सफ़ाई कर्मचारी"})
 _WORDS[language.TANGLISH] = _WORDS[language.ENGLISH]
 
 

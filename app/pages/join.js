@@ -27,7 +27,7 @@ function lines() { $("more").hidden = $("lines").children.length >= max; }
 
 // The names of usual work for these trades. What the worker wrote or priced stays
 function offer() {
-  $("services").hidden = !trades().length;
+  $("services").hidden = !trades().length && !$("other").value.trim();
   const names = trades().flatMap(name => examples[name]);
   for (const r of rows()) if (!r.price && (!r.label || r.label === r.example) && !names.includes(r.example)) r.line.remove();
   for (const name of names) if (!removed.has(name) && !rows().some(r => r.label === name)) addLine(name, "", name);
@@ -35,7 +35,7 @@ function offer() {
 
 function form() {
   const number = text => /^(rs\.?|₹)?\s*[\d,]+\s*(\/-)?$/i.test(text) ? Number(text.replace(/\D/g, "")) : null;
-  return {lang, name: $("name").value, trade: trades(), area: $("area").value, days: all("days").filter(e => e.checked).map(e => e.value),
+  return {lang, name: $("name").value, trade: trades(), other: $("other").value, area: $("area").value, days: all("days").filter(e => e.checked).map(e => e.value),
           hours: [$("start").value, $("end").value], upi: $("upi").value,
           // Without a price the worker is asked each time. 0 is refused: something was written that is no price
           services: rows().filter(r => r.price || r.label).map(r => ({label: r.label, price: r.price ? number(r.price) || 0 : null}))};
@@ -49,12 +49,12 @@ function restore() {
   let old;
   try { old = JSON.parse(sessionStorage.getItem(KEEP)); } catch { /* as above */ }
   if (!old) return;
-  for (const id of ["name", "area", "upi"]) $(id).value = old[id];
+  for (const id of ["name", "area", "upi", "other"]) $(id).value = old[id] || "";
   [$("start").value, $("end").value] = old.hours;
   for (const e of all("days")) e.checked = old.days.includes(e.value);
   for (const e of all("trade")) e.checked = old.trade.includes(e.value);
   for (const r of old.rows) addLine(...r);
-  $("services").hidden = !old.trade.length;
+  $("services").hidden = !old.trade.length && !$("other").value.trim();
 }
 
 function show(wrong) {
@@ -98,7 +98,7 @@ $("form").addEventListener("submit", async event => {
     $("go").textContent = t.go;
   }
 });
-$("form").addEventListener("input", event => { if (event.target.name === "trade") offer(); keep(); });
+$("form").addEventListener("input", event => { if (event.target.name === "trade" || event.target.id === "other") offer(); keep(); });
 $("more").addEventListener("click", () => addLine().focus());
 $("back").addEventListener("click", () => { $("last").hidden = true; $("form").hidden = false; $("name").focus(); });
 restore();

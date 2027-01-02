@@ -7,9 +7,10 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import bookings, channels, config, language, storage, worker_jobs, worker_reply, workers
+from . import bookings, calendar_tool, channels, config, language, storage, web_chat, worker_jobs, worker_reply, workers
 from .channels import cannot_deliver as _cannot_deliver
 from .memory import CustomerMemory, customer_lock
+from .ticket import buttons as ticket_buttons
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -19,12 +20,19 @@ TITLES = {"job": "🙋 UNGA OK VENUM", "emergency": "🚨 EMERGENCY", "other": "
           "change": "🔁 BOOKING MAATHA KEKKURAANGA"}
 
 
+def _start(booking: dict) -> str:
+    return f"{booking['date']}T{booking['start_time']}"
+
+
 def worker_text(ticket: dict) -> str:
     lines = [TITLES[ticket["kind"]], "", f"Customer: {ticket.get('customer_name') or 'Pudhu customer'}"]
     if ticket.get("customer_contact"):
         lines.append(ticket["customer_contact"])
     if ticket.get("customer_address"):
         lines.append(f"Address: {ticket['customer_address']}")
+    booking = ticket.get("booking")
+    if booking:
+        lines.append(f"Neram: {bookings.when(_start(booking))}")
     lines += [f"Velai: {ticket['summary']}", f"Reason: {ticket['reason']}"]
     quote = ticket.get("quote")
     if quote:
@@ -38,7 +46,7 @@ def worker_text(ticket: dict) -> str:
         lines += ["", "YES tap pannina naan booking-a " + ("maathi" if ticket["change"]["new_start"] else "cancel panni")
                   + ", customer-kitta solliduven. NO-na booking appadiye irukkum."]
     elif ticket["kind"] != "other":
-        lines += ["", "Indha velai eduthukalaama?"]
+        lines += ["", "YES tap pannina naan indha nerathukku book panni, customer-kitta solliduven." if booking else "Indha velai eduthukalaama?"]
     return "\n".join(lines)[:3500]  # Telegram allows 4096 characters
 
 
@@ -266,6 +274,47 @@ def _decide_change(call, ticket: dict, answer: str, worker_name: str) -> tuple[s
     return f"{label}. {note}", f"{worker_text(ticket)}\n\n{label} nu sonneenga. {note}"
 
 
+_TAKEN = {
+    language.TANGLISH: "Aana {when} ippo free-a illa. Vera naal illa neram select pannunga, book pannidaren.",
+    language.ENGLISH: "But {when} is not free any more. Please choose another day or time, and I will book it.",
+    language.TAMIL: "ஆனால் {when} இப்போது காலியாக இல்லை. வேறு நாள் அல்லது நேரத்தைத் தேர்ந்தெடுங்கள், புக் செய்கிறேன்.",
+    language.HINDI: "लेकिन {when} अब खाली नहीं है। कोई और दिन या समय चुनिए, मैं बुक कर दूँगा।",
+}
+
+
+def _book(ticket: dict) -> dict | None:
+    """After YES: the booking that the customer had put together on the website. None when its time is gone.
+    Tapping again after a problem finds the booking that was already made."""
+    b, customer, worker = ticket["booking"], ticket["customer_phone"], workers.current()
+    with customer_lock(customer):
+        record = storage.get("customers", customer)
+        if not record:
+            return None
+        made = next((e for e in bookings.upcoming(customer) if e["start"][:16] == _start(b) and e["service"] == b["service"]), None)
+        if not made:
+            result = calendar_tool.book(worker, customer, b["date"], b["start_time"], b["duration_hours"], b["service"], b["address"], b["details"], b["quote"])
+            if not result.get("booked"):
+                return None
+            made = storage.get("calendar", result["job_id"])
+        if made["id"] not in {j["job_id"] for j in record["jobs"]}:
+            record["jobs"].append({"job_id": made["id"], "date": b["date"], "time": b["start_time"], "service": b["service"],
+                                   "address": b["address"], "status": "booked"})
+            record["address"] = b["address"]
+            for t in record["open_tickets"]:
+                if t.get("id") == ticket["id"]:
+                    t["used"] = True  # this YES was for this booking, so the next one is asked again
+            storage.update("customers", record)
+    return made
+
+
+def _tell(call, ticket: dict, message: str, event: dict | None, lang: str) -> None:
+    """event: the new booking. On the website it is shown as a ticket with its buttons."""
+    if event and channels.of(ticket["customer_phone"]) == channels.WEB:
+        web_chat.reply(ticket["customer_phone"], message, ticket_buttons(event["id"], lang), kind="slip")
+    else:
+        channels.deliver(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text), ticket["customer_phone"], message)
+
+
 def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, str]:
     """Returns (short note for the worker, new text for the request message or '' to leave it as it is)."""
     ticket = storage.get("worker_inbox", ticket_id)
@@ -284,11 +333,16 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
         storage.update("worker_inbox", ticket)
         _save_on_customer(ticket)
         lang = language.of_customer(storage.get("customers", ticket["customer_phone"]))
-        message = customer_text(ticket, answer, worker_name, lang)
+        event = _book(ticket) if answer == YES and ticket.get("booking") else None
+        if event:
+            message = bookings.text(bookings.BOOKED, lang, worker_name, event)
+        else:
+            message = customer_text(ticket, answer, worker_name, lang)
+            if answer == YES and ticket.get("booking"):
+                message = message.rpartition("\n\n")[0] + "\n\n" + _TAKEN[lang].format(when=bookings.when(_start(ticket["booking"]), lang))
         delivered = True
         try:
-            channels.deliver(lambda chat_id, text: call("sendMessage", chat_id=chat_id, text=text),
-                             ticket["customer_phone"], message)
+            _tell(call, ticket, message, event, lang)
         except Exception as e:
             if not _cannot_deliver(e):
                 raise
@@ -306,6 +360,10 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
             print("Saving the answer in the chat failed:", type(e).__name__)
     label = "✅ YES" if answer == YES else "❌ NO"
     note = "Customer-ku sollitten." if delivered else "Aana customer-ku message poga mudiyala."
+    if event:
+        note = f"Book pannitten, Job ID: {event['id']}. {note}"
+    elif answer == YES and ticket.get("booking"):
+        note = f"Aana andha neram ippo free illa, so book aagala. {note}"
     return f"{label}. {note}", f"{worker_text(ticket)}\n\n{label} nu sonneenga. {note}"
 
 

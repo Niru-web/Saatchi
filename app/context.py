@@ -150,10 +150,12 @@ def _memory_block(record: dict) -> str:
     tickets = [t for t in record["open_tickets"] if t.get("id")]
     open_t = [t for t in tickets if t["status"] == "open"]
     if open_t:
-        lines.append("Waiting for the worker's answer: " + "; ".join(t["summary"] for t in open_t[-5:]))
+        lines.append("Waiting for the worker's answer: " + "; ".join(
+            t["summary"] + (f" (the system itself books {t['booking']['date']} {language.clock(t['booking']['start_time'])} after a YES, so do not book it)"
+                            if t.get("booking") else "") for t in open_t[-5:]))
     oldest = datetime.now(ZoneInfo(config.TIMEZONE)) - timedelta(days=ANSWER_DAYS)
     for t in tickets:
-        if t.get("answered_at") and datetime.fromisoformat(t["answered_at"]) > oldest:
+        if t.get("answered_at") and not t.get("used") and datetime.fromisoformat(t["answered_at"]) > oldest:
             quote = f", labour quote Rs {t['quote']['labour_total']}" if (t.get("quote") or {}).get("labour_total") is not None else ""
             answer = "YES" if t["status"] == "approved" else "NO"
             lines.append(f"The worker said {answer} on {t['answered_at'][:10]} to: {t['summary']}{quote}")

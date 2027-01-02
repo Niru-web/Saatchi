@@ -169,7 +169,7 @@ class ToolRunner:
         if fn is None:
             return {"error": f"Unknown tool {name}"}
         try:
-            return fn(**{k: v for k, v in (args or {}).items() if k != "change"})  # "change" is not for the model
+            return fn(**{k: v for k, v in (args or {}).items() if k not in ("change", "booking")})  # those are not for the model
         except TypeError as e:
             return {"error": f"Bad arguments for {name}: {e}"}
 
@@ -264,30 +264,62 @@ class ToolRunner:
         check = self.record.pop("contact_check")
         self.record["name"] = check["name"]
         self.record["contact"] = {"phone": check["phone"], "verified": False, "at": _now()}
+        self._tell_contact()
         if "booking" not in check:
             return contact_check.TEXTS[self.lang]["saved"]
-        self._check_and_book(check["booking"], check["address"])
-        return "\n\n".join(self.replies) or address_check.TEXTS[self.lang]["taken"]
+        texts = check["booking"].pop("ask_worker", None)
+        if texts:
+            return self._ask_worker(check["booking"], check["address"], texts)
+        return self._book_shown(check["booking"], check["address"])
+
+    def _tell_contact(self) -> None:
+        """The worker was asked in the chat before the customer gave a number: who it is, and the number to call."""
+        waiting = [t for t in self.record["open_tickets"] if t["status"] == "open" and t.pop("no_contact", None)]
+        who = {"customer_name": self.record["name"], "customer_contact": contact_check.worker_line(self.record)}
+        for ticket in waiting:
+            storage.change_if("worker_inbox", ticket["id"], {}, who)
+        if waiting:
+            self._escalate_to_worker("Customer ippo dhaan number kuduthaanga", "; ".join(t["summary"] for t in waiting), kind="other")
 
     def book_items(self, items: list[dict], date: str, start_time: str, hours: float, address: str, texts: dict) -> str:
         """A booking put together on the website, where the customer saw the price and chose the address. Returns the reply.
         texts: "approval", "no_price" and "waiting", for work that the worker must accept first."""
         quote = self._booking_quote(items)
-        unpriced = quote["labour_total"] is None
-        if unpriced or quote["labour_total"] > self.worker.get("auto_approve_limit", 2000):
-            since = (datetime.now(_TZ) - contact_check.VALID_FOR * 14).isoformat()
-            same = [t for t in self.record["open_tickets"] if (t.get("quote") or {}).get("lines") == quote["items"] and t["at"] > since]
-            if any(t["status"] == "open" for t in same):
-                return texts["waiting"]
-            if not any(t["status"] == "approved" for t in same):
-                names = ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"])
-                self._escalate_to_worker("No price is set for this work" if unpriced else "Price is above the limit", f"{names}. Customer ketta neram: "
-                                         f"{bookings.when(f'{date}T{start_time}')}, {address}", items=items)
-                return texts["no_price" if unpriced else "approval"]
+        booking = {"date": date, "start_time": start_time, "service": ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"]),
+                   "quote": quote, "duration_hours": hours, "details": "", "address_ok": True}
+        if quote["labour_total"] is None or quote["labour_total"] > self.worker.get("auto_approve_limit", 2000):
+            return self._ask_worker(booking, address, texts)
         self.price_seen = quote["labour_total"]
-        self._check_and_book({"date": date, "start_time": start_time, "service": ", ".join(f"{i['item']} x{i['qty']}" for i in quote["items"]),
-                              "quote": quote, "duration_hours": hours, "details": "", "address_ok": True}, address)
+        return self._book_shown(booking, address)
+
+    def _book_shown(self, booking: dict, address: str) -> str:
+        self._check_and_book(booking, address)
         return "\n\n".join(self.replies) or address_check.TEXTS[self.lang]["taken"]
+
+    def _ask_worker(self, booking: dict, address: str, texts: dict) -> str:
+        """The worker gets the whole booking with YES and NO. After YES approvals.py books it, so the customer chooses nothing twice."""
+        quote = booking["quote"]
+        unpriced = quote["labour_total"] is None
+        since = (datetime.now(_TZ) - contact_check.VALID_FOR * 14).isoformat()
+        same = [t for t in self.record["open_tickets"] if (t.get("quote") or {}).get("lines") == quote["items"] and t["at"] > since]
+        if any(t["status"] == "approved" and not t.get("used") for t in same) and not any(t["status"] == "open" for t in same):
+            self.price_seen = quote["labour_total"]
+            return self._book_shown(booking, address)
+        wish = {**booking, "address": address}
+        waiting = [t for t in same if t["status"] == "open"]
+        if any(t.get("booking") == wish for t in waiting):
+            return texts["waiting"]
+        if booking["start_time"] not in calendar_tool.free_slots(self.worker, booking["date"], booking["duration_hours"]).get("slots", []):
+            return address_check.TEXTS[self.lang]["taken"]
+        if contact_check.needed(self.record):
+            self.finished = self.needs_contact = True
+            return contact_check.wait(self.record, {**booking, "ask_worker": texts}, address, self.lang, self.worker["name"])
+        for old in waiting:  # another time or address now, or first asked in the chat without one, so a YES to the old request must book nothing
+            old["status"] = "replaced"
+            storage.change_if("worker_inbox", old["id"], {}, {"replaced": True})
+        self._escalate_to_worker("No price is set for this work" if unpriced else "Price is above the limit", booking["service"],
+                                 items=[{"service_key": i["service_key"], "quantity": i["qty"]} for i in quote["items"]], booking=wish)
+        return texts["no_price" if unpriced else "approval"]
 
     def _booking_quote(self, items) -> dict | None:
         """{items, labour_total}, or None when the work or the quantity is missing. Never assumes a quantity.
@@ -510,12 +542,17 @@ class ToolRunner:
             self.record["notes"].append({"text": note, "at": _now()})
         return {"saved": True}
 
-    def _escalate_to_worker(self, reason, summary, kind="job", items=None, change=None):
-        """change: only from _after_change(), what YES does: {job_id, start, new_start}"""
+    def _escalate_to_worker(self, reason, summary, kind="job", items=None, change=None, booking=None):
+        """change and booking are not from the model. change: from _after_change(), what YES does: {job_id, start, new_start}.
+        booking: from _ask_worker(), what YES books."""
         ticket = {"id": uuid.uuid4().hex, "kind": "change" if change else kind if kind in ("job", "emergency", "other") else "job",
                   "reason": reason, "summary": summary, "status": "open", "at": _now()}
         if change:
             ticket["change"] = change
+        if booking:
+            ticket["booking"] = booking
+        if contact_check.needed(self.record):
+            ticket["no_contact"] = self.needs_contact = True
         if items:
             quote = self._get_quote(items)
             if quote["needs_worker_approval"] and ticket["kind"] == "other":
@@ -526,6 +563,6 @@ class ToolRunner:
         # telegram_bot.py sends it to the worker right after this turn, see approvals.py
         storage.add("worker_inbox", {**ticket, "customer_phone": self.phone,
                                      "customer_name": self.record.get("name"),
-                                     "customer_address": self.record.get("address"),
+                                     "customer_address": booking["address"] if booking else self.record.get("address"),
                                      "customer_contact": contact_check.worker_line(self.record)})
         return {"sent_to_worker": True, "tell_customer": "The worker will check, and the answer will come in this chat."}

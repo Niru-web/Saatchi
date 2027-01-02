@@ -17,6 +17,7 @@ input:not([type=checkbox],[type=radio]),select{display:block;width:100%;min-heig
 .picks input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 .picks label:has(:checked){background:var(--ink);border-color:var(--ink);color:#fff}
 .picks label:has(:focus-visible){outline:3px solid var(--ink);outline-offset:2px}
+.more{display:block;margin-top:16px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding-top:6px}.pair label{font-weight:400;font-size:16px}
 .line{display:grid;grid-template-columns:minmax(0,1fr) 104px 44px;gap:8px;align-items:center}
 .line input{margin-top:8px!important}
