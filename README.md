@@ -57,7 +57,9 @@ Every customer message that reaches the worker on Telegram has a **Reply** butto
 ## Worker-only commands
 `/done JOB-XXXX 700 notes`, `/notdone JOB-XXXX`, `/reject JOB-XXXX`, `/summary` and `PAID JOB-XXXX` work only from the account in `WORKER_CHAT_ID`, in its private chat with the bot. If `WORKER_CHAT_ID` is not set, they work for nobody. When a customer replies `PAID`, the worker is asked to check the payment; the job is marked paid, and the rating requested, only after the worker sends `PAID JOB-XXXX`.
 
-`/testjob JOB-XXXX` marks a finished job as a test, and `/testjob JOB-XXXX undo` makes it real again. Nothing is deleted; the worker's page does not count test jobs or their ratings.
+`/done` works only for a real booking. Until the customer confirms it, sending it again corrects the amount; after that nothing is changed, so a worker cannot invent verified jobs or wipe out a rating. Jobs that the worker booked from their own Telegram account are not counted on the page. A booking from a second account of the worker cannot be recognised.
+
+`/testjob JOB-XXXX` (sample worker only) marks a finished job as a test, and `/testjob JOB-XXXX undo` makes it real again. Nothing is deleted; the worker's page does not count test jobs or their ratings.
 
 ## Channels
 A customer's ID says where they write from: Telegram, the website or WhatsApp (`app/channels.py`). Reminders, the worker's answers and payment messages go back on that channel. A booking first reserves its time on the day's document in one atomic step, so two servers or two channels cannot book the same time.
@@ -90,6 +92,8 @@ Customers can write on WhatsApp too (`app/whatsapp.py`), through Meta's Cloud AP
 - **24 hours:** Meta allows free texts only within 24 hours of the customer's last message. Later messages (many reminders, the update after `/done`) need an approved template, whose name goes into `WHATSAPP_TEMPLATE`. Create it as a *Utility* template in English with this body: `Hello, this is a message about your booking with {{1}}: {{2}} Reply here if you have a question.` Without it such a message is not sent; for `/done` and for answers to customers the worker is told so.
 
 ## Cancel and reschedule
+**Phone number** (`app/contact_check.py`): before the first booking a Telegram customer sends a mobile number with a button or types it, so the worker can call. The booking waits for it. The worker sees "not verified" unless Telegram says the number belongs to that account. The AI model does not get the number.
+
 Customers can cancel or move their own booking in the chat, up to 2 hours before it starts (`app/bookings.py`). The old time becomes free, its reminders stop, and the worker gets a message. Later than that the booking stays, and the worker gets the request with **YES** and **NO** buttons: YES moves or cancels the booking if the new time is still free, and the customer is told the result. The confirmation is written by code after the database has changed, never by the AI model.
 
 `/notdone JOB-XXXX` closes a past job that never happened. The booking is kept, the customer is not messaged, and it does not count as a verified job. It is refused for future jobs.
@@ -105,6 +109,8 @@ Every morning at 7 AM the worker gets the day's jobs (`app/worker_day.py`), foll
 
 ## Several workers
 Each worker's customers, bookings, work records, messages and leave days are kept apart (`app/workers.py`, `app/storage.py`). Code reads and writes them only inside `workers.acting_for(worker_id)`; outside of it storage raises an error, so a forgotten worker never shows somebody else's data. Ravi, the sample worker, comes from `data/worker.json`, `WORKER_CHAT_ID` and `UPI_ID`, and his documents are stored as they always were. The documents of other workers carry their ID in `_w`, and their profiles are in the collection `workers`. Reminders, alerts and morning summaries run once for each active worker.
+
+**Length of a job** (`workers.job_hours`): hours for one piece of work times the quantity, rounded up to whole hours and at most one working day. The usual hours are estimates in `workers.USUAL_HOURS`; a worker changes them with `/prices`, e.g. `Room painting - 900 - 6 hours`. Work that takes several days blocks only the first one.
 
 **Joining on the website** (`app/join_page.py`): the form on `/join` asks for name, work (several are possible) and area. Prices, days, hours and UPI ID are optional. Tamil and Hindi letters are fine: `app/letters.py` writes them in English letters by sound, because invoices and links need those, and the worker can correct the spelling in Telegram. Work that is not in the list can be written, and stands under "Other work" on `/find`. The form is kept for one day, and nobody is told about it. Its last step is a link that opens the bot (`/start form_<code>`): that Telegram account sees everything again, and only its tap on "All correct, send" passes the request to the admin. So every worker has a Telegram account for the alerts, and nobody can sign up somebody else's.
 

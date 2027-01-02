@@ -30,6 +30,7 @@ import telegram_bot
 
 config.MONGODB_URI = config.UPI_ID = config.ADMIN_CHAT_ID = ""  # ignore the real database and UPI ID from .env
 telegram_bot.TOKEN = telegram_bot.WORKER_CHAT_ID = ""  # and the real bot
+contact_check.ASKED = (channels.WEB,)  # test_number_on_telegram uses both
 _consent_needed, consent.needed = consent.needed, lambda customer_id: False  # the tests about consent use the real one
 storage.outside = workers.RAVI  # most tests are about him. test_workers_* run without this, like the real server
 _real_data = config.DATA_DIR
@@ -1044,11 +1045,12 @@ def test_past_jobs_are_not_upcoming():
     assert not any(j in old for j in ("JOB-PASTDONE", "JOB-PASTGONE", "JOB-NEXT", "JOB-EARLY"))
     assert "JOB-STARTED" not in worker_day.summary_text((now - timedelta(minutes=5)).date()).split("pazhaya jobs")[1]
     assert storage.all_docs("calendar") == before
-    post_job.create_work_record("JOB-PAST", 700, "ok", fallback_chat_id="1")
+    CustomerMemory().save(memory()[0])
+    post_job.create_work_record("JOB-PAST", 700, "ok")
     assert "pazhaya jobs" not in worker_day.summary_text((now - timedelta(minutes=5)).date())
 
     # Very many of them still fit in one Telegram message
-    post_job.create_work_record("JOB-STARTED", 700, "ok", fallback_chat_id="1")  # just after midnight it is an old job
+    post_job.create_work_record("JOB-STARTED", 700, "ok")  # just after midnight it is an old job
     for n in range(40):
         job(f"JOB-X{n:03}", now - timedelta(days=60 - n), "Long service name " * 20)
         job(f"JOB-NOW{n:03}", now.replace(hour=12), "Long service name " * 20)
@@ -1173,7 +1175,7 @@ def _check_storage():
 
     _check_approval(worker, memory)
 
-    rec, _ = post_job.create_work_record(job["job_id"], 350, "done", fallback_chat_id="1")
+    rec, _ = post_job.create_work_record(job["job_id"], 350, "done")
     assert (rec["customer_chat_id"], rec["customer_name"], rec["service"]) == ("919000000009", "Meena", "Fan")
     assert post_job.mark_paid(job["job_id"]) is None  # not confirmed by the customer yet
     assert post_job.handle_customer_post_job_reply("919000000009", "CONFIRM")[0]
@@ -1405,6 +1407,7 @@ def test_chosen_language_in_every_message():
         customer.clear()
         with mock.patch.object(telegram_bot, "call", call), mock.patch.object(telegram_bot, "WORKER_CHAT_ID", "777"):
             for upi_id in ("", "ravi@okaxis"):
+                storage.delete("work_records", "JOB-A")
                 with mock.patch.object(config, "UPI_ID", upi_id):
                     assert telegram_bot.handle_command("777", "777", "/done JOB-A 700 ok", "Ravi")
                     check(customer[-1], "JOB-A", "₹700", "CONFIRM")
@@ -2470,7 +2473,7 @@ def test_work_without_a_price():
                 assert "tap_repair (Tap repair, no price set)" in system and "never name or guess a price" in system and "Rs None" not in system
                 quote = ToolRunner(workers.current(), record).run("get_quote", {"items": [{"service_key": "tap_repair", "quantity": 1}, {"service_key": "fan_installation", "quantity": 1}]})
                 assert quote["labour_total"] is None and quote["needs_worker_approval"] and "Never name a price" in quote["note"]
-            assert "labour price is confirmed on site" in book("10:00").lower()
+            assert "labour price is confirmed on site" in book("13:00").lower()
             with workers.acting_for("kumar"):
                 assert storage.all_docs("calendar")[-1]["labour_total"] is None
     finally:
@@ -3570,7 +3573,7 @@ class _Everybody(_Bot):
             except KeyboardInterrupt:
                 pass
         for _, _, p in self.calls:
-            for row in json.loads(p.get("reply_markup") or '{"inline_keyboard": []}')["inline_keyboard"]:
+            for row in json.loads(p.get("reply_markup") or "{}").get("inline_keyboard", []):
                 assert all(len(b["callback_data"].encode()) <= 64 for b in row), row
         return [(chat, p["text"]) for method, chat, p in self.calls if method == "sendMessage"]
 
@@ -4319,6 +4322,137 @@ def test_storage_mongodb():
         MongoClient(uri).drop_database("saatchi_test")
 
 
+def test_done_needs_a_real_booking():
+    """A worker cannot make up verified jobs and stars with /done, and cannot wipe out a rating."""
+    _reset_data()
+    bot, day = _Bot(), datetime.now(calendar_tool._TZ).date().isoformat()
+
+    def job(job_id, user, status="booked"):
+        storage.add("calendar", {"id": job_id, "date": day, "start": f"{day}T10:00:00+05:30", "end": f"{day}T11:00:00+05:30", "phone": f"+{user}",
+                                 "service": "Fan", "address": "Adyar", "status": status})
+        record = CustomerMemory().load(f"+{user}")
+        bookings.sync_jobs(record)
+        CustomerMemory().save(record)
+    with mock.patch.multiple(telegram_bot, worker_chat=lambda: "777", call=mock.DEFAULT) as said, mock.patch.object(workers, "current_id", lambda: "kumar"):
+        assert telegram_bot.handle_command("777", "777", "/testjob JOB-OLD001", "Ravi")
+        assert "sample worker" in said["call"].call_args.kwargs["text"]
+    job("JOB-REAL", MEENA), job("JOB-GONE", LEKHA, "cancelled"), job("JOB-OWN", 777)
+    before = len(storage.all_docs("work_records"))
+    assert "kedaikala" in bot.say(777, "/done JOB-FAKE1 700 super")[0][1] and "cancel" in bot.say(777, "/done JOB-GONE 700")[0][1]
+    assert len(storage.all_docs("work_records")) == before
+    assert bot.say(777, "/done JOB-REAL 700 ok")[0][0] == str(MEENA)
+    bot.say(777, "/done JOB-REAL 750 ok")  # a wrong amount can be corrected until the customer confirms
+    with mock.patch.object(telegram_bot, "send_pdf"):
+        bot.say(MEENA, "CONFIRM")
+    assert "munnadiye confirm" in bot.say(777, "/done JOB-REAL 10 ok")[0][1] and storage.get("work_records", "JOB-REAL")["amount"] == 750
+    bot.say(MEENA, "PAID"), bot.say(777, "PAID JOB-REAL"), bot.say(MEENA, "2")
+    bot.say(777, "/done JOB-REAL 10 ok")
+    assert storage.get("work_records", "JOB-REAL")["rating"] == 2
+    # A booking with himself is no customer's word
+    stats = post_job.get_profile_stats()
+    assert "kanakkula varaadhu" in bot.say(777, "/done JOB-OWN 700 ok")[-1][1]
+    with mock.patch.object(telegram_bot, "send_pdf"):
+        bot.say(777, "CONFIRM")
+    assert storage.get("work_records", "JOB-OWN")["verified_at"] and post_job.get_profile_stats() == stats
+
+
+def test_length_of_a_job():
+    """Every job took one hour: three rooms to paint left the rest of the day open."""
+    _reset_data()
+    ravi = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
+    def hours(key, n, worker=ravi, said=1):
+        return workers.job_hours(worker, [{"service_key": key, "quantity": n}], said)
+    assert [hours("switch_replace", n) for n in (1, 2, 3)] == [1, 1, 2] and hours("fan_install", 2) == 2 and hours("fan_install", 1, said=4) == 4
+    assert workers.job_hours(ravi, None) == 1 and hours("fan_install", 500) == 9 and hours("not_there", 5) == 1
+    assert {name for names in signup.TRADES.values() for name in names} >= set(workers.USUAL_HOURS)  # no typing mistake in a name
+    u = signup.understand
+    assert u("services", "Room painting - 900 - 6 hours\nDoor painting 2.5 hrs\nTap repair - 250 - 1 mani neram, Wall patch - Rs 300") == [
+        {"label": "Room painting", "price": 900, "hours": 6}, {"label": "Door painting", "price": None, "hours": 2.5},
+        {"label": "Tap repair", "price": 250, "hours": 1}, {"label": "Wall patch", "price": 300}]
+    assert u("services", "Room painting - 900 - 20 hours") is None and u("services", "2 hours") is None
+    shown = signup._price_list(u("services", "Room painting - 900 - 6 hours, Door painting, Tap repair 250"), "-", "{n} hours")
+    assert shown == "• Room painting: Rs. 900 (6 hours)\n• Door painting: - (3 hours)\n• Tap repair: Rs. 250"
+    # A worker who joined before this has no hours on the card
+    painter = {**ravi, "rate_card": {"room_painting": {"label": "Room painting", "price": None, "unit": "job"}}}
+    assert hours("room_painting", 1, painter) == 8 and hours("room_painting", 3, painter) == 9
+    # The model offers only times that fit, and a booking blocks them even when the model says nothing about the length
+    day = _future_day(ravi).isoformat()
+    runner = ToolRunner(ravi, {**CustomerMemory().load(PHONE), "turns": [PRICE_SHOWN, {**PRICE_SHOWN, "text": "4 fans: Rs. 1400"}]}, "english")
+    four = [{"service_key": "fan_install", "quantity": 4}]
+    assert len(runner.run("get_free_slots", {"date": day, "items": four})["slots"]) == len(runner.run("get_free_slots", {"date": day})["slots"]) - 3
+    assert runner.run("book_job", {"date": day, "start_time": "9:00 AM", "service": "Fan x4", "address": "A-11, Premier Mills, Adyar", "items": four}).get("job_id")
+    event = storage.all_docs("calendar")[-1]
+    assert (event["start"][11:16], event["end"][11:16]) == ("09:00", "13:00")
+    # The website
+    with _Site() as site:
+        a = site.browser()
+        def slots(n):
+            return a.http.get("/chat/slots", params={"service": "fan_install", "quantity": n, "date": site.day}).json()["slots"]
+        assert len(slots(3)) == len(slots(1)) - 2
+
+
+def test_number_on_telegram():
+    """The worker got no phone number with a booking on Telegram. Now a button sends it, or the customer types it, before the first booking."""
+    worker = json.loads((_real_data / "worker.json").read_text(encoding="utf-8"))
+    day = _future_day(worker).isoformat()
+
+    def fresh():
+        _reset_data()
+        limits.model = limits.ModelBudget(sleep=lambda s: None)
+        bot = _Bot()
+        function = mock.Mock(args={"date": day, "start_time": "10:00 AM", "service": "Fan", "address": "A-11, Premier Mills, Adyar", "items": ONE_FAN})
+        function.name = "book_job"
+        content = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+        bot.agent.client.models.generate_content = mock.Mock(side_effect=[mock.Mock(function_calls=[function], candidates=[mock.Mock(content=content)], text="")])
+        record = CustomerMemory().load(f"+{MEENA}")
+        storage.add("customers", {**record, "language": "english", "turns": [PRICE_SHOWN]})
+        return bot
+
+    def keyboard(bot):
+        return json.loads(bot.calls[-1][2].get("reply_markup") or "{}")
+
+    def contact(user_id=MEENA, phone="919876543210"):
+        return {"chat": {"id": MEENA}, "from": {"id": MEENA, "first_name": "Meena"}, "contact": {"phone_number": phone, "user_id": user_id}}
+    old = limits.model
+    try:
+        with mock.patch.object(contact_check, "ASKED", (contact_check.channels.WEB, contact_check.channels.TELEGRAM)):
+            for how, line in (("button", "+91 98765 43210 (Telegram)"), ("typed", "+91 98765 43210 (Telegram, not verified)"), ("other", "+91 98765 43210 (Telegram, not verified)"),
+                              ("abroad", "+14155550100 (Telegram)")):
+                bot = fresh()
+                sent = bot.say(MEENA, "Book a fan at 10")
+                assert len(sent) == 1 and "mobile number" in sent[0][1] and "form" not in sent[0][1] and not storage.all_docs("calendar"), sent
+                assert keyboard(bot)["keyboard"][0][0]["request_contact"] is True
+                model = bot.agent.client.models.generate_content
+                asked = model.call_count
+                sent = bot.say(MEENA, "my number is 98765 43210") if how == "typed" else bot.run(
+                    message=contact(*{"other": (5,), "abroad": (MEENA, "+1 415 555 0100")}.get(how, ())))
+                assert model.call_count == asked and len(storage.all_docs("calendar")) == 1, (how, sent)  # the AI model never gets the number
+                to = {chat: text for chat, text in sent}
+                assert "confirmed" in to[str(MEENA)] and line in to["777"], sent
+                record = CustomerMemory().load(f"+{MEENA}")
+                assert "98765" not in str(record["turns"]) and "98765" not in context._memory_block(record) and not contact_check.needed(record)
+                assert line in reminders.worker_text(storage.all_docs("calendar")[0])
+            # Nobody asked for a number: a message with one is a message like any other
+            assert contact_check.typed(CustomerMemory().load("+1"), "9876543210") is None
+            # The worker is asked something before there is a number: the customer is asked for it, and the worker gets it later
+            bot = fresh()
+            runner = ToolRunner(worker, CustomerMemory().load(f"+{MEENA}"), "english")
+            runner.run("escalate_to_worker", {"kind": "other", "reason": "x", "summary": "Warranty question"})
+            assert runner.needs_contact and contact_check.current(runner.record)
+            CustomerMemory().save(runner.record)
+            sent = bot.run(message=contact())
+            assert keyboard(bot) == {"remove_keyboard": True} or any(json.loads(p.get("reply_markup") or "{}") == {"remove_keyboard": True} for _, _, p in bot.calls), bot.calls
+            assert storage.all_docs("worker_inbox")[-1]["customer_contact"] == "Phone: +91 98765 43210 (Telegram)"
+            # The worker's own account is no customer
+            worker_says = contact()
+            worker_says["chat"]["id"] = worker_says["from"]["id"] = 777
+            assert bot.run(message=worker_says) == [] and storage.get("customers", "+777") is None
+            for lang in language.ALL:
+                assert set(contact_check.TEXTS[lang]) == set(contact_check.TEXTS["english"]) and contact_check.keyboard(lang)
+    finally:
+        limits.model = old
+
+
 if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
@@ -4341,4 +4475,5 @@ if __name__ == "__main__":
     test_late_change_is_decided_by_the_worker(); test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()
     test_consent_in_the_chats(); test_consent_on_the_website(); test_bot_goes_on_after_an_error(); test_alerts(); test_payment_reminders(); test_cleanup()
+    test_done_needs_a_real_booking(); test_length_of_a_job(); test_number_on_telegram()
     print("All offline tests passed")

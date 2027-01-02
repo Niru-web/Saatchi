@@ -12,6 +12,7 @@ exactly as it was saved before there were other workers. The others are document
 {id, active, chat_id, upi_id, and the same fields as data/worker.json}
 """
 import json
+import math
 
 from . import config, storage
 from .storage import RAVI, acting_for  # noqa: F401, used as workers.acting_for
@@ -21,6 +22,28 @@ from .storage import RAVI, acting_for  # noqa: F401, used as workers.acting_for
 RESERVED = set("""about account admin api app assets blog bot chat contact customer customers docs edit favicon find health help home index join
     login logout me new openapi pay payment payments privacy profile prices qr redoc register robots saatchi search settings sign-in sign-up
     signup sitemap static status support terms test w webhook whatsapp worker workers www""".split())
+
+
+# Hours for one of each, when the worker said nothing else with /prices. What is not here takes 1
+USUAL_HOURS = {
+    "Switch replacement": 0.5, "Light fitting": 0.5, "Room painting": 8, "Door painting": 3, "Wall patch work": 2, "Door repair": 2, "Furniture assembly": 2,
+    "AC installation": 3, "Wall plastering": 8, "Brick work": 8, "Crack repair": 2, "Floor tiles": 8, "Wall tiles": 8, "Tile repair": 2,
+    "Gate repair": 2, "Grill work": 4, "Welding work": 2, "House cleaning": 4, "Water tank cleaning": 2,
+}
+
+
+def service_hours(service: dict) -> float:
+    """For one. service: {label, hours if the worker set them}, of a sign-up or a rate card."""
+    return service.get("hours") or USUAL_HOURS.get(service["label"], 1)
+
+
+def job_hours(worker: dict, items: list[dict] | None, said: float = 1) -> float:
+    """How long the worker is busy, in whole hours: [{service_key, quantity}] by the rate card, or longer when somebody said so.
+    At most one working day, because a booking is on one day."""
+    card = worker["rate_card"]
+    total = sum(service_hours(card[i["service_key"]]) * int(i["quantity"]) for i in items or [] if i.get("service_key") in card)
+    start, end = (int(t[:2]) * 60 + int(t[3:]) for t in (worker["working_hours"]["start"], worker["working_hours"]["end"]))
+    return float(min(max(math.ceil(total), said, 1), max((end - start) // 60, 1)))
 
 
 def trades(worker: dict) -> list[str]:

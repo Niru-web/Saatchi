@@ -30,7 +30,8 @@ WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 LIMIT = 2000  # Rs. Work above it needs the worker's OK
 FORM = "form_"  # start=form_<code>: the website form of join_page.py
 FORM_VALID = timedelta(days=1)
-MAX_SERVICES, MAX_PRICE = 20, 100_000
+MAX_SERVICES, MAX_PRICE, MAX_HOURS = 20, 100_000, 12
+_HOURS_END = re.compile(r"[\s\-,:]+(\d{1,2}(?:\.5)?)\s*(?:hours?|hrs?|mani(?:\s*neram)?|மணி(?:\s*நேரம்)?|घंट[ेा])\.?\s*$", re.IGNORECASE)
 _ai_limit = limits.Window(25, 3600)  # questions to the AI model for one person
 
 TRADES = {  # names of usual work, without prices
@@ -93,10 +94,10 @@ _Q = {
         TA: "எத்தனை மணி முதல் எத்தனை மணி வரை? தட்டுங்கள், அல்லது இப்படி எழுதுங்கள்: 7 AM to 5 PM",
         HI: "कितने बजे से कितने बजे तक? टैप कीजिए, या ऐसे लिखिए: 7 AM to 5 PM"},
     "services": {
-        EN: "Send your work and your labour price, without parts. One line for each:\n\n{lines}\n\nCopy this and put your prices. Leave a line as it is where you have no fixed price: then I ask you each time. What you send replaces the whole list.",
-        TL: "Unga velai and labour vilai anuppunga (parts illaama). Ovvoru velaikkum oru line:\n\n{lines}\n\nIdha copy panni unga vilai podunga. Fixed vilai illana andha line-a apdiye vidunga: appo ovvoru thadavaiyum ungakitta kekkaren. Neenga anuppuradhu pazhaya list-ku badhila varum.",
-        TA: "உங்கள் வேலைகளையும் கூலியையும் அனுப்புங்கள் (பொருட்கள் இல்லாமல்). ஒவ்வொரு வேலைக்கும் ஒரு வரி:\n\n{lines}\n\nஇதை நகலெடுத்து உங்கள் விலையைப் போடுங்கள். நிலையான விலை இல்லையென்றால் அந்த வரியை அப்படியே விடுங்கள்: ஒவ்வொரு முறையும் உங்களிடம் கேட்பேன். நீங்கள் அனுப்புவது பழைய பட்டியலுக்குப் பதிலாக வரும்.",
-        HI: "अपने काम और मज़दूरी भेजिए (सामान के बिना)। हर काम की एक लाइन:\n\n{lines}\n\nइसे कॉपी करके अपनी कीमत डालिए। जहाँ तय कीमत नहीं है, वह लाइन वैसी ही छोड़िए: तब मैं हर बार आपसे पूछूँगा। जो आप भेजेंगे वह पुरानी सूची की जगह लेगा।"},
+        EN: "Send your work and your labour price, without parts. One line for each:\n\n{lines}\n\nCopy this and put your prices. Leave a line as it is where you have no fixed price: then I ask you each time. If it takes longer than an hour, add that: - 2 hours. What you send replaces the whole list.",
+        TL: "Unga velai and labour vilai anuppunga (parts illaama). Ovvoru velaikkum oru line:\n\n{lines}\n\nIdha copy panni unga vilai podunga. Fixed vilai illana andha line-a apdiye vidunga: appo ovvoru thadavaiyum ungakitta kekkaren. 1 mani nerathukku mela aagumna adhaiyum podunga: - 2 hours. Neenga anuppuradhu pazhaya list-ku badhila varum.",
+        TA: "உங்கள் வேலைகளையும் கூலியையும் அனுப்புங்கள் (பொருட்கள் இல்லாமல்). ஒவ்வொரு வேலைக்கும் ஒரு வரி:\n\n{lines}\n\nஇதை நகலெடுத்து உங்கள் விலையைப் போடுங்கள். நிலையான விலை இல்லையென்றால் அந்த வரியை அப்படியே விடுங்கள்: ஒவ்வொரு முறையும் உங்களிடம் கேட்பேன். ஒரு மணி நேரத்துக்கு மேல் ஆகுமென்றால் அதையும் போடுங்கள்: - 2 hours. நீங்கள் அனுப்புவது பழைய பட்டியலுக்குப் பதிலாக வரும்.",
+        HI: "अपने काम और मज़दूरी भेजिए (सामान के बिना)। हर काम की एक लाइन:\n\n{lines}\n\nइसे कॉपी करके अपनी कीमत डालिए। जहाँ तय कीमत नहीं है, वह लाइन वैसी ही छोड़िए: तब मैं हर बार आपसे पूछूँगा। एक घंटे से ज़्यादा लगे तो वह भी लिखिए: - 2 hours. जो आप भेजेंगे वह पुरानी सूची की जगह लेगा।"},
     "upi": {
         EN: "Your UPI ID, like name@bank? It goes on your invoices, so customers pay you directly. Check every letter.",
         TL: "Unga UPI ID enna, name@bank maadhiri? Idhu unga invoice-la varum, customers ungalukku neradiya pay pannuvaanga. Ovvoru ezhuthum check pannunga.",
@@ -105,7 +106,7 @@ _Q = {
 }
 _T = {
     EN: {"intro": "Joining Saatchi takes a minute: three questions. You can write or send voice notes. Customers will see your name, work, area, hours and prices.",
-         "again": "I could not understand that.", "no_price": "no fixed price, I ask you", "done": "➡️ Done", "pick": "Tap your work first.", "usual": "Days and hours are the usual ones. Tap below to change anything.", "later": "You can set prices at any time with /prices.",
+         "again": "I could not understand that.", "hours": "{n} hours", "no_price": "no fixed price, I ask you", "done": "➡️ Done", "pick": "Tap your work first.", "usual": "Days and hours are the usual ones. Tap below to change anything.", "later": "You can set prices at any time with /prices.",
          "your_price": "your price", "price": "price", "skip": "Skip", "every": "Every day", "stop": "❌ Stop", "stopped": "Stopped. Nothing was sent. To go on later, send /join.",
          "check": "Please check", "send": "✅ All correct, send", "save": "✅ All correct, save", "change": "✏️ {what}",
          "sent": "✅ Sent. Saatchi checks it first, and I will tell you here when customers can write to you.", "saved": "✅ Saved. Customers see it from now on.",
@@ -117,7 +118,7 @@ _T = {
          "is_worker": "This account is already the sample worker. Please join from another Telegram account.",
          "no_worker": "You are not a worker on Saatchi yet. Send /join to join."},
     TL: {"intro": "Saatchi-la sera oru nimisham dhaan, moonu kelvi. Ezhudhalaam illa voice note anuppalaam. Unga peyar, velai, area, neram, vilai customers-ku theriyum.",
-         "again": "Adhu puriyala.", "no_price": "fixed vilai illa, ungakitta kekkaren", "done": "➡️ Mudinjadhu", "pick": "Mudhalla unga velaiya tap pannunga.", "usual": "Naatkal, neram vazhakkamaanadhu potrukken. Maatha keezha tap pannunga.", "later": "Vilaiya eppo venumnaalum /prices anuppi podalaam.",
+         "again": "Adhu puriyala.", "hours": "{n} mani neram", "no_price": "fixed vilai illa, ungakitta kekkaren", "done": "➡️ Mudinjadhu", "pick": "Mudhalla unga velaiya tap pannunga.", "usual": "Naatkal, neram vazhakkamaanadhu potrukken. Maatha keezha tap pannunga.", "later": "Vilaiya eppo venumnaalum /prices anuppi podalaam.",
          "your_price": "unga vilai", "price": "vilai", "skip": "Vendaam", "every": "Ella naalum", "stop": "❌ Niruthu", "stopped": "Niruthiten. Edhuvum anuppala. Apram thodara /join anuppunga.",
          "check": "Check pannunga", "send": "✅ Ellam correct, anuppu", "save": "✅ Ellam correct, save", "change": "✏️ {what}",
          "sent": "✅ Anuppiten. Saatchi mudhalla check pannum. Customers ungalukku ezhudha mudiyum podhu inga solren.", "saved": "✅ Save aagiduchu. Ini customers idha paapaanga.",
@@ -129,7 +130,7 @@ _T = {
          "is_worker": "Indha account munnadiye sample worker. Vera Telegram account-la irundhu join pannunga.",
          "no_worker": "Neenga innum Saatchi-la worker illa. Sera /join anuppunga."},
     TA: {"intro": "Saatchi-யில் சேர ஒரு நிமிடம் போதும், மூன்று கேள்விகள். எழுதலாம் அல்லது வாய்ஸ் நோட் அனுப்பலாம். உங்கள் பெயர், வேலை, பகுதி, நேரம், விலை வாடிக்கையாளர்களுக்குத் தெரியும்.",
-         "again": "அது புரியவில்லை.", "no_price": "நிலையான விலை இல்லை, உங்களிடம் கேட்பேன்", "done": "➡️ முடிந்தது", "pick": "முதலில் உங்கள் வேலையைத் தட்டுங்கள்.", "usual": "நாட்களும் நேரமும் வழக்கமானவை. மாற்ற கீழே தட்டுங்கள்.", "later": "விலையை எப்போது வேண்டுமானாலும் /prices அனுப்பிப் போடலாம்.",
+         "again": "அது புரியவில்லை.", "hours": "{n} மணி நேரம்", "no_price": "நிலையான விலை இல்லை, உங்களிடம் கேட்பேன்", "done": "➡️ முடிந்தது", "pick": "முதலில் உங்கள் வேலையைத் தட்டுங்கள்.", "usual": "நாட்களும் நேரமும் வழக்கமானவை. மாற்ற கீழே தட்டுங்கள்.", "later": "விலையை எப்போது வேண்டுமானாலும் /prices அனுப்பிப் போடலாம்.",
          "your_price": "உங்கள் விலை", "price": "விலை", "skip": "வேண்டாம்", "every": "எல்லா நாட்களும்", "stop": "❌ நிறுத்து", "stopped": "நிறுத்திவிட்டேன். எதுவும் அனுப்பவில்லை. பிறகு தொடர /join அனுப்புங்கள்.",
          "check": "சரிபாருங்கள்", "send": "✅ எல்லாம் சரி, அனுப்பு", "save": "✅ எல்லாம் சரி, சேமி", "change": "✏️ {what}",
          "sent": "✅ அனுப்பிவிட்டேன். Saatchi முதலில் சரிபார்க்கும். வாடிக்கையாளர்கள் உங்களுக்கு எழுத முடியும்போது இங்கே சொல்கிறேன்.", "saved": "✅ சேமிக்கப்பட்டது. இனி வாடிக்கையாளர்கள் இதைப் பார்ப்பார்கள்.",
@@ -141,7 +142,7 @@ _T = {
          "is_worker": "இந்தக் கணக்கு ஏற்கனவே மாதிரி வேலையாள். வேறு Telegram கணக்கிலிருந்து சேருங்கள்.",
          "no_worker": "நீங்கள் இன்னும் Saatchi-யில் வேலையாளாக இல்லை. சேர /join அனுப்புங்கள்."},
     HI: {"intro": "Saatchi से जुड़ने में एक मिनट लगता है, सिर्फ़ तीन सवाल। लिख सकते हैं या वॉइस नोट भेज सकते हैं। आपका नाम, काम, इलाका, समय और कीमत ग्राहकों को दिखेगी।",
-         "again": "यह समझ नहीं आया।", "no_price": "तय कीमत नहीं, आपसे पूछूँगा", "done": "➡️ हो गया", "pick": "पहले अपने काम पर टैप कीजिए।", "usual": "दिन और समय आम वाले हैं। बदलने के लिए नीचे टैप कीजिए।", "later": "कीमत कभी भी /prices भेजकर डाल सकते हैं।",
+         "again": "यह समझ नहीं आया।", "hours": "{n} घंटे", "no_price": "तय कीमत नहीं, आपसे पूछूँगा", "done": "➡️ हो गया", "pick": "पहले अपने काम पर टैप कीजिए।", "usual": "दिन और समय आम वाले हैं। बदलने के लिए नीचे टैप कीजिए।", "later": "कीमत कभी भी /prices भेजकर डाल सकते हैं।",
          "your_price": "आपकी कीमत", "price": "कीमत", "skip": "नहीं चाहिए", "every": "हर दिन", "stop": "❌ रोकिए", "stopped": "रोक दिया। कुछ नहीं भेजा गया। बाद में जारी रखने के लिए /join भेजिए।",
          "check": "कृपया जाँचिए", "send": "✅ सब सही है, भेजिए", "save": "✅ सब सही है, सेव कीजिए", "change": "✏️ {what}",
          "sent": "✅ भेज दिया। Saatchi पहले जाँचेगा। जब ग्राहक आपको लिख सकेंगे, मैं यहाँ बताऊँगा।", "saved": "✅ सेव हो गया। अब ग्राहक यही देखेंगे।",
@@ -191,13 +192,17 @@ def _in_order(trades) -> list[str]:
 def usual_services(trades: list[str], old: list[dict] = ()) -> list[dict]:
     """The usual work of these trades, without prices, after the work that the worker named or priced."""
     names = {name.lower() for work in TRADES.values() for name in work}
-    own = [s for s in old if s["price"] is not None or s["label"].lower() not in names]
+    own = [s for s in old if s["price"] is not None or s.get("hours") or s["label"].lower() not in names]
     have = {s["label"].lower() for s in own}
     return (own + [{"label": n, "price": None} for trade in trades for n in TRADES.get(trade, [trade]) if n.lower() not in have])[:MAX_SERVICES]
 
 
 def _price_line(line: str) -> dict | None:
     """'Tap repair - Rs 250' -> {label, price}. 'Tap repair - <your price>', or only a name from our own list: without a price."""
+    hours = _HOURS_END.search(line)  # "Room painting - 900 - 6 hours"
+    if hours:
+        found = _price_line(line[:hours.start()])
+        return {**found, "hours": float(hours[1])} if found else None
     name = re.sub(r"[\s:=\-]*<[^<>]*>$", "", line.strip()).strip("•*- ")
     if name != line.strip().strip("•*- ") or any(name.lower() == n.lower() for work in TRADES.values() for n in work):
         return {"label": name, "price": None}
@@ -248,7 +253,10 @@ def checked_services(services) -> list[dict] | None:
         price = (s or {}).get("price")
         if not label or price is not None and (type(price) is not int or not 1 <= price <= MAX_PRICE):
             return None
-        found[label.lower()] = {"label": label[0].upper() + label[1:], "price": price}
+        hours = s.get("hours")
+        if hours is not None and (type(hours) not in (int, float) or not 0.5 <= hours <= MAX_HOURS):
+            return None
+        found[label.lower()] = {"label": label[0].upper() + label[1:], "price": price, **({"hours": hours} if hours else {})}
     return list(found.values())
 
 
@@ -258,7 +266,7 @@ _SHAPES = {
     "trade": '{"value": [every trade they said, each one of ' + ", ".join(f'"{name}"' for name in TRADES) + ', or for another trade its usual short English name], or null when they said no trade}',
     "days": '{"value": ["Mon", ...]} with every working day of Mon Tue Wed Thu Fri Sat Sun',
     "hours": '{"value": ["HH:MM", "HH:MM"]} start and end, 24 hours',
-    "services": '{"value": [{"label": "short name of the work", "price": whole rupees as a number, or null when no price was said}]}',
+    "services": '{"value": [{"label": "short name of the work", "price": whole rupees as a number, or null when no price was said, "hours": hours for one as a number, or null when not said}]}',
 }
 
 
@@ -309,8 +317,14 @@ def _hours_text(hours: list[str]) -> str:
     return f"{language.clock(hours[0])} - {language.clock(hours[1])}"
 
 
-def _price_list(services: list[dict], without: str) -> str:
-    return "\n".join(f"• {s['label']}: " + (without if s["price"] is None else f"Rs. {s['price']}") for s in services)
+def _price_list(services: list[dict], without: str, hours: str) -> str:
+    return "\n".join(f"• {s['label']}: " + (without if s["price"] is None else f"Rs. {s['price']}") + _length(s, f" ({hours})") for s in services)
+
+
+def _length(service: dict, text: str) -> str:
+    """'' for an hour, which is what most work takes."""
+    n = workers.service_hours(service)
+    return "" if n == 1 else text.format(n=f"{n:g}")
 
 
 def _choices(doc: dict) -> list[str]:
@@ -329,7 +343,7 @@ def _values(doc: dict) -> dict:
     lang = doc["lang"]
     return {
         "name": doc["name"], "trade": ", ".join(_trades(doc)), "area": doc["area"], "days": ", ".join(doc["days"]), "hours": _hours_text(doc["hours"]),
-        "services": "\n" + _price_list(doc["services"], _T[lang]["no_price"]), "upi": doc.get("upi") or _T[lang]["none"],
+        "services": "\n" + _price_list(doc["services"], _T[lang]["no_price"], _T[lang]["hours"]), "upi": doc.get("upi") or _T[lang]["none"],
     }
 
 
@@ -348,7 +362,7 @@ def _ask(call, doc: dict, before: str = "") -> None:
     elif step == "hours":
         rows = [[(_hours_text(h.split("-")), f"join:hours:{i}")] for i, h in enumerate(_HOUR_CHOICES)]
     elif step == "services":
-        text = text.format(lines="\n".join(f"{s['label']} - " + (f"<{t['your_price']}>" if s["price"] is None else str(s["price"])) for s in doc["services"]))
+        text = text.format(lines="\n".join(f"{s['label']} - " + (f"<{t['your_price']}>" if s["price"] is None else str(s["price"])) + _length(s, " - {n} hours") for s in doc["services"]))
     elif step == "upi":
         rows = [[(t["skip"], "join:skip")]]
     call("sendMessage", chat_id=doc["id"], text=f"{before}\n\n{text}".strip(), reply_markup=_rows(*rows, [(t["stop"], "join:stop")]))
@@ -388,7 +402,7 @@ def _answer(call, doc: dict, value) -> None:
         doc.pop("picking", None)
         if "services" in doc and _trades(doc) != value:
             gone = set(_trades(doc)) - set(value)  # a trade the worker wrote is also the name of its only work
-            doc["services"] = [s for s in doc["services"] if s["price"] is not None or s["label"] not in gone]
+            doc["services"] = [s for s in doc["services"] if s["price"] is not None or s.get("hours") or s["label"] not in gone]
             doc["services"] = usual_services(value, doc["services"])
     doc[step] = value
     doc["version"] += 1
@@ -697,7 +711,7 @@ def _profile(doc: dict) -> dict:
         key = re.sub(r"[^a-z0-9]+", "_", s["label"].lower()).strip("_")[:30] or "work"
         while key in card or key == "other":  # "other" means: not on the rate card
             key += "_2"
-        card[key] = {"label": s["label"], "price": s["price"], "unit": "job"}  # price None: not set
+        card[key] = {"label": s["label"], "price": s["price"], "unit": "job", "hours": workers.service_hours(s)}  # price None: not set
     hours, name = _hours_text(doc["hours"]), doc["name"]
     prices = "\n".join(f"- {s['label']}: " + (f"no price set, {name} tells it" if s["price"] is None else f"Rs {s['price']} labour") for s in doc["services"])
     return {

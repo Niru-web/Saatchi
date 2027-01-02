@@ -89,6 +89,8 @@ class SaatchiAgent:
         passed = False
         try:
             pass_on = pass_on or self.pass_to_worker
+            if channels.of(record["_id"]) == channels.TELEGRAM:
+                sender = ", ".join(filter(None, (sender, contact_check.worker_line(record))))
             passed = bool(pass_on and pass_on(record.get("name") or "", sender, message, record["_id"]))
         except Exception as e:
             print("Passing the message to the worker failed:", type(e).__name__)
@@ -108,6 +110,9 @@ class SaatchiAgent:
             answer = check.typed_answer(record, message)
             if answer:
                 return self._by_code(record, message, lambda runner: self._answer(runner, check, answer))
+        number = contact_check.typed(record, message)
+        if number:
+            return self._give_phone(record, sender.partition(" (@")[0], number, False)
         request = booking_requests.parse(message)
         if request:
             return self._by_code(record, message, lambda runner: runner.run(request, {}) and runner.replies[-1])
@@ -174,10 +179,11 @@ class SaatchiAgent:
         if by_model:
             reply = language.am_pm(bookings.checked_reply(reply, phone, lang))
             if runner.needs_contact:  # the worker was asked something, and has nobody to call yet
-                reply += "\n\n" + contact_check.TEXTS[lang]["call"].format(worker=self.worker["name"])
+                reply += "\n\n" + contact_check.call_text(record, lang, self.worker["name"])
         elif not reply:
             reply = runner.waiting or self._not_finished(record, message, sender, runner, pass_on)
 
+        self._ask_number(runner, by_model)
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)
         try:
@@ -187,6 +193,27 @@ class SaatchiAgent:
                 raise  # a question that is not saved could never be answered
             print("Saving the chat failed:", type(e).__name__)  # sync_jobs() corrects the memory next time
         self.buttons, self.needs_contact = runner.buttons, runner.needs_contact
+        return reply
+
+    @staticmethod
+    def _ask_number(runner: ToolRunner, asked: bool) -> None:
+        """The button of Telegram that sends the number, under a reply that asks for it."""
+        if runner.needs_contact and (asked or runner.finished) and not runner.buttons and channels.of(runner.phone) == channels.TELEGRAM:
+            runner.buttons = contact_check.keyboard(runner.lang)
+
+    def give_phone(self, raw_id: str, name: str, phone: str, verified: bool) -> str:
+        """A customer of Telegram sent a number. Goes on with the booking that waited for it."""
+        customer_id = channels.customer_id(raw_id)
+        with customer_lock(customer_id):
+            self.new_jobs, self.buttons, self.needs_contact = [], "", False
+            record = self.memory.load(customer_id)
+            bookings.sync_jobs(record)
+            return self._give_phone(record, name, phone, verified)
+
+    def _give_phone(self, record: dict, name: str, phone: str, verified: bool) -> str:
+        contact_check.give(record, record.get("name") or name, phone, verified)
+        reply = self._by_code(record, "(sent the mobile number)", lambda runner: runner.answer_contact())
+        self.buttons = self.buttons or contact_check.NO_KEYBOARD
         return reply
 
     def booking_tap(self, raw_id: str, check, answer: str, check_id: str) -> tuple[bool, str]:
@@ -261,6 +288,7 @@ class SaatchiAgent:
         """A turn without the AI model. act(runner) does the work and returns the reply."""
         runner = ToolRunner(self.worker, record, language.of_customer(record, message))
         reply = act(runner)
+        self._ask_number(runner, False)
         self.new_jobs = runner.booked
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)

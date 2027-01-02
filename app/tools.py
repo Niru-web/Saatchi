@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import address_check, address_form, bookings, calendar_tool, config, contact_check, language, same_service, storage, ticket
+from . import address_check, address_form, bookings, calendar_tool, config, contact_check, language, same_service, storage, ticket, workers
 
 _TZ = ZoneInfo(config.TIMEZONE)
 
@@ -32,7 +32,8 @@ DECLARATIONS = [
             "type": "object",
             "properties": {
                 "date": {"type": "string", "description": "Date as YYYY-MM-DD"},
-                "duration_hours": {"type": "number", "description": "Expected job length in hours, default 1"},
+                "items": {**_QUOTE_ITEMS, "description": "The work and how many, for the length of the job. Always give it for a new booking"},
+                "duration_hours": {"type": "number", "description": "Only when somebody said how many hours it takes"},
                 "job_id": {"type": "string", "description": "Only when moving a booking: its job ID"},
             },
             "required": ["date"],
@@ -46,7 +47,7 @@ DECLARATIONS = [
             "properties": {
                 "date": {"type": "string", "description": "YYYY-MM-DD"},
                 "start_time": {"type": "string", "description": "One of the free slots, e.g. 9:00 AM"},
-                "duration_hours": {"type": "number"},
+                "duration_hours": {"type": "number", "description": "Only when somebody said how many hours it takes"},
                 "service": {"type": "string", "description": "Short name of the work, e.g. 'Ceiling fan installation x2'"},
                 "address": {"type": "string"},
                 "items": {**_QUOTE_ITEMS, "description": ("Every kind of work with the quantity the customer said. Use service_key "
@@ -173,7 +174,7 @@ class ToolRunner:
         except TypeError as e:
             return {"error": f"Bad arguments for {name}: {e}"}
 
-    def _get_free_slots(self, date, duration_hours=1.0, job_id=""):
+    def _get_free_slots(self, date, duration_hours=1.0, job_id="", items=None):
         if job_id:
             event = next((e for e in bookings.upcoming(self.phone) if e["id"] == job_id.strip().upper()), None)
             if not event:
@@ -181,11 +182,17 @@ class ToolRunner:
             length = datetime.fromisoformat(event["end"]) - datetime.fromisoformat(event["start"])
             free = calendar_tool.free_slots(self.worker, date, length.total_seconds() / 3600, ignore_job=event["id"])
         else:
-            free = calendar_tool.free_slots(self.worker, date, float(duration_hours or 1.0))
+            free = calendar_tool.free_slots(self.worker, date, self._job_hours(items, duration_hours))
         if "day" in free and self.lang in (language.TAMIL, language.HINDI):
             # So the model never has to translate a date itself
             free["day_for_customer"] = language.day_text(datetime.strptime(date, "%Y-%m-%d"), self.lang)
         return self._am_pm(free)
+
+    def _job_hours(self, items, said) -> float:
+        try:
+            return workers.job_hours(self.worker, items, float(said or 1))
+        except (KeyError, TypeError, ValueError, AttributeError):  # the model left something out
+            return workers.job_hours(self.worker, None, 1)
 
     @staticmethod
     def _am_pm(free: dict) -> dict:
@@ -262,8 +269,8 @@ class ToolRunner:
     def answer_contact(self) -> str:
         """The customer confirmed the number. Goes on with the booking that waited for it."""
         check = self.record.pop("contact_check")
-        self.record["name"] = check["name"]
-        self.record["contact"] = {"phone": check["phone"], "verified": False, "at": _now()}
+        self.record["name"] = check["name"] or self.record.get("name")
+        self.record["contact"] = {"phone": check["phone"], "verified": check.get("verified", False), "at": _now()}
         self._tell_contact()
         if "booking" not in check:
             return contact_check.TEXTS[self.lang]["saved"]
@@ -356,7 +363,7 @@ class ToolRunner:
         if add_another and check and check["status"] == same_service.ASKED:
             check["status"] = same_service.ADD  # they answered the question in their own words
         return self._check_and_book({"date": date, "start_time": language.clock24(start_time), "service": service, "quote": quote,
-                                     "duration_hours": float(duration_hours or 1.0), "details": details}, address)
+                                     "duration_hours": self._job_hours(items, duration_hours), "details": details}, address)
 
     def _check_and_book(self, booking: dict, address: str) -> dict:
         """Book, or first ask the customer: another one or move the old one, then the address. Both only for a free time."""
@@ -551,8 +558,9 @@ class ToolRunner:
             ticket["change"] = change
         if booking:
             ticket["booking"] = booking
-        if contact_check.needed(self.record):
+        if contact_check.needed(self.record) and not change:
             ticket["no_contact"] = self.needs_contact = True
+            contact_check.expect(self.record)
         if items:
             quote = self._get_quote(items)
             if quote["needs_worker_approval"] and ticket["kind"] == "other":

@@ -141,8 +141,7 @@ def _id_of(token: str) -> str:
 
 
 def _hours(service: str, quantity: int) -> float:
-    """The same rule as in context.py: 1 hour per fan."""
-    return float(quantity) if service in ("fan_install", "fan_repair") else 1.0
+    return workers.job_hours(me(), [{"service_key": service, "quantity": quantity}])
 
 
 def _ip(request: Request) -> str:
