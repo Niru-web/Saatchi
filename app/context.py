@@ -43,12 +43,6 @@ def _no_price(worker: dict) -> str:
             f"  Tell the customer that {worker['name']} tells the price, and that the answer will come in this chat.")
 
 
-def _duration(worker: dict) -> str:
-    if "Electrician" in workers.trades(worker):
-        return "Allow 1 hour per fan and pass that as duration_hours." + " For other work use 1." * (len(workers.trades(worker)) > 1)
-    return "Use duration_hours 1, unless the customer or the worker said how long the work takes."
-
-
 def _emergency(worker: dict) -> str:
     if worker["trade"] == "Electrician":
         return ("- Emergency (sparks, burning smell, shock): first tell them to switch off the main switch and stay away, "
@@ -98,7 +92,8 @@ How to behave:
   if there are no slots, give the "reason" from the result, in the language of your reply.
 - Times: always write them like 9:00 AM or 3:00 PM, exactly as in the tool results, in every language. Never 09:00 or 15:00.
 - Booking: collect service, quantity, address (door number, street, area) and a preferred day. If the customer did not say how many, ask; never assume it.
-  Then call get_quote and tell them the quantity and the total labour price. {_duration(worker)}
+  Then call get_quote and tell them the quantity and the total labour price. Pass the items to get_free_slots: it works out how long the work takes.
+  Pass duration_hours only when the customer or the worker said how long it takes.
   Call get_free_slots, offer 2-3 times, and call book_job only after the customer picks a time. The system writes the confirmation.
 - If they already have an upcoming booking for the same work, do not ask about it yourself: call book_job, and the system asks
   whether to add another one or move it. If they clearly ask to move a booking, use reschedule_booking.
@@ -136,7 +131,7 @@ def _job_lines(record: dict) -> list[str]:
 def _memory_block(record: dict) -> str:
     lines = ["Phone: known to the worker" if channels.of(record["_id"]) == channels.WHATSAPP else f"Phone: {record['_id']}"]
     # The website promises that name and number from its form go only to the worker, so the AI model gets neither
-    lines.append("Name: the worker has it. Do not ask for it" if record.get("contact") else f"Name: {record.get('name') or 'unknown'}")
+    lines.append("Name: the worker has it. Do not ask for it" if record.get("contact") and channels.of(record["_id"]) == channels.WEB else f"Name: {record.get('name') or 'unknown'}")
     lines.append(f"Address: {record.get('address') or 'unknown'}")
     lines.append(f"First contact: {record.get('first_seen')}, last contact: {record.get('last_contact') or 'this is the first message'}")
     lines += _job_lines(record)

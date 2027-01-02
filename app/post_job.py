@@ -100,14 +100,19 @@ def find_job_owner(job_id: str) -> tuple[str | None, dict | None]:
     return channels.address(customer["_id"]), {**job, "customer_name": customer.get("name") or "Customer"}
 
 
-def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_id: str = "") -> tuple[dict | None, str]:
+def create_work_record(job_id: str, amount: int, notes: str = "", worker_chat: str = "") -> tuple[dict | None, str]:
+    """(record, "ok"), or (None, why not). Only for a real booking, and never again once the customer has confirmed it: otherwise a
+    worker could make verified jobs and ratings up, or wipe out a bad one. worker_chat: a booking from it is the worker's own."""
     job_id = job_id.strip().upper()
     cust_id, job = find_job_owner(job_id)
+    event = storage.get("calendar", job_id)
     if not job:
-        if not fallback_chat_id:
-            return None, f"Job ID {job_id} kedaikala. Correct ID podunga (e.g. /done JOB-4E094E 200)."
-        cust_id = str(fallback_chat_id)
-        job = {"job_id": job_id, "service": _some_work(), "address": "", "customer_name": "Customer"}
+        return None, f"Job ID {job_id} kedaikala. Correct ID podunga (e.g. /done JOB-4E094E 200)."
+    if event and event.get("status") == "cancelled":
+        return None, f"{job_id} cancel aana booking, so edhuvum save pannala."
+    old = storage.get("work_records", job_id)
+    if old and old.get("status") != "awaiting_confirmation":
+        return None, f"{job_id} customer munnadiye confirm pannitaanga (₹{old['amount']}), so edhuvum maathala."
 
     record = {
         "job_id": job_id,
@@ -123,6 +128,8 @@ def create_work_record(job_id: str, amount: int, notes: str = "", fallback_chat_
         "paid": False,
         "rating": None,
         "review": None,
+        **({"own": True} if worker_chat and cust_id == str(worker_chat) else {}),
+        **({"test": True} if (old or {}).get("test") else {}),
     }
     storage.add("work_records", record)
     return record, "ok"
@@ -274,8 +281,8 @@ def set_test(job_id: str, test: bool) -> bool:
 
 
 def get_profile_stats() -> dict:
-    """For the public profile, so without test jobs."""
-    records = [r for r in load_records() if not r.get("test")]
+    """For the public profile, so without test jobs and without what the workers booked with themselves."""
+    records = [r for r in load_records() if not r.get("test") and not r.get("own")]
     verified = [r for r in records if r.get("verified_at")]
     rated = [r for r in records if r.get("rating")]
     avg_rating = round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else None

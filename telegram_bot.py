@@ -384,7 +384,9 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
 
     if cmd == "/testjob":
         job_id, undo = (parts[1].upper() if len(parts) > 1 else ""), parts[2:3] == ["undo"]
-        if not job_id or (len(parts) > 2 and not undo):
+        if workers.current_id() != workers.RAVI:  # a real worker could hide a bad rating with it
+            reply = "Idhu sample worker-ku mattum dhaan."
+        elif not job_id or (len(parts) > 2 and not undo):
             reply = "Format: /testjob JOB-4E094E\nThirumba real job-aa maatha: /testjob JOB-4E094E undo"
         elif not set_test(job_id, not undo):
             reply = f"{job_id}-ku mudinja velai record edhuvum illa."
@@ -420,7 +422,7 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
 
 def finish_job(chat_id, job_id: str, amount: int, notes: str) -> None:
     """Save the finished work and ask the customer to confirm it. For /done and work_entry.py."""
-    rec, status = create_work_record(job_id, amount, notes, fallback_chat_id=str(chat_id))
+    rec, status = create_work_record(job_id, amount, notes, worker_chat=str(chat_id))
     if not rec:
         call("sendMessage", chat_id=chat_id, text=status)
         return
@@ -430,7 +432,9 @@ def finish_job(chat_id, job_id: str, amount: int, notes: str) -> None:
         print("Customer message failed:", type(e).__name__)
         call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
         return
-    if str(rec["customer_chat_id"]) != str(chat_id):
+    if rec.get("own"):
+        call("sendMessage", chat_id=chat_id, text=f"{job_id} neengale book pannadhu, so unga page-la job, rating kanakkula varaadhu.")
+    else:
         call("sendMessage", chat_id=chat_id, text=f"📩 Verification request sent to customer for {job_id}.")
 
 
@@ -478,6 +482,8 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
             return
 
     if not text:
+        if message.get("contact"):
+            handle_contact(agent, chat_id, message)
         return
 
     user = message.get("from") or {}
@@ -505,6 +511,30 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
         return
     with workers.acting_for(worker_id):
         handle_text(agent, message, chat_id, text, ask_model(gemini_client))
+
+
+def handle_contact(agent: SaatchiAgent, chat_id, message: dict) -> None:
+    """The customer tapped the button that sends their number, see contact_check.py."""
+    contact, user = message["contact"], message.get("from") or {}
+    phone = contact_check.shared(str(contact.get("phone_number") or ""))
+    try:
+        worker_id = routing.of_message(chat_id, WORKER_CHAT_ID)
+        if not phone or signup.is_writing(chat_id) or not routing.is_open(worker_id):
+            return
+        with workers.acting_for(worker_id):
+            if worker_only.is_worker(user.get("id"), chat_id, worker_chat()) and not routing.is_customer(chat_id) or ask_consent(chat_id, message):
+                return
+            # Telegram adds the account to a contact. Another one's number is taken too, e.g. of the person at home
+            reply = agent.give_phone(f"+{chat_id}", sender_of(user).partition(" (@")[0], phone, bool(user.get("id")) and contact.get("user_id") == user["id"])
+            jobs = agent.new_jobs
+            try:
+                call("sendMessage", chat_id=chat_id, text=with_sample_note(agent, chat_id, reply), reply_markup=agent.buttons)
+            finally:
+                if jobs:
+                    notify_worker("(mobile number anuppinaanga)", jobs)
+    except Exception as e:
+        print("Saving the number failed:", type(e).__name__)
+        call("sendMessage", chat_id=chat_id, text=error_text(PROBLEM, chat_id))
 
 
 def voice_needs_consent(chat_id, message: dict) -> bool:
