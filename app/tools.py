@@ -159,6 +159,7 @@ class ToolRunner:
         self.buttons = ""  # of a question asked in this turn, see address_check.py and same_service.py
         self.price_seen = None  # a total the customer saw on the website before sending the booking
         self.needs_contact = False  # the website must show the form for name and number
+        self.asked = []  # (kind, summary) of what the worker was asked in this turn
         self.waiting = ""  # said only when there is no better answer: the worker was already asked for the same change
         self.replies = []  # exact answers for the customer, used instead of the model's own words
 
@@ -570,9 +571,11 @@ class ToolRunner:
             if quote["lines"] and not quote["unknown_items"]:
                 ticket["quote"] = {"lines": quote["lines"], "labour_total": quote["labour_total"]}
         self.record["open_tickets"].append(ticket)
-        # telegram_bot.py sends it to the worker right after this turn, see approvals.py
         storage.add("worker_inbox", {**ticket, "customer_phone": self.phone,
                                      "customer_name": self.record.get("name"),
                                      "customer_address": booking["address"] if booking else self.record.get("address"),
                                      "customer_contact": contact_check.worker_line(self.record)})
+        # telegram_bot.py sends it to the worker right after this turn, see approvals.py
+        if not change and not booking:
+            self.asked.append((ticket["kind"], summary))
         return {"sent_to_worker": True, "tell_customer": "The worker will check, and the answer will come in this chat."}

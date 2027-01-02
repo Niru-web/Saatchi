@@ -34,6 +34,24 @@ _NOT_FINISHED = {
 }
 
 
+_ASKED = {  # the worker was asked, but the AI model then gave no answer
+    language.ENGLISH: {"ask": "I have asked {worker} about this: {what}. The answer will come in this chat.",
+                       "danger": "⚠️ If there is danger, stay away from it and call your local emergency number."},
+    language.TANGLISH: {"ask": "{worker}-kitta idha kettuten: {what}. Badhil indha chat-la varum.",
+                        "danger": "⚠️ Aabathu-na, kitta pogaadheenga, unga oor emergency number-ku call pannunga."},
+    language.TAMIL: {"ask": "{worker} அவர்களிடம் இதைக் கேட்டிருக்கிறேன்: {what}. பதில் இந்த சாட்டில் வரும்.",
+                     "danger": "⚠️ ஆபத்து என்றால், அருகில் போகாதீர்கள், உங்கள் ஊர் அவசர எண்ணை அழையுங்கள்."},
+    language.HINDI: {"ask": "मैंने {worker} से इसके बारे में पूछा है: {what}. जवाब इसी चैट में आएगा।",
+                     "danger": "⚠️ खतरा हो तो उससे दूर रहिए और अपने यहाँ के इमरजेंसी नंबर पर फ़ोन कीजिए।"},
+}
+
+
+def asked_text(lang: str, asked: list, worker_name: str) -> str:
+    texts = _ASKED[lang]
+    text = texts["ask"].format(worker=worker_name, what="; ".join(summary.strip(" .") for _, summary in asked))
+    return text + (f"\n\n{texts['danger']}" if any(kind == "emergency" for kind, _ in asked) else "")
+
+
 def not_finished_text(lang: str, passed: bool, worker_name: str) -> str:
     return _NOT_FINISHED[lang][PASSED if passed else NOT_PASSED].format(worker=worker_name)
 
@@ -184,12 +202,15 @@ class SaatchiAgent:
         by_model = bool(reply) and not runner.replies
         if by_model:
             reply = language.am_pm(bookings.checked_reply(reply, phone, lang))
-            if runner.needs_contact:  # the worker was asked something, and has nobody to call yet
-                reply += "\n\n" + contact_check.call_text(record, lang, self.worker["name"])
+        elif not reply and runner.asked:  # the worker has the request already: one alert is enough
+            reply = asked_text(lang, runner.asked, self.worker["name"])
         elif not reply:
             reply = runner.waiting or self._not_finished(record, message, sender, runner, pass_on)
 
-        self._ask_number(runner, by_model)
+        told = by_model or bool(runner.asked) and not runner.replies
+        if told and runner.needs_contact:  # the worker was asked something, and has nobody to call yet
+            reply += "\n\n" + contact_check.call_text(record, lang, self.worker["name"])
+        self._ask_number(runner, told)
         CustomerMemory.add_turn(record, "user", message)
         CustomerMemory.add_turn(record, "assistant", reply)
         try:

@@ -1440,7 +1440,7 @@ def test_chosen_language_in_every_message():
 
     assert all(set(t) == set(language.ALL) for t in (
         approvals._CUSTOMER_TEXT, bookings._TEXTS, worker_jobs._TEXTS, reminders._TEXTS, worker_only._TEXTS, post_job._TEXTS,
-        worker_reply.FROM_WORKER, telegram_bot._TEXTS, agent_module._NOT_FINISHED, language_menu._SAVED, context._LANGUAGE_NAMES))
+        worker_reply.FROM_WORKER, telegram_bot._TEXTS, agent_module._NOT_FINISHED, agent_module._ASKED, language_menu._SAVED, context._LANGUAGE_NAMES))
 
 
 def test_ai_language():
@@ -3532,6 +3532,30 @@ def test_worker_replies_on_telegram():
         assert all("neradiya" in p["text"] for _, _, p in bot.calls) and len(bot.calls) == 2
 
 
+def test_worker_is_asked_once():
+    """The AI model asks the worker and then fails: one alert, and the customer hears that it was passed on."""
+    words = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+    user = 55500501
+    for kind, danger in (("job", False), ("emergency", True)):
+        for end in (TimeoutError(), mock.Mock(function_calls=[], text="")):
+            _reset_data()
+            bot = _Bot()
+            asks = mock.Mock(args={"kind": kind, "reason": "Site visit", "summary": "Full house rewiring"})
+            asks.name = "escalate_to_worker"
+            bot.agent.client.models.generate_content = mock.Mock(side_effect=[mock.Mock(function_calls=[asks], candidates=[mock.Mock(content=words)]), end])
+            with mock.patch.object(contact_check, "ASKED", (channels.WEB, channels.TELEGRAM)):
+                sent = bot.say(user, "I want rewiring for my whole house")
+            alerts_sent = [t for c, t in sent if c == "777" and "Reason: Site visit" in t]
+            answer, = [t for c, t in sent if c == str(user) and "I have asked Ravi Kumar about this: Full house rewiring." in t]
+            assert len(sent) == 2 and len(alerts_sent) == 1 and len(storage.all_docs("worker_inbox")) == 1, sent
+            assert ("emergency number" in answer) == danger and "could not finish" not in answer
+            assert "can call you" in answer, answer
+    _reset_data()
+    bot = _Bot()  # nothing was asked: the message itself is passed on, as before
+    sent = bot.say(55500501, "I want rewiring for my whole house")
+    assert [("BOT-AALA" in t, "could not finish" in t) for _, t in sent] == [(True, False), (False, True)]
+
+
 def test_translation_between_customer_and_worker():
     """Each reads their own language, the original is always there, and a wrong number never goes out."""
     _reset_data()
@@ -4802,7 +4826,7 @@ if __name__ == "__main__":
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_limit_is_shared_between_workers(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
-    test_translation_between_customer_and_worker(); test_every_country(); test_a_worker_in_another_country(); test_sign_up_answers(); test_joining_through_the_bot_loop()
+    test_worker_is_asked_once(); test_translation_between_customer_and_worker(); test_every_country(); test_a_worker_in_another_country(); test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
     test_late_change_is_decided_by_the_worker(); test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()
