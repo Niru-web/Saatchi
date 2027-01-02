@@ -23,7 +23,7 @@ from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
-from app import address_form, alerts, backup, caretaker, cleanup, consent, payments, ticket, work_entry, worker_jobs
+from app import address_form, letters, alerts, backup, caretaker, cleanup, consent, payments, ticket, work_entry, worker_jobs
 import restore_backup
 import make_story
 import telegram_bot
@@ -2418,18 +2418,54 @@ def test_work_without_a_price():
                 assert res.status_code == status, res.text
                 return status == 200 and res.json()["messages"][-1]["text"]
             book("10:00", 500, 409)
-            assert "no fixed price for this work" in book("10:00") and "has not answered" in book("10:00")
+            assert "name and mobile number" in book("10:00") and not site.sent  # the worker must know whom to call
+            def post(path, **body):
+                a.n += 1
+                return a.http.post(f"/kumar/chat/{path}", json={"cid": f"no-price-{a.n}", "lang": "english", "agreed": True, **body}).json()["messages"]
+            buttons = post("contact", name="Meena", phone="98765 43210")[-1]["buttons"]
+            assert "no fixed price for this work" in post("tap", data=buttons[0]["data"])[-1]["text"] and "has not answered" in book("10:00")
             asked = [t for c, t in site.sent if c == "888"]
             assert len(asked) == 1 and "Tap repair x2: vilai podala" in asked[0] and "None" not in asked[0] and "/prices" in asked[0], asked
+            assert all(w in asked[0] for w in ("Meena", "98765 43210", "10:00 AM", "1, Main Road, Salem")), asked
+
+            def answer(yes="yes"):
+                """The worker's tap on the newest request. Returns what the customer sees."""
+                with workers.acting_for("kumar"):
+                    newest = storage.all_docs("worker_inbox")[-1]["id"]
+                query = {"id": "1", "from": {"id": 888}, "message": {"message_id": 1, "chat": {"id": 888}}, "data": f"kumar~{yes}:{newest}"}
+                telegram_bot.handle_tap(site.agent, query)
+                return a.http.get("/kumar/chat/state").json()["messages"][-1]
+
+            def booked():
+                with workers.acting_for("kumar"):
+                    return [e["start"][11:16] for e in storage.all_docs("calendar")]
+            # Another time: the old request is useless, and YES books the new one at once
+            assert "no fixed price" in book("11:00")
+            with workers.acting_for("kumar"):
+                assert [bool(t.get("replaced")) for t in storage.all_docs("worker_inbox")] == [True, False]
+            slip = answer()
+            assert booked() == ["11:00"] and slip["kind"] == "slip" and "booking is confirmed" in slip["text"] and len(slip["buttons"]) == 2
+            n = len(a.http.get("/kumar/chat/state").json()["messages"])
+            answer()
+            assert booked() == ["11:00"] and len(a.http.get("/kumar/chat/state").json()["messages"]) == n  # a second tap does nothing
+            # One YES is for one booking. NO books nothing
+            assert "no fixed price" in book("14:00") and "cannot take this job" in answer("no")["text"] and booked() == ["11:00"]
+            # The time was taken before the YES: the customer hears that, and can take another one without a new question
+            book("15:00")
+            with workers.acting_for("kumar"):
+                calendar_tool.book(workers.current(), "+1", site.day, "15:00", 1, "Other", "Salem", "")
+            assert "3:00 PM is not free any more" in answer()["text"] and booked() == ["11:00", "15:00"]
+            assert "already have" in book("16:00") or "add" in book("16:00")
+            book("15:00")
+            with workers.acting_for("kumar"):
+                storage.delete("calendar", storage.all_docs("calendar")[0]["id"])
+                storage.delete("calendar", storage.all_docs("calendar")[0]["id"])
             with workers.acting_for("kumar"):
                 assert not storage.all_docs("calendar")
                 ticket = storage.all_docs("worker_inbox")[-1]
                 said = approvals.customer_text(ticket, "yes", "Kumar Works", "english")
                 assert "The labour price is confirmed on site" in said and "None" not in said
                 record = storage.get("customers", ticket["customer_phone"])
-                record["open_tickets"][-1].update(status="approved", answered_at=datetime.now(timezone.utc).isoformat())
-                record["contact"] = {"phone": "+919876543210", "verified": False}
-                storage.update("customers", record)
                 system, _ = context.ContextAssembler(workers.current(), knowledge.for_worker(workers.current())).build(record, "tap price")
                 assert "tap_repair (Tap repair, no price set)" in system and "never name or guess a price" in system and "Rs None" not in system
                 quote = ToolRunner(workers.current(), record).run("get_quote", {"items": [{"service_key": "tap_repair", "quantity": 1}, {"service_key": "fan_installation", "quantity": 1}]})
@@ -2439,6 +2475,12 @@ def test_work_without_a_price():
                 assert storage.all_docs("calendar")[-1]["labour_total"] is None
     finally:
         storage.outside = workers.RAVI
+
+
+def test_letters():
+    for word, latin in (("குமார்", "Kumar"), ("முருகன்", "Murugan"), ("தங்கம்", "Thangam"), ("வெற்றி", "Vetri"), ("பச்சை", "Pachai"), ("राजकुमार", "Rajkumar"),
+                        ("कमल", "Kamal"), ("Kumar வேளச்சேரி 2", "Kumar Velachery 2"), ("లక్ష్మి", "లక్ష్మి")):
+        assert letters.latin(word) == latin, (word, letters.latin(word))
 
 
 def test_joining_on_the_website():
@@ -2460,7 +2502,7 @@ def test_joining_on_the_website():
                 res = http.post("/join", json={**form, **changes})
                 assert res.status_code == status, res.text
                 return res.json()
-            for changes, wrong in (({"name": "குமார்"}, ["name"]), ({"trade": ["King"], "area": "-"}, ["trade", "area"]), ({"days": ["Xyz"]}, ["days"]),
+            for changes, wrong in (({"name": "లక్ష్మి"}, ["name"]), ({"trade": ["King"], "area": "-"}, ["trade", "area"]), ({"trade": [], "other": "?"}, ["trade"]), ({"days": ["Xyz"]}, ["days"]),
                                    ({"hours": ["10:00", "09:00"]}, ["hours"]), ({"upi": "my upi"}, ["upi"]),
                                    ({"services": [{"label": "", "price": None}]}, ["services"]), ({"services": [{"label": "Tap", "price": 0}]}, ["services"])):
                 assert send(**changes) == {"wrong": wrong}, changes
@@ -2477,6 +2519,22 @@ def test_joining_on_the_website():
             assert short["trade"] == ["Plumber", "Painter"] and len(short["services"]) == 6 and {s["price"] for s in short["services"]} == {None}
             assert short["days"] == signup.WEEK[:6] and short["hours"] == ["09:00", "18:00"] and short["upi"] == ""
             storage.delete("join_forms", short["id"])
+            # Tamil letters, and a trade that is not in the list
+            send(name="செல்வம்", area="தாம்பரம், Adyar", trade=["Mason"], other="glass fitter", services=[{"label": "கதவு", "price": None}])
+            own = storage.all_docs("join_forms")[-1]
+            assert (own["name"], own["area"], own["trade"], own["services"][0]["label"]) == ("Selvam", "Tambaram, Adyar", ["Mason", "Glass fitter"], "Kathavu")
+            send(trade=["Painter"], other="Glass fitter", services=[{"label": "Room painting", "price": 900}])
+            both = storage.all_docs("join_forms")[-1]
+            assert [s["label"] for s in both["services"]] == ["Room painting", "Glass fitter"]
+            storage.delete("join_forms", both["id"])
+            send(trade=[], other="Glass fitter")
+            assert storage.all_docs("join_forms")[-1]["services"] == [{"label": "Glass fitter", "price": None}]
+            storage.add("workers", {"id": "glass", "active": True, "chat_id": "5", **signup._profile(storage.all_docs("join_forms")[-1])})
+            find_page._kept = None
+            assert "Glass fitter" in http.get("/find").text.partition("<h2>Other work</h2>")[2].partition("Sample: ")[0]
+            storage.delete("workers", "glass")
+            for doc in storage.all_docs("join_forms")[-2:]:
+                storage.delete("join_forms", doc["id"])
             with mock.patch.object(limits.Window, "take", return_value=False):
                 send(429)
 
@@ -2779,12 +2837,25 @@ def test_website_chat():
         assert len(tickets) == 1 and len(site.to_worker("98765 43210 (website, not verified)")) == 1
         approvals.handle_tap(site.call, {"id": "q", "data": f"yes:{tickets[0]['id']}", "from": {"id": 777},
                                          "message": {"chat": {"id": 777}}}, "777", "Ravi Kumar")
-        assert "said OK" in b.state()["messages"][-1]["text"]
-        assert "booking is confirmed" in b.book(site.day, "09:00", quantity=6, total=2100)["messages"][-1]["text"]
+        assert "booking is confirmed" in b.state()["messages"][-1]["text"] and len(storage.all_docs("calendar")) == 1  # booked by the YES
         channels.deliver(lambda *_: 1 / 0, b.id, "Reminder")
         assert b.state()["messages"][-1]["text"] == "Reminder"
         assert {c for c, _ in site.sent} <= {"777", "None"}
         b.book(site.day, "15:00", status=409, total=1)  # an old page with another price
+
+        # The worker is asked from the chat before there is a number: the customer sees the form, and the worker gets the number afterwards
+        d, model_says = site.browser(), site.model.side_effect
+        asks = mock.Mock(args={"kind": "job", "reason": "Site visit", "summary": "Full rewiring", "booking": {"date": "x"}})
+        asks.name = "escalate_to_worker"
+        words = agent_module.types.Content(role="model", parts=[agent_module.types.Part(text="x")])
+        answers = iter([mock.Mock(function_calls=[asks], candidates=[mock.Mock(content=words)]), mock.Mock(function_calls=[], text="Ravi will check.")])
+        site.model.side_effect = lambda **_: next(answers)
+        said = d.say("How much is full rewiring for my house please?")
+        assert "Ravi will check." in said and "so that Ravi Kumar can call you" in said and d.state()["form"] == "contact"
+        assert "booking" not in storage.all_docs("worker_inbox")[-1]  # only code may add one
+        d.contact(name="Latha", phone="91234 56789")
+        assert [t for t in site.to_worker("Full rewiring") if "Latha" in t and "91234 56789" in t] and len(site.to_worker("Full rewiring")) == 2
+        site.model.side_effect = model_says
 
         # The model books too, but never without a number
         c = site.browser()
@@ -3552,7 +3623,10 @@ def test_sign_up_answers():
     assert ai("services", '{"value": [{"label": "Tap repair", "price": 300}]}', "tap repair 250 rooba") is None  # made up
     assert ai("services", '{"value": [{"label": "Tap repair", "price": null}]}', "tap repair fixed vilai illa") == [{"label": "Tap repair", "price": None}]
     assert ai("services", '{"value": [{"label": "Tap repair", "price": null}]}', "tap repair 250") is None  # the price was lost
-    assert ai("trade", '{"value": ["Plumber", "Electrician"]}', "x") == ["Electrician", "Plumber"] and ai("trade", '{"value": ["Driver"]}', "x") is None
+    assert ai("trade", '{"value": ["Plumber", "Electrician"]}', "x") == ["Electrician", "Plumber"] and ai("trade", '{"value": ["driver", "Plumber"]}', "x") == ["Plumber", "Driver"] and ai("trade", '{"value": ["டிரைவர்"]}', "x") is None
+    own = {"lang": "english", "trade": ["Painter", "Glass fitter"], "picking": ["Painter", "Glass fitter"]}
+    taps = [b for row in signup._trade_rows(own) for b in row]
+    assert ("✅ Glass fitter", f"join:trade:{len(signup.TRADES)}") in taps and ("Mason", "join:trade:5") in taps
     for bad in ("", "[]", '{"value": null}', '{"value": "x"}', '{"value": [{"price": -5}]}'):
         assert all(ai(step, bad, "text") is None for step in ("services", "hours", "trade")), bad
 
@@ -4249,7 +4323,7 @@ if __name__ == "__main__":
     test_phone(); test_knowledge(); test_storage_json(); test_storage_mongodb(); test_calendar_and_quote(); test_relative_dates(); test_reminders()
     test_language(); test_large_quote_always_gets_buttons(); test_worker_only_commands(); test_accidental_rating()
     test_cancel_and_move(); test_reminder_stops_after_cancel(); test_agent_never_claims_a_change_that_did_not_happen()
-    test_find_a_worker(); test_work_without_a_price(); test_joining_on_the_website(); test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
+    test_find_a_worker(); test_work_without_a_price(); test_letters(); test_joining_on_the_website(); test_pages_of_other_workers(); test_ticket_text(); test_ticket_buttons(); test_name_and_number_go_only_to_the_worker()
     test_address_form(); test_missing_part_of_a_typed_address_is_asked_once()
     test_leave_and_summary(); test_leave_words(); test_leave_by_voice_through_the_bot_loop()
     test_worker_rejects_a_booking(); test_worker_reminders(); test_summary_inquiries_and_payments()

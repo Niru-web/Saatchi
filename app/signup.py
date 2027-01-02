@@ -39,9 +39,18 @@ TRADES = {  # names of usual work, without prices
     "Painter": ["Room painting", "Door painting", "Wall patch work"],
     "Carpenter": ["Door repair", "Lock fitting", "Furniture assembly"],
     "AC technician": ["AC service", "AC installation", "Gas refill"],
+    # New ones go at the end: the buttons in sent messages carry the place in this list
+    "Mason": ["Wall plastering", "Brick work", "Crack repair"],
+    "Tile worker": ["Floor tiles", "Wall tiles", "Tile repair"],
+    "Welder": ["Gate repair", "Grill work", "Welding work"],
+    "Appliance repair": ["Washing machine repair", "Fridge repair", "Mixer repair"],
+    "Cleaner": ["House cleaning", "Bathroom cleaning", "Water tank cleaning"],
 }
+MAX_TRADE = 30  # letters of a trade that is not in the list. It is kept as the worker wrote it
 _TRADE_WORDS = {"electrician": "Electrician", "plumber": "Plumber", "painter": "Painter", "carpenter": "Carpenter",
-                "ac technician": "AC technician", "ac mechanic": "AC technician", "ac": "AC technician"}
+                "ac technician": "AC technician", "ac mechanic": "AC technician", "ac": "AC technician",
+                "mason": "Mason", "kothanar": "Mason", "kothanaar": "Mason", "tile worker": "Tile worker", "tiles": "Tile worker", "welder": "Welder",
+                "appliance repair": "Appliance repair", "cleaner": "Cleaner", "cleaning": "Cleaner"}
 _DAY_CHOICES = {"6": WEEK[:6], "7": WEEK, "5": WEEK[:5]}
 _HOUR_CHOICES = ["09:00-18:00", "08:00-20:00", "10:00-19:00"]
 
@@ -66,8 +75,8 @@ _Q = {
         TL: "Unga peyar illa kadai peyar enna? Customers idha paapaanga.",
         TA: "உங்கள் பெயர் அல்லது கடையின் பெயர் என்ன? வாடிக்கையாளர்கள் இதைப் பார்ப்பார்கள்.",
         HI: "आपका नाम या दुकान का नाम क्या है? ग्राहक इसे देखेंगे।"},
-    "trade": {EN: "What is your work? Tap everything you do, then Done.", TL: "Neenga enna velai seireenga? Seira ellathaiyum tap pannunga, apram Mudinjadhu.",
-              TA: "நீங்கள் என்ன வேலை செய்கிறீர்கள்? செய்யும் எல்லாவற்றையும் தட்டுங்கள், பிறகு முடிந்தது.", HI: "आप क्या काम करते हैं? जो भी करते हैं सब पर टैप कीजिए, फिर हो गया।"},
+    "trade": {EN: "What is your work? Tap everything you do, then Done. If it is not here, write it.", TL: "Neenga enna velai seireenga? Seira ellathaiyum tap pannunga, apram Mudinjadhu. Inga illana, ezhudhunga.",
+              TA: "நீங்கள் என்ன வேலை செய்கிறீர்கள்? செய்யும் எல்லாவற்றையும் தட்டுங்கள், பிறகு முடிந்தது. இங்கே இல்லையென்றால், எழுதுங்கள்.", HI: "आप क्या काम करते हैं? जो भी करते हैं सब पर टैप कीजिए, फिर हो गया। यहाँ न हो तो लिखिए।"},
     "area": {
         EN: "Which areas do you work in?\nExample: Tambaram, Chromepet",
         TL: "Endha area-la velai seiveenga?\nExample: Tambaram, Chromepet",
@@ -168,12 +177,23 @@ def _trades(doc: dict) -> list[str]:
     return [found] if isinstance(found, str) else found
 
 
+def other_trade(text) -> str:
+    """A trade that is not in TRADES, '' when this is no name of one."""
+    name = _plain(text, MAX_TRADE)
+    return _TRADE_WORDS.get(name.lower(), name[:1].upper() + name[1:])
+
+
+def _in_order(trades) -> list[str]:
+    """Ours in the order of the list, then the worker's own ones."""
+    return [n for n in TRADES if n in trades] + [n for n in dict.fromkeys(trades) if n not in TRADES]
+
+
 def usual_services(trades: list[str], old: list[dict] = ()) -> list[dict]:
     """The usual work of these trades, without prices, after the work that the worker named or priced."""
     names = {name.lower() for work in TRADES.values() for name in work}
     own = [s for s in old if s["price"] is not None or s["label"].lower() not in names]
     have = {s["label"].lower() for s in own}
-    return (own + [{"label": n, "price": None} for trade in trades for n in TRADES[trade] if n.lower() not in have])[:MAX_SERVICES]
+    return (own + [{"label": n, "price": None} for trade in trades for n in TRADES.get(trade, [trade]) if n.lower() not in have])[:MAX_SERVICES]
 
 
 def _price_line(line: str) -> dict | None:
@@ -235,7 +255,7 @@ def checked_services(services) -> list[dict] | None:
 _SHAPES = {
     "name": '{"value": "the name of the person or shop"}',
     "area": '{"value": "the places, separated by commas"}',
-    "trade": '{"value": [every trade they said, each one of "Electrician", "Plumber", "Painter", "Carpenter", "AC technician"], or null when there is another trade}',
+    "trade": '{"value": [every trade they said, each one of ' + ", ".join(f'"{name}"' for name in TRADES) + ', or for another trade its usual short English name], or null when they said no trade}',
     "days": '{"value": ["Mon", ...]} with every working day of Mon Tue Wed Thu Fri Sat Sun',
     "hours": '{"value": ["HH:MM", "HH:MM"]} start and end, 24 hours',
     "services": '{"value": [{"label": "short name of the work", "price": whole rupees as a number, or null when no price was said}]}',
@@ -255,7 +275,8 @@ def _ask_ai(ask, step: str, chat_id: str, text: str):
         if step in ("name", "area"):
             return _plain(value, 40 if step == "name" else 120) or None
         if step == "trade":
-            return [name for name in TRADES if name in value] if isinstance(value, list) and value and set(value) <= set(TRADES) else None
+            found = [isinstance(name, str) and other_trade(name) for name in value] if isinstance(value, list) else []
+            return _in_order(found) if found and all(found) and len(found) <= len(TRADES) else None
         if step == "days":
             return [d for d in WEEK if d in value] or None
         if step == "hours":
@@ -292,10 +313,16 @@ def _price_list(services: list[dict], without: str) -> str:
     return "\n".join(f"• {s['label']}: " + (without if s["price"] is None else f"Rs. {s['price']}") for s in services)
 
 
+def _choices(doc: dict) -> list[str]:
+    """The trades on the buttons: ours, and what this worker wrote."""
+    return [*TRADES, *(name for name in _trades(doc) if name not in TRADES)]
+
+
 def _trade_rows(doc: dict) -> list:
     """A tap switches a trade on or off. "Done" takes what is on."""
     on = doc.get("picking") or []
-    return [*[[("✅ " * (name in on) + name, f"join:trade:{i}")] for i, name in enumerate(TRADES)], [(_T[doc["lang"]]["done"], "join:trades")]]
+    taps = [("✅ " * (name in on) + name, f"join:trade:{i}") for i, name in enumerate(_choices(doc))]
+    return [*[taps[i:i + 2] for i in range(0, len(taps), 2)], [(_T[doc["lang"]]["done"], "join:trades")]]
 
 
 def _values(doc: dict) -> dict:
@@ -360,6 +387,8 @@ def _answer(call, doc: dict, value) -> None:
     if step == "trade":
         doc.pop("picking", None)
         if "services" in doc and _trades(doc) != value:
+            gone = set(_trades(doc)) - set(value)  # a trade the worker wrote is also the name of its only work
+            doc["services"] = [s for s in doc["services"] if s["price"] is not None or s["label"] not in gone]
             doc["services"] = usual_services(value, doc["services"])
     doc[step] = value
     doc["version"] += 1
@@ -593,9 +622,9 @@ def _tap(call, chat_id: str, action: str, value: str, ravi_chat: str, message_id
         _ask(call, doc)
     elif action == "send":
         return _submit(call, doc, value)
-    elif action == "trade" == step and value in ("0", "1", "2", "3", "4"):
-        name, on = list(TRADES)[int(value)], doc.get("picking") or []
-        doc["picking"] = [n for n in TRADES if (n in on) != (n == name)]
+    elif action == "trade" == step and value.isdecimal() and int(value) < len(_choices(doc)):
+        name, on = _choices(doc)[int(value)], doc.get("picking") or []
+        doc["picking"] = [n for n in _choices(doc) if (n in on) != (n == name)]
         _save(doc)
         try:
             call("editMessageReplyMarkup", chat_id=chat_id, message_id=message_id, reply_markup=_rows(*_trade_rows(doc), [(t["stop"], "join:stop")]))

@@ -21,25 +21,25 @@ TEXTS = {
     language.ENGLISH: {
         "need": "To book {when}, please give your name and mobile number in the form below, so that {worker} can reach you. Nothing is booked yet.",
         "ask": "{name}, is {phone} your correct mobile number?", YES: "Yes, correct", NO: "No, change it",
-        "again": "Please enter the number again.", "saved": "Thank you, your number is saved.",
+        "call": "Please give your name and mobile number in the form below, so that {worker} can call you.", "again": "Please enter the number again.", "saved": "Thank you, your number is saved.",
         "bad_phone": "Please enter a 10-digit Indian mobile number.", "bad_name": "Please enter your name.",
     },
     language.TANGLISH: {
         "need": "{when}-ku book panna, keezha irukka form-la unga peyar and mobile number kudunga. Appo dhaan {worker} ungala contact panna mudiyum. Innum book aagala.",
         "ask": "{name}, {phone} unga sariyana mobile number dhaana?", YES: "Aama, sari", NO: "Illa, maathanum",
-        "again": "Number-a thirumba type pannunga.", "saved": "Nandri, unga number save aagiduchu.",
+        "call": "Keezha irukka form-la unga peyar and mobile number kudunga, appo {worker} ungala koopida mudiyum.", "again": "Number-a thirumba type pannunga.", "saved": "Nandri, unga number save aagiduchu.",
         "bad_phone": "10 digit Indian mobile number kudunga.", "bad_name": "Unga peyar kudunga.",
     },
     language.TAMIL: {
         "need": "{when} நேரத்திற்கு புக் செய்ய, கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள். அப்போதுதான் {worker} உங்களைத் தொடர்பு கொள்ள முடியும். இன்னும் புக் ஆகவில்லை.",
         "ask": "{name}, {phone} உங்கள் சரியான மொபைல் எண்ணா?", YES: "ஆம், சரி", NO: "இல்லை, மாற்று",
-        "again": "எண்ணை மீண்டும் உள்ளிடுங்கள்.", "saved": "நன்றி, உங்கள் எண் சேமிக்கப்பட்டது.",
+        "call": "{worker} உங்களை அழைக்க, கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள்.", "again": "எண்ணை மீண்டும் உள்ளிடுங்கள்.", "saved": "நன்றி, உங்கள் எண் சேமிக்கப்பட்டது.",
         "bad_phone": "10 இலக்க இந்திய மொபைல் எண்ணை உள்ளிடுங்கள்.", "bad_name": "உங்கள் பெயரை உள்ளிடுங்கள்.",
     },
     language.HINDI: {
         "need": "{when} के लिए बुक करने को नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, ताकि {worker} आपसे संपर्क कर सकें। अभी बुकिंग नहीं हुई है।",
         "ask": "{name}, क्या {phone} आपका सही मोबाइल नंबर है?", YES: "हाँ, सही है", NO: "नहीं, बदलना है",
-        "again": "नंबर फिर से डालिए।", "saved": "धन्यवाद, आपका नंबर सेव हो गया।",
+        "call": "नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, ताकि {worker} आपको कॉल कर सकें।", "again": "नंबर फिर से डालिए।", "saved": "धन्यवाद, आपका नंबर सेव हो गया।",
         "bad_phone": "10 अंकों का भारतीय मोबाइल नंबर डालिए।", "bad_name": "अपना नाम डालिए।",
     },
 }

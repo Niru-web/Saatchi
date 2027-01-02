@@ -32,6 +32,8 @@
       <legend>{{trade}}</legend>
       <p id="h-trade" class="hint">{{trade_h}}</p>
       <div class="picks">{{{trade_boxes}}}</div>
+      <label class="more" for="other">{{other}} <small>({{optional}})</small></label>
+      <input id="other" maxlength="60" autocomplete="off" placeholder="{{other_h}}" aria-describedby="e-trade">
       <p id="e-trade" class="err" role="alert"></p>
     </fieldset>
     <div>
