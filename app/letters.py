@@ -84,6 +84,10 @@ def _hindi(word: str) -> str:
     return re.sub(r"n(?=[pbm])", "m", "".join(c + v for c, v, _ in units))
 
 
+_LATIN = str.maketrans({"ß": "ss", "æ": "ae", "Æ": "Ae", "ø": "o", "Ø": "O", "œ": "oe", "Œ": "Oe", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ı": "i", "ð": "d", "þ": "th",
+                         "’": "'", "‘": "'", "–": "-", "—": "-"})
+
+
 def latin(text: str) -> str:
     """Words in other letters are left as they are."""
     def change(found: re.Match) -> str:
@@ -92,4 +96,6 @@ def latin(text: str) -> str:
             return _PLACES[word]
         new = (_tamil if "\u0b80" <= word[0] <= "\u0bff" else _hindi)(word)
         return word if new == word else new[:1].upper() + new[1:]
+    text = unicodedata.normalize("NFD", text.translate(_LATIN))
+    text = re.sub(r"(?<=[A-Za-z])[\u0300-\u036f]+", "", text)  # "José" -> "Jose"
     return re.sub(r"[\u0b80-\u0bff]+|[\u0900-\u0963\u0970-\u097f]+", change, unicodedata.normalize("NFC", text))

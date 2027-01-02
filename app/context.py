@@ -3,9 +3,8 @@
     system rules + tone  |  customer memory (by phone)  |  retrieved docs  |  recent turns
 """
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
-from . import address_check, address_form, bookings, channels, config, contact_check, language, same_service, workers
+from . import address_check, address_form, bookings, channels, config, contact_check, countries, language, same_service, workers
 from .calendar_tool import day_label
 from .knowledge import KnowledgeStore
 
@@ -26,7 +25,8 @@ def _language_rule(lang: str | None) -> str:
     if lang:
         return (f"The customer chose this language: {_LANGUAGE_NAMES[lang]}. Write every reply only in it, also when they or "
                 "older messages use another one. If they ask for another language, tell them to send /language.")
-    return ("Reply in the language the customer's new message is written in: Tamil, English, Tanglish or Hindi. "
+    which = "Tamil, English, Tanglish or Hindi" if workers.in_india() else "every language is fine, and when in doubt English"
+    return (f"Reply in the language the customer's new message is written in: {which}. "
             "If it does not show one (\"ok\", \"11 AM\"), use the language of their earlier messages.")
 
 
@@ -52,21 +52,25 @@ def _emergency(worker: dict) -> str:
 
 
 def _system_rules(worker: dict, lang: str | None = None) -> str:
-    now = datetime.now(ZoneInfo(config.TIMEZONE))
+    now = datetime.now(workers.tz())
     today = now.date()
     dates = "\n".join(
         f"- {words}: {day_label(today + timedelta(days=n), today)} = {(today + timedelta(days=n)).isoformat()}"
-        for n, words in enumerate(["innaiku / indru", "naalaiku / naalai", "naalai marunaal / naalannaiku"])
+        for n, words in enumerate(["innaiku / indru", "naalaiku / naalai", "naalai marunaal / naalannaiku"] if workers.in_india() else ["today", "tomorrow", "the day after tomorrow"])
     )
     wh = worker["working_hours"]
-    rate_keys = ", ".join(f"{k} ({v['label']}, " + ("no price set" if v['price'] is None else f"Rs {v['price']}/{v['unit']}") + ")" for k, v in worker["rate_card"].items())
+
+    def money(amount) -> str:
+        return workers.money(amount).replace("Rs. ", "Rs ")
+    place = "" if workers.in_india() else f"\nYou are in {countries.name(workers.country())}. All amounts are in {countries.currency(workers.country())}: never write another currency."
+    rate_keys = ", ".join(f"{k} ({v['label']}, " + ("no price set" if v['price'] is None else f"{money(v['price'])}/{v['unit']}") + ")" for k, v in worker["rate_card"].items())
     return f"""You are Saatchi, the WhatsApp assistant of {worker['name']} ({worker['business']}, {worker['trade']}).
 Your name has one spelling in every language: Saatchi, in English letters, with no other form before or after it.
 In an English reply: "I am Saatchi, {worker['name']}'s assistant." Only in a Hindi reply: "मैं {worker['name']} का सहायक Saatchi हूँ।"
 In a Tanglish reply: "Naan Saatchi, {worker['name']}-oda assistant." Only in a Tamil reply: "நான் {worker['name']} அவர்களின் உதவியாளர் Saatchi." Never mix the language of these examples into another reply.
 You reply to customers on {worker['name']}'s behalf, 24 hours a day.
 
-Today is {now.strftime('%A %d %B %Y')}, time {now.strftime('%I:%M %p').lstrip('0')} ({config.TIMEZONE}).
+Today is {now.strftime('%A %d %B %Y')}, time {now.strftime('%I:%M %p').lstrip('0')} ({workers.tz().key}).{place}
 Dates to use for the new message:
 {dates}
 Older customer messages start with the date they were sent. "Naalaiku" or "tomorrow" in an older message, and in the reply to it,
@@ -115,7 +119,7 @@ How to behave:
 def _job_lines(record: dict) -> list[str]:
     """Upcoming bookings, and separately the jobs that are over. A past job keeps the status "booked" until the
     worker closes it with /done, so it is listed without that word and without a job ID to cancel or move."""
-    upcoming = bookings.upcoming(record["_id"], datetime.now(ZoneInfo(config.TIMEZONE)))
+    upcoming = bookings.upcoming(record["_id"], datetime.now(workers.tz()))
     lines = ["Upcoming bookings:"]
     lines += [f"  - {e['id']} {bookings.when(e['start'])}, {e['service']}" for e in upcoming] or ["  none"]
     ids = {e["id"] for e in upcoming}
@@ -148,10 +152,10 @@ def _memory_block(record: dict) -> str:
         lines.append("Waiting for the worker's answer: " + "; ".join(
             t["summary"] + (f" (the system itself books {t['booking']['date']} {language.clock(t['booking']['start_time'])} after a YES, so do not book it)"
                             if t.get("booking") else "") for t in open_t[-5:]))
-    oldest = datetime.now(ZoneInfo(config.TIMEZONE)) - timedelta(days=ANSWER_DAYS)
+    oldest = datetime.now(workers.tz()) - timedelta(days=ANSWER_DAYS)
     for t in tickets:
         if t.get("answered_at") and not t.get("used") and datetime.fromisoformat(t["answered_at"]) > oldest:
-            quote = f", labour quote Rs {t['quote']['labour_total']}" if (t.get("quote") or {}).get("labour_total") is not None else ""
+            quote = f", labour quote {workers.money(t['quote']['labour_total']).replace('Rs. ', 'Rs ')}" if (t.get("quote") or {}).get("labour_total") is not None else ""
             answer = "YES" if t["status"] == "approved" else "NO"
             lines.append(f"The worker said {answer} on {t['answered_at'][:10]} to: {t['summary']}{quote}")
     for r in record.get("worker_replies", []):

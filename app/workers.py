@@ -9,12 +9,15 @@ and never a look into somebody else's data. A new thread starts outside.
 
 Ravi, the sample worker, comes from data/worker.json and the environment variables. His data has no mark in the database,
 exactly as it was saved before there were other workers. The others are documents in "workers":
-{id, active, chat_id, upi_id, and the same fields as data/worker.json}
+{id, active, chat_id, upi_id, and the same fields as data/worker.json}. Those who joined since Saatchi is for every country also have
+country (ISO code), timezone, lang (the language they joined in) and pay_to (how customers outside India pay them).
 """
 import json
 import math
+import time
+from zoneinfo import ZoneInfo
 
-from . import config, storage
+from . import config, countries, storage
 from .storage import RAVI, acting_for  # noqa: F401, used as workers.acting_for
 
 
@@ -82,6 +85,84 @@ def chat_id(ravi: str) -> str:
 def upi_id() -> str:
     """Where customers pay the current worker, '' without one. Never somebody else's: the money would go to them."""
     return config.UPI_ID if current_id() == RAVI else config.valid_upi_id(current().get("upi_id") or "")
+
+
+# --- Where the worker is ---------------------------------------------------------------------------------------------
+
+_KEEP = 60  # seconds. Asked for many times in one turn, and it almost never changes
+_places: dict[str, tuple[float, dict]] = {}
+
+
+def forget_place(worker_id: str = "") -> None:
+    """After a change. '' for everybody."""
+    _places.pop(worker_id, None) if worker_id else _places.clear()
+
+
+def _place() -> dict:
+    """{country, timezone, lang} of the current worker."""
+    worker_id = current_id()
+    at, found = _places.get(worker_id, (0, None))
+    if found is None or time.monotonic() - at > _KEEP:
+        try:
+            worker = {} if worker_id == RAVI else profile(worker_id)  # the sample is from India
+        except LookupError:  # no such worker any more
+            worker = {}
+        found = {"country": worker.get("country") or countries.INDIA, "timezone": worker.get("timezone") or config.TIMEZONE, "lang": worker.get("lang") or ""}
+        _places[worker_id] = time.monotonic(), found
+    return found
+
+
+def country() -> str:
+    """ISO code"""
+    return _place()["country"]
+
+
+def in_india() -> bool:
+    """Also True where no worker is known, e.g. because the database does not answer: then everything is as it always was."""
+    try:
+        return country() == countries.INDIA
+    except Exception:
+        return True
+
+
+def tz() -> ZoneInfo:
+    """The clock of the current worker. Saatchi's own where the code acts for nobody."""
+    try:
+        return ZoneInfo(_place()["timezone"])
+    except storage.NoWorker:
+        return ZoneInfo(config.TIMEZONE)
+
+
+def money(amount) -> str:
+    """'Rs. 700', '£45'"""
+    return countries.money(country(), amount)
+
+
+def money_short(amount) -> str:
+    """'₹700', '£45'"""
+    return countries.money(country(), amount, short=True)
+
+
+def pay_line(direct: str) -> str:
+    """How to pay the current worker, for a message. direct: the sentence when they said nothing about it."""
+    if upi_id():
+        return f"UPI ID: {upi_id()}"
+    return current().get("pay_to") or direct
+
+
+def english() -> bool:
+    """Which language the worker gets: Tanglish for who joined in Tamil or Tanglish, and for everybody from before this was saved."""
+    return _place()["lang"] in ("english", "hindi")
+
+
+def say(tanglish: str, in_english: str) -> str:
+    """A text for the worker."""
+    return in_english if english() else tanglish
+
+
+def language_of_worker() -> str:
+    """For texts that exist in every language."""
+    return "english" if english() else "tanglish"
 
 
 def for_each(act) -> None:

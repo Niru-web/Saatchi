@@ -4,7 +4,7 @@ call(method, **params) is the Telegram API function from telegram_bot.py.
 """
 import json
 
-from . import language, storage, worker_only
+from . import language, storage, worker_only, workers
 from .memory import CustomerMemory, customer_lock
 
 COMMANDS = ("/start", "/language")
@@ -17,8 +17,11 @@ _GREETING = (
     "Please choose your language:\n\n"
     "வணக்கம்! நான் {worker} அவர்களின் உதவியாளர். விலை கேட்க, புக் செய்ய எப்போது வேண்டுமானாலும் இங்கே எழுதலாம். "
     "உங்கள் மொழியைத் தேர்ந்தெடுங்கள்:")
+_GREETING_ABROAD = ("Hello! I am {worker}'s assistant. Ask me about prices or book a visit here, at any time. "
+                    "Just write in your own language, or choose one:")
 ASK = "Please choose your language:\nஉங்கள் மொழியைத் தேர்ந்தெடுங்கள்:"
-_FOR_WORKER = "Vanakkam {worker}! Unga messages eppovum Tanglish-la dhaan varum. Language buttons customers-ku mattum."
+_FOR_WORKER = ("Vanakkam {worker}! Unga messages eppovum Tanglish-la dhaan varum. Language buttons customers-ku mattum.",
+               "Hello {worker}! My messages to you are in English. The language buttons are only for customers.")
 
 _SAVED = {
     language.ENGLISH: "✅ I will write to you in English. To change it, send /language.\n\nHow can I help you?",
@@ -34,9 +37,9 @@ def handle_message(call, chat_id: str, text: str, is_worker: bool, worker_name: 
     if command not in COMMANDS:
         return False
     if is_worker:
-        call("sendMessage", chat_id=chat_id, text=_FOR_WORKER.format(worker=worker_name))
+        call("sendMessage", chat_id=chat_id, text=workers.say(*_FOR_WORKER).format(worker=worker_name))
         return True
-    call("sendMessage", chat_id=chat_id, text=_GREETING.format(worker=worker_name) if command == "/start" else ASK,
+    call("sendMessage", chat_id=chat_id, text=(_GREETING if workers.in_india() else _GREETING_ABROAD).format(worker=worker_name) if command == "/start" else ASK,
          reply_markup=buttons())
     return True
 
@@ -68,7 +71,7 @@ def handle_tap(call, query: dict, is_worker: bool) -> None:
     lang = query["data"].partition(":")[2]
     note, saved = "", False
     if is_worker:
-        note = "Language buttons customers-ku mattum."
+        note = workers.say("Language buttons customers-ku mattum.", "The language buttons are only for customers.")
     elif chat_id and lang in language.ALL:
         try:
             save(f"+{chat_id}", lang)

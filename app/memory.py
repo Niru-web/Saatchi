@@ -5,11 +5,9 @@ See storage.py for where the records are kept.
 import threading
 import weakref
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from . import config, storage
+from . import config, storage, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 
 
 _locks = weakref.WeakValueDictionary()  # a lock is gone when nobody holds it
@@ -28,7 +26,7 @@ def customer_lock(customer_id: str):
 
 
 def _now() -> str:
-    return datetime.now(_TZ).isoformat(timespec="seconds")
+    return datetime.now(workers.tz()).isoformat(timespec="seconds")
 
 
 def _empty_record(phone: str) -> dict:

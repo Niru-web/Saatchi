@@ -7,11 +7,9 @@ import json
 import re
 import uuid
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
-from . import bookings, config, language
+from . import bookings, language, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 
 ASKED, ADD = "asked", "add"  # ADD is also an answer. The other answer is the job ID to move
 MOVE = "move"
@@ -84,7 +82,7 @@ def find(phone: str, service: str, items: list[dict], card: dict) -> list[dict]:
 
 def current(record: dict) -> dict | None:
     check = record.get("service_check")
-    if not check or datetime.fromisoformat(check["at"]) < datetime.now(_TZ) - VALID_FOR:
+    if not check or datetime.fromisoformat(check["at"]) < datetime.now(workers.tz()) - VALID_FOR:
         return None
     return check
 
@@ -100,7 +98,7 @@ def ask(record: dict, events: list[dict], booking: dict, lang: str) -> dict:
     jobs = "\n".join(f"• {e['id']}: {e['service']}, {bookings.when(e['start'], lang)}" for e in events[:MAX_SHOWN])
     record["service_check"] = {"id": uuid.uuid4().hex, "status": ASKED, "jobs": [e["id"] for e in events], "booking": booking,
                                "text": TEXTS[lang]["ask"].format(jobs=jobs, when=when),
-                               "at": datetime.now(_TZ).isoformat(timespec="seconds")}
+                               "at": datetime.now(workers.tz()).isoformat(timespec="seconds")}
     return record["service_check"]
 
 

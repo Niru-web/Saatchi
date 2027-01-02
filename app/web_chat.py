@@ -6,16 +6,14 @@ form: "contact" while the page shows the name and number form. pending: messages
 """
 import json
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from . import channels, config, storage
+from . import channels, storage, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 KEEP = 300
 
 
 def _now() -> str:
-    return datetime.now(_TZ).isoformat(timespec="seconds")
+    return datetime.now(workers.tz()).isoformat(timespec="seconds")
 
 
 def create(customer_id: str) -> None:

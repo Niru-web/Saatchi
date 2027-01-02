@@ -8,12 +8,10 @@ call(method, **params) is the Telegram API function from telegram_bot.py.
 """
 import json
 from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
-from . import bookings, calendar_tool, channels, config, language, reminders, storage
+from . import bookings, calendar_tool, channels, language, reminders, storage, workers
 from .memory import CustomerMemory, customer_lock
 
-_TZ = ZoneInfo(config.TIMEZONE)
 DAYS_AHEAD = 14  # how far a new time is looked for
 
 # Button data: "wj-ask:JOB-4E094E". The others also carry the start the worker saw, and "wj-mv" the new one, in a short form:
@@ -65,14 +63,15 @@ def name_of(event: dict) -> str:
 
 
 def _job_text(event: dict) -> str:
-    return (f"{event['id']}\nCustomer: {name_of(event)}\nVelai: {event['service']}\nNeram: {bookings.when(event['start'])}\n"
+    work, time = workers.say("Velai", "Work"), workers.say("Neram", "Time")
+    return (f"{event['id']}\nCustomer: {name_of(event)}\n{work}: {event['service']}\n{time}: {bookings.when(event['start'])}\n"
             f"Address: {event['address']}")
 
 
 def open_job(job_id: str, now: datetime | None = None) -> dict | None:
     """The booking when it is still to come, otherwise None."""
     event = storage.get("calendar", job_id.strip().upper())
-    if (not event or event["status"] != "booked" or datetime.fromisoformat(event["start"]) <= (now or datetime.now(_TZ))
+    if (not event or event["status"] != "booked" or datetime.fromisoformat(event["start"]) <= (now or datetime.now(workers.tz()))
             or storage.get("work_records", event["id"])):
         return None
     return event
@@ -80,7 +79,7 @@ def open_job(job_id: str, now: datetime | None = None) -> dict | None:
 
 def to_come(now: datetime | None = None, day: date | None = None) -> list[dict]:
     """Bookings that can still be moved or cancelled, earliest first. day: only those of this day."""
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     done = {r["job_id"] for r in storage.all_docs("work_records")}
     jobs = [e for e in storage.all_docs("calendar") if e["status"] == "booked" and datetime.fromisoformat(e["start"]) > now
             and e["id"] not in done and (day is None or e["date"] == day.isoformat())]
@@ -104,7 +103,7 @@ def _agreed_text(kind: str, worker: dict, event: dict, old_start: str = "") -> s
 
 def reject(worker: dict, event: dict, now: datetime | None = None, asked: bool = False) -> bool:
     """asked: the customer wanted to cancel."""
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     changes = {"status": "cancelled", "cancelled_at": now.isoformat(timespec="seconds"), **({} if asked else {"cancelled_by": "worker"})}
     return _change(event, changes, _agreed_text(bookings.CANCELLED, worker, event) if asked else _customer_text(REJECTED, worker, event))
 
@@ -128,12 +127,12 @@ def next_free(worker: dict, event: dict) -> tuple[str, str] | None:
 def move(worker: dict, event: dict, date_str: str, start_hm: str, now: datetime | None = None, asked: bool = False) -> dict | None:
     """The booking as it is now, or None when the time is taken or the booking changed since it was read.
     asked: the customer wanted this time."""
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     with calendar_tool.lock:  # as in bookings.move()
         length = _length(event)
         if not calendar_tool.take(worker, date_str, start_hm, length.total_seconds() / 3600, event["id"], moving=True)[0]:
             return None
-        start = datetime.strptime(f"{date_str} {start_hm}", "%Y-%m-%d %H:%M").replace(tzinfo=_TZ)
+        start = datetime.strptime(f"{date_str} {start_hm}", "%Y-%m-%d %H:%M").replace(tzinfo=workers.tz())
         changes = {"date": date_str, "start": start.isoformat(), "end": (start + length).isoformat(),
                    "moved_at": now.isoformat(timespec="seconds"), **({} if asked else {"moved_by": "worker"})}
         moved = {**event, **changes}
@@ -173,18 +172,20 @@ def moved_text(moved: list[tuple[dict, dict]], left: list[dict]) -> str:
     """For the worker, after move_day()."""
     parts = []
     if moved:
-        parts.append(f"🔁 {len(moved)} booking maathitten, customers-ku solren:\n\n" + "\n\n".join(
-            f"{new['id']} - {name_of(new)[:30]}, {new['service'][:60]}\nPudhu neram: {bookings.when(new['start'])}" for _, new in moved))
+        new_time = workers.say("Pudhu neram", "New time")
+        parts.append(workers.say(f"🔁 {len(moved)} booking maathitten, customers-ku solren:\n\n", f"🔁 Bookings moved: {len(moved)}. I am telling the customers:\n\n") + "\n\n".join(
+            f"{new['id']} - {name_of(new)[:30]}, {new['service'][:60]}\n{new_time}: {bookings.when(new['start'])}" for _, new in moved))
     if left:
-        parts.append("⚠️ Idha maatha mudiyala, innum booked-aa irukku. Neenga customer-kitta pesunga, illa /reject use pannunga:\n\n" + "\n".join(
+        parts.append(workers.say("⚠️ Idha maatha mudiyala, innum booked-aa irukku. Neenga customer-kitta pesunga, illa /reject use pannunga:\n\n",
+                                 "⚠️ I could not move these, they are still booked. Please talk to the customer, or use /reject:\n\n") + "\n".join(
             f"• {e['id']} - {name_of(e)[:30]}, {e['service'][:60]}" for e in left))
     return "\n\n".join(parts)
 
 
 # --- The worker's buttons ------------------------------------------------------------------------------------------
 
-def button(event: dict, label: str = "❌ Vara mudiyaadhu") -> dict:
-    return {"text": label, "callback_data": f"{ASK}:{event['id']}"}
+def button(event: dict, label: str = "") -> dict:
+    return {"text": label or workers.say("❌ Vara mudiyaadhu", "❌ I cannot come"), "callback_data": f"{ASK}:{event['id']}"}
 
 
 def keyboard(events: list[dict]) -> str:
@@ -192,7 +193,7 @@ def keyboard(events: list[dict]) -> str:
     if not events:
         return ""
     return json.dumps({"inline_keyboard": [
-        [button(e) if len(events) == 1 else button(e, f"❌ {e['id']} vara mudiyaadhu")] for e in events]})
+        [button(e) if len(events) == 1 else button(e, workers.say(f"❌ {e['id']} vara mudiyaadhu", f"❌ I cannot come: {e['id']}"))] for e in events]})
 
 
 def _short(start: str) -> str:
@@ -205,10 +206,11 @@ def _question(worker: dict, event: dict) -> tuple[str, str]:
     rows, found = [], next_free(worker, event)
     if found:
         new = f"{found[0]}T{found[1]}"
-        rows.append([{"text": f"🔁 {bookings.when(new)}-ku maathu", "callback_data": f"{MOVE}:{event['id']}:{start}:{_short(new)}"}])
-    rows += [[{"text": "❌ Booking cancel pannu", "callback_data": f"{CANCEL}:{event['id']}:{start}"}],
-             [{"text": "👍 Illa, naan varen", "callback_data": f"{KEEP}:{event['id']}:{start}"}]]
-    return (f"Indha job-ku vara mudiyaadha?\n\n{_job_text(event)}\n\nEnna pannalaam? Neenga tap pannadhum customer-ku naan solliduven.",
+        rows.append([{"text": workers.say(f"🔁 {bookings.when(new)}-ku maathu", f"🔁 Move to {bookings.when(new)}"), "callback_data": f"{MOVE}:{event['id']}:{start}:{_short(new)}"}])
+    rows += [[{"text": workers.say("❌ Booking cancel pannu", "❌ Cancel the booking"), "callback_data": f"{CANCEL}:{event['id']}:{start}"}],
+             [{"text": workers.say("👍 Illa, naan varen", "👍 No, I will come"), "callback_data": f"{KEEP}:{event['id']}:{start}"}]]
+    return (workers.say(f"Indha job-ku vara mudiyaadha?\n\n{_job_text(event)}\n\nEnna pannalaam? Neenga tap pannadhum customer-ku naan solliduven.",
+                        f"You cannot come to this job?\n\n{_job_text(event)}\n\nWhat should I do? When you tap, I tell the customer."),
             json.dumps({"inline_keyboard": rows}))
 
 
@@ -221,14 +223,14 @@ def handle_command(call, chat_id, text: str, worker: dict) -> None:
             question, buttons = _question(worker, event)
             call("sendMessage", chat_id=chat_id, text=question, reply_markup=buttons)
             return
-        call("sendMessage", chat_id=chat_id, text=f"{parts[1].upper()[:20]}: varapora booking-la idhu illa.")
+        call("sendMessage", chat_id=chat_id, text=f"{parts[1].upper()[:20]}: " + workers.say("varapora booking-la idhu illa.", "this is no upcoming booking."))
         return
     jobs = to_come()[:10]
     if not jobs:
-        call("sendMessage", chat_id=chat_id, text="Varapora booking edhuvum illa.")
+        call("sendMessage", chat_id=chat_id, text=workers.say("Varapora booking edhuvum illa.", "You have no upcoming bookings."))
         return
     lines = "\n".join(f"• {e['id']} - {bookings.when(e['start'])}, {name_of(e)[:30]}, {e['service'][:60]}" for e in jobs)
-    call("sendMessage", chat_id=chat_id, text=f"Endha job-ku vara mudiyaadhu?\n\n{lines}", reply_markup=keyboard(jobs))
+    call("sendMessage", chat_id=chat_id, text=workers.say("Endha job-ku vara mudiyaadhu?", "Which job can you not come to?") + f"\n\n{lines}", reply_markup=keyboard(jobs))
 
 
 def is_tap(query: dict) -> bool:
@@ -239,21 +241,21 @@ def handle_tap(call, query: dict, allowed: bool, worker: dict) -> None:
     """allowed: the worker's own account tapped it."""
     message = query.get("message") or {}
     chat_id = (message.get("chat") or {}).get("id")
-    note, new_text, question, buttons = "Worker mattum dhaan idha panna mudiyum.", "", "", ""
+    note, new_text, question, buttons = workers.say("Worker mattum dhaan idha panna mudiyum.", "Only the worker can do this."), "", "", ""
     if allowed:
         try:
             action, _, rest = query["data"].partition(":")
             job_id, _, times = rest.partition(":")
             if action == ASK:
                 event = open_job(job_id)
-                note = "" if event else "Indha booking ippo illa: mudinjiduchu, illa munnadiye cancel aagiduchu."
+                note = "" if event else workers.say("Indha booking ippo illa: mudinjiduchu, illa munnadiye cancel aagiduchu.", "This booking is over or was cancelled.")
                 if event:
                     question, buttons = _question(worker, event)
             else:
                 note, new_text = _act(worker, action, job_id, *times.partition(":")[::2])
         except Exception as e:  # e.g. database not reachable: the buttons stay, so they can tap again
             print("Worker's change failed:", type(e).__name__)
-            note, new_text, question = "Oru chinna problem. Konjam neram kazhichu thirumba tap pannunga.", "", ""
+            note, new_text, question = workers.say("Oru chinna problem. Konjam neram kazhichu thirumba tap pannunga.", "A small problem. Please tap again in a moment."), "", ""
     try:
         call("answerCallbackQuery", callback_query_id=query["id"], text=note)
     except Exception as e:  # Telegram refuses this for an old tap
@@ -268,18 +270,22 @@ def _act(worker: dict, action: str, job_id: str, start: str, new: str) -> tuple[
     """Returns (short note, new text for the question)."""
     event = open_job(job_id)
     if not event or _short(event["start"]) != start:
-        return "Edhuvum maathala.", f"{job_id}: indha booking idhukkulla maariduchu, so edhuvum maathala. /reject nu anuppunga, ippo irukkura list varum."
+        return workers.say("Edhuvum maathala.", "Nothing was changed."), workers.say(
+            f"{job_id}: indha booking idhukkulla maariduchu, so edhuvum maathala. /reject nu anuppunga, ippo irukkura list varum.",
+            f"{job_id}: this booking has changed in the meantime, so nothing was changed. Send /reject for the current list.")
     if action == KEEP:
-        return "Seri.", f"👍 Seri, edhuvum maathala.\n\n{_job_text(event)}"
+        return workers.say("Seri.", "OK."), workers.say("👍 Seri, edhuvum maathala.", "👍 OK, nothing was changed.") + f"\n\n{_job_text(event)}"
     if action == CANCEL:
         if reject(worker, event):
-            return "Cancel pannitten.", f"❌ Cancel pannitten, customer-ku solren.\n\n{_job_text(event)}"
+            return workers.say("Cancel pannitten.", "Cancelled."), workers.say("❌ Cancel pannitten, customer-ku solren.", "❌ Cancelled, I am telling the customer.") + f"\n\n{_job_text(event)}"
     else:
         to = datetime.strptime(new, _SHORT)
         moved = move(worker, event, to.strftime("%Y-%m-%d"), to.strftime("%H:%M"))
         if moved:
-            return "Maathitten.", f"🔁 Maathitten, customer-ku solren.\n\n{_job_text(moved)}"
-    return "Maatha mudiyala.", f"{job_id}: andha neram ippo free illa, illa booking maariduchu. Edhuvum maathala. Thirumba /reject {job_id} nu anuppunga."
+            return workers.say("Maathitten.", "Moved."), workers.say("🔁 Maathitten, customer-ku solren.", "🔁 Moved, I am telling the customer.") + f"\n\n{_job_text(moved)}"
+    return workers.say("Maatha mudiyala.", "Not possible."), workers.say(
+        f"{job_id}: andha neram ippo free illa, illa booking maariduchu. Edhuvum maathala. Thirumba /reject {job_id} nu anuppunga.",
+        f"{job_id}: that time is not free any more, or the booking has changed. Nothing was changed. Please send /reject {job_id} again.")
 
 
 # --- Telling the customer ------------------------------------------------------------------------------------------
@@ -318,7 +324,7 @@ def send_customer_notices(call, worker_chat_id: str) -> int:
             elif worker_chat_id:
                 try:
                     call("sendMessage", chat_id=worker_chat_id,
-                         text=f"⚠️ Customer-ku message poga mudiyala. Neenga neradiya sollunga:\n\n{_job_text(event)}")
+                         text=workers.say("⚠️ Customer-ku message poga mudiyala. Neenga neradiya sollunga:", "⚠️ My message did not reach the customer. Please tell them yourself:") + f"\n\n{_job_text(event)}")
                 except Exception as e2:
                     print("Worker notice failed:", event["id"], type(e2).__name__)
             continue

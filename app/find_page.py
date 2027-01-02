@@ -11,7 +11,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 from pymongo.errors import PyMongoError
 
-from . import language, post_job, signup, site, storage, workers
+from . import countries, language, post_job, signup, site, storage, workers
 
 FIND = "/find"
 KEEP = 60  # seconds a list is used again: each worker's ratings are a question to the database
@@ -67,17 +67,19 @@ def listed() -> list[tuple[dict, dict]]:
 
 
 def _card(worker: dict, t: dict, lang: str, stats: dict | None, own: bool = False) -> str:
+    country = worker.get("country") or countries.INDIA
+    abroad = "" if country == countries.INDIA else f", {escape(countries.name(country))}"
     card, no_price = list(worker["rate_card"].values()), site.TEXTS[lang]["no_price"]
-    prices = "".join(f'<li><span>{escape(site.word(s["label"], lang))}</span><b>{escape(no_price) if s["price"] is None else "Rs.\u00a0" + str(s["price"])}</b></li>' for s in card[:SHOWN])
+    prices = "".join(f'<li><span>{escape(site.word(s["label"], lang))}</span><b>{escape(no_price) if s["price"] is None else site.mark(worker) + str(s["price"])}</b></li>' for s in card[:SHOWN])
     if stats is None:
         rating = f'<p class="sample"><b>{escape(t["sample"])}</b> {escape(t["sample_p"])}</p>'
     else:
         n, done = stats["review_count"], stats["verified_count"]
         rating = f'<strong class="big">{stats["avg_rating"]}</strong> {escape((t["rating_1"] if n == 1 else t["ratings"]).format(n=n))}' if n else escape(t["new"])
         rating = f'<p class="stars">{rating}</p>' + (f'<p>{escape((t["jobs_1"] if done == 1 else t["jobs"]).format(n=done))}</p>' if done else "")
-    words = " ".join([worker["business"], worker["trade"], worker["area"], *(s["label"] for s in card)]).lower()
+    words = " ".join([worker["business"], worker["trade"], worker["area"], countries.name(country), *(s["label"] for s in card)]).lower()
     return (f'<li class="card" data-words="{escape(words)}"><h3><a href="{site.page_url(worker)}?lang={lang}">{escape(worker["business"])}</a></h3>'
-            f'<p class="area">{escape(worker["trade"] + ", " if own else "")}{escape(worker["area"])}</p>{rating}<ul class="prices">{prices}</ul><p class="more" aria-hidden="true">{escape(t["all"])}</p></li>')
+            f'<p class="area">{escape(worker["trade"] + ", " if own else "")}{escape(worker["area"])}{abroad}</p>{rating}<ul class="prices">{prices}</ul><p class="more" aria-hidden="true">{escape(t["all"])}</p></li>')
 
 
 def _sections(t: dict, lang: str) -> tuple[str, str]:

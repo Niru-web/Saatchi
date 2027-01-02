@@ -9,11 +9,9 @@ import time
 import urllib.request
 from urllib.parse import quote
 from datetime import datetime, time as clock, timedelta
-from zoneinfo import ZoneInfo
 
-from . import alerts, channels, config, contact_check, language, payments, storage, worker_day, worker_jobs, workers
+from . import alerts, channels, contact_check, language, payments, storage, worker_day, worker_jobs, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 
 CHECK_SECONDS = 60
 KEEP_AWAKE_SECONDS = 10 * 60
@@ -34,8 +32,8 @@ def due_reminder(event: dict, now: datetime) -> str | None:
     if start - timedelta(hours=1) <= now < start:
         return HOUR_BEFORE
     evening = start.date() - timedelta(days=1)
-    opens = datetime.combine(evening, EVENING_START, _TZ)
-    if opens <= now < datetime.combine(evening, EVENING_END, _TZ):
+    opens = datetime.combine(evening, EVENING_START, workers.tz())
+    if opens <= now < datetime.combine(evening, EVENING_END, workers.tz()):
         # Someone who booked this same evening does not need to be told again
         booked_at = event.get("moved_at") or event.get("booked_at")
         if not booked_at or datetime.fromisoformat(booked_at) < opens:
@@ -78,7 +76,7 @@ def reminder_text(event: dict, kind: str, lang: str = language.TANGLISH) -> str:
 
 def send_due(send, now: datetime | None = None) -> int:
     """Send every reminder that is due. send(chat_id, text) delivers one message. Returns how many were sent."""
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     sent = 0
     for event in storage.all_docs("calendar"):
         try:
@@ -108,7 +106,7 @@ def send_due(send, now: datetime | None = None) -> int:
 def _place(event: dict) -> str:
     """Address, with a link that opens it in Google Maps."""
     if not event["address"]:
-        return "Address: illa"
+        return workers.say("Address: illa", "Address: none")
     return f"Address: {event['address']}\nMap: https://www.google.com/maps/search/?api=1&query={quote(event['address'][:200])}"
 
 
@@ -144,7 +142,7 @@ def send_worker_due(send, worker_chat_id: str, now: datetime | None = None) -> i
     send(chat_id, text, buttons). Returns how many were sent."""
     if not worker_chat_id:
         return 0
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     jobs, sent = worker_jobs.to_come(now), 0
     due = [(e, due_reminder(e, now)) for e in jobs]
     for event, kind in due:
@@ -152,7 +150,7 @@ def send_worker_due(send, worker_chat_id: str, now: datetime | None = None) -> i
             continue
         try:
             sent += _send_once("calendar", event["id"], WORKER_HOUR_BEFORE, send, worker_chat_id,
-                               f"⏰ Adutha job\n\n{worker_text(event)}", worker_jobs.keyboard([event]))
+                               f"⏰ {workers.say('Adutha job', 'Your next job')}\n\n{worker_text(event)}", worker_jobs.keyboard([event]))
         except Exception as e:
             print("Worker reminder failed:", event["id"], type(e).__name__)
     if any(kind == DAY_BEFORE for _, kind in due):  # not for a job that was booked a moment ago
@@ -161,7 +159,7 @@ def send_worker_due(send, worker_chat_id: str, now: datetime | None = None) -> i
         if not (storage.get("worker_days", key) or {}).get(WORKER_EVENING):
             listed = [e for e in jobs if e["date"] == key]
             storage.create("worker_days", {"date": key})
-            text = f"🌙 Naalaiku ({language.day_text(tomorrow)}) {len(listed)} job:\n\n" + "\n\n".join(worker_text(e) for e in listed)
+            text = workers.say(f"🌙 Naalaiku ({language.day_text(tomorrow)}) {len(listed)} job:", f"🌙 Tomorrow ({language.day_text(tomorrow)}), jobs: {len(listed)}") + "\n\n" + "\n\n".join(worker_text(e) for e in listed)
             sent += _send_once("worker_days", key, WORKER_EVENING, send, worker_chat_id, text[:4000], worker_jobs.keyboard(listed[:10]))
     return sent
 

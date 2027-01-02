@@ -8,11 +8,9 @@ import json
 import re
 import uuid
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
-from . import bookings, config, language
+from . import bookings, language, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 
 ASKED, CONFIRMED, DIFFERENT = "asked", "confirmed", "different"
 VALID_FOR = timedelta(days=1)  # after that the address is asked again
@@ -85,7 +83,7 @@ def similar(a: str, b: str) -> bool:
 
 def current(record: dict) -> dict | None:
     check = record.get("address_check")
-    if not check or datetime.fromisoformat(check["at"]) < datetime.now(_TZ) - VALID_FOR:
+    if not check or datetime.fromisoformat(check["at"]) < datetime.now(workers.tz()) - VALID_FOR:
         return None
     return check
 
@@ -93,7 +91,7 @@ def current(record: dict) -> dict | None:
 def ask(record: dict, address: str, booking: dict) -> dict:
     """Remember the booking that waits for the customer's answer."""
     record["address_check"] = {"id": uuid.uuid4().hex, "status": ASKED, "address": address, "booking": booking,
-                               "at": datetime.now(_TZ).isoformat(timespec="seconds")}
+                               "at": datetime.now(workers.tz()).isoformat(timespec="seconds")}
     return record["address_check"]
 
 

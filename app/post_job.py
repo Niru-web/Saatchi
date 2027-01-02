@@ -1,8 +1,8 @@
 """Weeks 7-10: Verified Work Record, PDF Invoice + UPI Link, Ratings & Profile Stats."""
 from datetime import datetime
+import textwrap
 from pathlib import Path
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
 import qrcode
 from reportlab.lib.pagesizes import A4
@@ -10,44 +10,43 @@ from reportlab.pdfgen import canvas
 
 from app import channels, config, language, ratings, storage, workers
 
-_TZ = ZoneInfo("Asia/Kolkata")
 INVOICES_DIR = config.DATA_DIR / "invoices"
 
 # Customers must reply CONFIRM and PAID in English letters, so these words are the same in every language
 _TEXTS = {
     language.TANGLISH: {
-        "done": "🛠️ Work Completed Update ({job_id})\n\nService: {service}\nNotes: {notes}\nTotal Amount: ₹{amount}\n\n"
+        "done": "🛠️ Work Completed Update ({job_id})\n\nService: {service}\nNotes: {notes}\nTotal Amount: {amount}\n\n"
                 "Velai sariya mudinjidhu na **CONFIRM** nu reply pannunga. Verified PDF invoice{qr} udane varum!",
         "qr": " + UPI payment QR",
         "verified": "Work Record Verified ({job_id})!\n\nUnga Verified PDF Invoice mela anuppirukken.\n"
-                    "Amount: Rs. {amount}\n{pay_to}\n\nPayment mudinjadhum PAID nu reply pannunga!",
+                    "Amount: {amount}\n{pay_to}\n\nPayment mudinjadhum PAID nu reply pannunga!",
         "pay_worker": "Payment-a worker-kitta neradiya kudunga.",
         "rated": "{stars}/5 rating saved to {worker} verified profile! Romba nandri.",
     },
     language.ENGLISH: {
-        "done": "🛠️ Work completed ({job_id})\n\nService: {service}\nNotes: {notes}\nTotal amount: ₹{amount}\n\n"
+        "done": "🛠️ Work completed ({job_id})\n\nService: {service}\nNotes: {notes}\nTotal amount: {amount}\n\n"
                 "If the work is done properly, please reply CONFIRM. Your verified PDF invoice{qr} will come right away!",
         "qr": " with a UPI payment QR",
         "verified": "Work record verified ({job_id})!\n\nYour verified PDF invoice is above.\n"
-                    "Amount: Rs. {amount}\n{pay_to}\n\nPlease reply PAID after the payment!",
+                    "Amount: {amount}\n{pay_to}\n\nPlease reply PAID after the payment!",
         "pay_worker": "Please pay the worker directly.",
         "rated": "Your {stars}/5 rating is saved on {worker}'s verified profile. Thank you very much!",
     },
     language.TAMIL: {
-        "done": "🛠️ வேலை முடிந்தது ({job_id})\n\nவேலை: {service}\nகுறிப்பு: {notes}\nமொத்த தொகை: ₹{amount}\n\n"
+        "done": "🛠️ வேலை முடிந்தது ({job_id})\n\nவேலை: {service}\nகுறிப்பு: {notes}\nமொத்த தொகை: {amount}\n\n"
                 "வேலை சரியாக முடிந்திருந்தால் CONFIRM என்று பதில் அனுப்புங்கள். சரிபார்க்கப்பட்ட PDF இன்வாய்ஸ்{qr} உடனே வரும்!",
         "qr": " (UPI QR உடன்)",
         "verified": "வேலை உறுதி செய்யப்பட்டது ({job_id})!\n\nஉங்கள் PDF இன்வாய்ஸ் மேலே உள்ளது.\n"
-                    "தொகை: Rs. {amount}\n{pay_to}\n\nபணம் செலுத்திய பிறகு PAID என்று பதில் அனுப்புங்கள்!",
+                    "தொகை: {amount}\n{pay_to}\n\nபணம் செலுத்திய பிறகு PAID என்று பதில் அனுப்புங்கள்!",
         "pay_worker": "பணத்தை வேலை செய்தவரிடம் நேரடியாகக் கொடுங்கள்.",
         "rated": "உங்கள் {stars}/5 ரேட்டிங் {worker} அவர்களின் பக்கத்தில் சேமிக்கப்பட்டது. மிக்க நன்றி!",
     },
     language.HINDI: {
-        "done": "🛠️ काम पूरा हो गया ({job_id})\n\nकाम: {service}\nनोट: {notes}\nकुल रकम: ₹{amount}\n\n"
+        "done": "🛠️ काम पूरा हो गया ({job_id})\n\nकाम: {service}\nनोट: {notes}\nकुल रकम: {amount}\n\n"
                 "अगर काम ठीक से हुआ है तो CONFIRM लिखकर भेजिए। आपका PDF इनवॉइस{qr} तुरंत आएगा!",
         "qr": " (UPI QR के साथ)",
         "verified": "काम की पुष्टि हो गई ({job_id})!\n\nआपका PDF इनवॉइस ऊपर है।\n"
-                    "रकम: Rs. {amount}\n{pay_to}\n\nपेमेंट के बाद PAID लिखकर भेजिए!",
+                    "रकम: {amount}\n{pay_to}\n\nपेमेंट के बाद PAID लिखकर भेजिए!",
         "pay_worker": "पेमेंट सीधे काम करने वाले को दीजिए।",
         "rated": "आपकी {stars}/5 रेटिंग {worker} की प्रोफ़ाइल पर सेव हो गई है। बहुत धन्यवाद!",
     },
@@ -61,7 +60,7 @@ def _customer_texts(chat_id: str) -> dict:
 def done_text(record: dict) -> str:
     """Asks the customer to confirm the finished work."""
     texts = _customer_texts(record["customer_chat_id"])
-    return texts["done"].format(**{k: record[k] for k in ("job_id", "service", "notes", "amount")},
+    return texts["done"].format(**{k: record[k] for k in ("job_id", "service", "notes")}, amount=workers.money_short(record["amount"]),
                                 qr=texts["qr"] if workers.upi_id() else "")
 
 
@@ -75,7 +74,7 @@ def _pdf_text(value: str, instead: str) -> str:
 
 
 def _now() -> str:
-    return datetime.now(_TZ).strftime("%Y-%m-%d %H:%M")
+    return datetime.now(workers.tz()).strftime("%Y-%m-%d %H:%M")
 
 
 def load_records() -> list[dict]:
@@ -112,12 +111,15 @@ def create_work_record(job_id: str, amount: int, notes: str = "", worker_chat: s
     cust_id, job = find_job_owner(job_id)
     event = storage.get("calendar", job_id)
     if not job:
-        return None, f"Job ID {job_id} kedaikala. Correct ID podunga (e.g. /done JOB-4E094E 200)."
+        return None, workers.say(f"Job ID {job_id} kedaikala. Correct ID podunga (e.g. /done JOB-4E094E 200).",
+                                 f"I cannot find {job_id}. Please check the job ID (e.g. /done JOB-4E094E 200).")
     if event and event.get("status") == "cancelled":
-        return None, f"{job_id} cancel aana booking, so edhuvum save pannala."
+        return None, workers.say(f"{job_id} cancel aana booking, so edhuvum save pannala.", f"{job_id} was cancelled, so nothing was saved.")
     old = storage.get("work_records", job_id)
     if old and old.get("status") != "awaiting_confirmation":
-        return None, f"{job_id} customer munnadiye confirm pannitaanga (₹{old['amount']}), so edhuvum maathala."
+        paid = workers.money_short(old["amount"])
+        return None, workers.say(f"{job_id} customer munnadiye confirm pannitaanga ({paid}), so edhuvum maathala.",
+                                 f"The customer has already confirmed {job_id} ({paid}), so nothing was changed.")
 
     record = {
         "job_id": job_id,
@@ -179,7 +181,7 @@ def generate_pdf_invoice(record: dict) -> Path:
     c.line(50, y - 5, w - 50, y - 5)
     y -= 35
     c.setFont("Helvetica-Bold", 14)
-    c.drawString(50, y, f"Total Labour Amount Due: Rs. {amt}")
+    c.drawString(50, y, f"Total Labour Amount Due: {workers.money(amt)}")
 
     c.setFont("Helvetica", 10)
     if upi_id:
@@ -189,7 +191,9 @@ def generate_pdf_invoice(record: dict) -> Path:
         c.drawString(50, y - 42, "Scan the QR code below using GPay / PhonePe / Paytm:")
         c.drawImage(str(qr_path), 50, y - 190, width=130, height=130)
     else:
-        c.drawString(50, y - 25, f"Please pay {worker_name} directly.")
+        pay_to = _pdf_text(worker.get("pay_to"), "")
+        for n, text in enumerate(textwrap.wrap(f"How to pay: {pay_to}", 95) if pay_to else [f"Please pay {worker_name} directly."]):
+            c.drawString(50, y - 25 - 15 * n, text)
 
     c.setFont("Helvetica-Oblique", 9)
     c.drawString(50, 50, "Generated by Saatchi 24/7 AI Admin Agent - Verified Proof of Work")
@@ -209,7 +213,7 @@ def mark_paid(job_id: str) -> dict | None:
     if not record or not storage.claim("work_records", job_id, "paid"):
         return None
     record.update(paid=True, status="awaiting_rating",
-                  rating_asked_at=datetime.now(_TZ).isoformat(timespec="seconds"))
+                  rating_asked_at=datetime.now(workers.tz()).isoformat(timespec="seconds"))
     try:
         storage.update("work_records", record)
     except Exception:
@@ -261,8 +265,7 @@ def handle_customer_post_job_reply(chat_id: str, text: str) -> tuple[bool, str, 
         latest["verified_at"] = _now()
         storage.update("work_records", latest)
         pdf_path = generate_pdf_invoice(latest)
-        pay_to = f"UPI ID: {workers.upi_id()}" if workers.upi_id() else texts["pay_worker"]
-        return True, texts["verified"].format(job_id=jid, amount=amt, pay_to=pay_to), pdf_path
+        return True, texts["verified"].format(job_id=jid, amount=workers.money(amt), pay_to=workers.pay_line(texts["pay_worker"])), pdf_path
 
     latest = _newest(user_recs, "awaiting_rating")
     if latest:

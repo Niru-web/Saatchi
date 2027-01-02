@@ -4,11 +4,8 @@ import re
 import unicodedata
 import uuid
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from . import address_check, address_form, bookings, calendar_tool, config, contact_check, language, same_person, same_service, storage, ticket, workers
-
-_TZ = ZoneInfo(config.TIMEZONE)
+from . import address_check, address_form, bookings, calendar_tool, contact_check, countries, language, same_person, same_service, storage, ticket, workers
 
 _QUOTE_ITEMS = {
     "type": "array",
@@ -144,7 +141,7 @@ DECLARATIONS = [
 
 
 def _now() -> str:
-    return datetime.now(_TZ).isoformat(timespec="seconds")
+    return datetime.now(workers.tz()).isoformat(timespec="seconds")
 
 
 class ToolRunner:
@@ -291,7 +288,7 @@ class ToolRunner:
         for ticket in waiting:
             storage.change_if("worker_inbox", ticket["id"], {}, who)
         if waiting:
-            self._escalate_to_worker("Customer ippo dhaan number kuduthaanga", "; ".join(t["summary"] for t in waiting), kind="other")
+            self._escalate_to_worker(workers.say("Customer ippo dhaan number kuduthaanga", "The customer has just given their number"), "; ".join(t["summary"] for t in waiting), kind="other")
 
     def book_items(self, items: list[dict], date: str, start_time: str, hours: float, address: str, texts: dict) -> str:
         """A booking put together on the website, where the customer saw the price and chose the address. Returns the reply.
@@ -312,7 +309,7 @@ class ToolRunner:
         """The worker gets the whole booking with YES and NO. After YES approvals.py books it, so the customer chooses nothing twice."""
         quote = booking["quote"]
         unpriced = quote["labour_total"] is None
-        since = (datetime.now(_TZ) - contact_check.VALID_FOR * 14).isoformat()
+        since = (datetime.now(workers.tz()) - contact_check.VALID_FOR * 14).isoformat()
         same = [t for t in self.record["open_tickets"] if (t.get("quote") or {}).get("lines") == quote["items"] and t["at"] > since]
         if any(t["status"] == "approved" and not t.get("used") for t in same) and not any(t["status"] == "open" for t in same):
             self.price_seen = quote["labour_total"]
@@ -349,7 +346,7 @@ class ToolRunner:
 
     def _price_was_shown(self, total: int) -> bool:
         """Did the bot write this total to the customer within the last day?"""
-        since = (datetime.now(_TZ) - address_check.VALID_FOR).isoformat()
+        since = (datetime.now(workers.tz()) - address_check.VALID_FOR).isoformat()
         for turn in self.record.get("turns") or []:
             if turn["role"] == "assistant" and turn.get("at", "") > since:
                 text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in turn["text"])
@@ -536,7 +533,7 @@ class ToolRunner:
         return {
             "lines": lines,
             "labour_total": None if unpriced else total,
-            "currency": "INR",
+            "currency": countries.currency(workers.country()),
             "unknown_items": unknown,
             "note": "Labour only. Parts are extra at shop price. Final price confirmed on site." if not unpriced else
                     f"No price is set for {', '.join(unpriced)}. Never name a price or a total. Call escalate_to_worker with these items",

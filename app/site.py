@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
 
-from . import language, workers
+from . import countries, language, workers
 
 PAGES = Path(__file__).parent / "pages"
 HOME, CHAT, WORKER = "/", "/chat", "/ravi"
@@ -73,7 +73,7 @@ TEXTS = {
         "panel": "Price and booking", "service": "Choose the work you need", "quantity": "How many?", "total": "Rs. {n}", "total_h": "Total labour",
         "parts": "Parts are extra. Final price confirmed on site.", "choose": "Choose a time", "day": "Day", "time": "Time",
         "none": "No free time on this day. Please choose another day.", "address": "Address where the work is", "book": "Book this visit",
-        "pick": "Please choose a time.", "name": "Your name", "phone": "Mobile number (outside India: with country code)",
+        "pick": "Please choose a time.", "name": "Your name", "phone": "Mobile number (from another country: with country code)",
         "save": "Continue", "message": "Type your message", "send": "Send", "closed": "This website cannot notify you when it is closed. Open it again to see new messages.",
         "private": "Your chat is only in this browser.", "change": "Change my number", "you": "You", "bot": "Saatchi", "waiting": "Writing an answer...",
         "offline": "No connection. Please try again.", "hello": "Hello! I am Saatchi, {name}'s assistant. Ask me anything about the work, or book with the price list.",
@@ -97,7 +97,7 @@ TEXTS = {
         "panel": "Vilai and booking", "service": "Venum-gra velaiya select pannunga", "quantity": "Ethana?", "total": "Rs. {n}", "total_h": "Motha labour",
         "parts": "Parts extra. Final price nerla confirm aagum.", "choose": "Neram select pannunga", "day": "Naal", "time": "Neram",
         "none": "Indha naal free neram illa. Vera naal select pannunga.", "address": "Velai nadakkura address", "book": "Book pannunga",
-        "pick": "Neram select pannunga.", "name": "Unga peyar", "phone": "Mobile number (India-ku veliya: country code-oda)",
+        "pick": "Neram select pannunga.", "name": "Unga peyar", "phone": "Mobile number (vera country-na country code-oda)",
         "save": "Continue", "message": "Unga message", "send": "Anuppu", "closed": "Indha page mooditta notification varaadhu. Pudhu messages-ku thirumba open pannunga.",
         "private": "Unga chat indha browser-la mattum dhaan irukkum.", "change": "En number-a maathanum", "you": "Neenga", "bot": "Saatchi", "waiting": "Badhil varudhu...",
         "offline": "Connection illa. Thirumba try pannunga.", "hello": "Vanakkam! Naan Saatchi, {name}-oda assistant. Velai pathi edhuvum kelunga, illa price list moolama book pannunga.",
@@ -121,7 +121,7 @@ TEXTS = {
         "panel": "விலை மற்றும் புக்கிங்", "service": "வேண்டிய வேலையைத் தேர்ந்தெடுங்கள்", "quantity": "எத்தனை?", "total": "Rs. {n}", "total_h": "மொத்த கூலி",
         "parts": "பொருட்களுக்கு தனி விலை. இறுதி விலை நேரில் உறுதி செய்யப்படும்.", "choose": "நேரத்தைத் தேர்ந்தெடு", "day": "நாள்", "time": "நேரம்",
         "none": "இந்த நாளில் காலி நேரம் இல்லை. வேறு நாளைத் தேர்ந்தெடுங்கள்.", "address": "வேலை நடக்கும் முகவரி", "book": "புக் செய்",
-        "pick": "நேரத்தைத் தேர்ந்தெடுங்கள்.", "name": "உங்கள் பெயர்", "phone": "மொபைல் எண் (இந்தியாவுக்கு வெளியே: நாட்டுக் குறியீட்டுடன்)",
+        "pick": "நேரத்தைத் தேர்ந்தெடுங்கள்.", "name": "உங்கள் பெயர்", "phone": "மொபைல் எண் (வேறு நாட்டு எண்: நாட்டுக் குறியீட்டுடன்)",
         "save": "தொடர்க", "message": "உங்கள் செய்தி", "send": "அனுப்பு", "closed": "இந்தப் பக்கம் மூடியிருந்தால் அறிவிப்பு வராது. புதிய செய்திகளுக்கு மீண்டும் திறக்கவும்.",
         "private": "உங்கள் சாட் இந்த பிரவுசரில் மட்டுமே இருக்கும்.", "change": "என் எண்ணை மாற்று", "you": "நீங்கள்", "bot": "Saatchi", "waiting": "பதில் எழுதப்படுகிறது...",
         "offline": "இணைப்பு இல்லை. மீண்டும் முயற்சி செய்யுங்கள்.", "hello": "வணக்கம்! நான் Saatchi, {name} அவர்களின் உதவியாளர். வேலை பற்றி எதையும் கேளுங்கள், அல்லது விலைப் பட்டியல் மூலம் புக் செய்யுங்கள்.",
@@ -145,7 +145,7 @@ TEXTS = {
         "panel": "कीमत और बुकिंग", "service": "जो काम चाहिए उसे चुनिए", "quantity": "कितने?", "total": "Rs. {n}", "total_h": "कुल मज़दूरी",
         "parts": "सामान अलग से। अंतिम कीमत मौके पर तय होगी।", "choose": "समय चुनिए", "day": "दिन", "time": "समय",
         "none": "इस दिन कोई समय खाली नहीं है। दूसरा दिन चुनिए।", "address": "काम की जगह का पता", "book": "बुक कीजिए",
-        "pick": "समय चुनिए।", "name": "आपका नाम", "phone": "मोबाइल नंबर (भारत के बाहर: देश कोड के साथ)",
+        "pick": "समय चुनिए।", "name": "आपका नाम", "phone": "मोबाइल नंबर (दूसरे देश का नंबर: देश कोड के साथ)",
         "save": "आगे बढ़िए", "message": "आपका संदेश", "send": "भेजिए", "closed": "यह पेज बंद होने पर सूचना नहीं आएगी। नए संदेशों के लिए इसे फिर से खोलिए।",
         "private": "आपकी चैट सिर्फ़ इसी ब्राउज़र में है।", "change": "मेरा नंबर बदलें", "you": "आप", "bot": "Saatchi", "waiting": "जवाब लिखा जा रहा है...",
         "offline": "कनेक्शन नहीं है। फिर से कोशिश कीजिए।", "hello": "नमस्ते! मैं Saatchi हूँ, {name} का सहायक। काम के बारे में कुछ भी पूछिए, या कीमत की सूची से बुक कीजिए।",
@@ -170,6 +170,12 @@ _REAL = {
     language.TANGLISH: {"title": "{business}: vilai and booking", "f_page": "{business}", "f_note": "{business} Saatchi-a use panraanga, 24/7 assistant."},
     language.TAMIL: {"title": "{business}: விலை மற்றும் புக்கிங்", "f_page": "{business}", "f_note": "{business} பயன்படுத்துவது Saatchi, 24 மணி நேர உதவியாளர்."},
     language.HINDI: {"title": "{business}: कीमत और बुकिंग", "f_page": "{business}", "f_note": "{business} Saatchi का इस्तेमाल करते हैं, 24 घंटे का सहायक।"},
+}
+
+
+_POSTAL = {  # outside India
+    language.ENGLISH: ("Postal code", "Please check the postal code."), language.TANGLISH: ("Postal code", "Postal code-a check pannunga."),
+    language.TAMIL: ("அஞ்சல் குறியீடு", "அஞ்சல் குறியீட்டைச் சரிபாருங்கள்."), language.HINDI: ("पोस्टल कोड", "पोस्टल कोड जाँचिए।"),
 }
 
 
@@ -210,6 +216,15 @@ def city(worker: dict) -> str:
     return worker["area"].partition("(")[2].rstrip(") ")
 
 
+def price(worker: dict, amount: int) -> str:
+    return countries.money(worker.get("country") or countries.INDIA, amount)
+
+
+def mark(worker: dict) -> str:
+    """What stands before an amount on a page. Never a line break before the number."""
+    return countries.mark(worker.get("country") or countries.INDIA).replace(" ", "\u00a0")
+
+
 def fill(worker: dict, lang: str, table: dict) -> dict:
     """Put the worker's facts into the texts of one language."""
     wh = worker["working_hours"]
@@ -224,13 +239,16 @@ def fill(worker: dict, lang: str, table: dict) -> dict:
     for key, text in table.items():
         for fact, value in facts.items():
             text = text.replace("{" + fact + "}", str(value))
-        out[key] = text.replace("Rs. ", "Rs.\u00a0")  # never a line break before the number
+        out[key] = text.replace("Rs. ", mark(worker))
     return {**out, "areas": facts["areas"], "trade": ", ".join(word(trade, lang) for trade in workers.trades(worker))}
 
 
 def texts(worker: dict, lang: str) -> dict:
     """The texts of the chat, header and footer."""
-    return fill(worker, lang, TEXTS[lang] if is_sample(worker) else {**TEXTS[lang], **_REAL[lang]})
+    table = TEXTS[lang] if is_sample(worker) else {**TEXTS[lang], **_REAL[lang]}
+    if (worker.get("country") or countries.INDIA) != countries.INDIA:
+        table = {**table, "pin": _POSTAL[lang][0], "e_pin": _POSTAL[lang][1]}
+    return fill(worker, lang, table)
 
 
 def of_request(request: Request) -> str:

@@ -12,6 +12,7 @@ import tempfile
 import urllib.error
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from unittest import mock
 import contextlib
 import html
@@ -23,7 +24,7 @@ from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
 from app.phone import normalize_phone
 from app.tools import ToolRunner
-from app import address_form, letters, alerts, backup, caretaker, cleanup, consent, payments, same_person, ticket, web_code, work_entry, worker_jobs
+from app import address_form, countries, letters, alerts, backup, caretaker, cleanup, consent, payments, same_person, ticket, web_code, work_entry, worker_jobs
 import restore_backup
 import make_story
 import telegram_bot
@@ -45,6 +46,7 @@ def _reset_data():
     shutil.copy(_real_data / "worker.json", config.DATA_DIR)
     old_job = {"job_id": "JOB-OLD001", "customer_chat_id": "1", "verified_at": "2026-12-29 20:25", "rating": None}
     (config.DATA_DIR / "work_records.json").write_text(json.dumps([old_job]), encoding="utf-8")
+    workers.forget_place()
     limits.model = limits.ModelBudget()  # requests of an earlier test do not count
 
 
@@ -335,7 +337,7 @@ PRICE_SHOWN = {"role": "assistant", "text": "Labour Rs. 350 or Rs. 150", "at": "
 
 
 def _future_day(worker, days=7):
-    d = datetime.now(calendar_tool._TZ).date() + timedelta(days=days)
+    d = datetime.now(workers.tz()).date() + timedelta(days=days)
     while d.strftime("%a") not in worker["working_hours"]["days"]:
         d += timedelta(days=1)
     return d
@@ -343,7 +345,7 @@ def _future_day(worker, days=7):
 
 def _check_bookings(worker):
     """Cancel and move, on whichever storage is in use."""
-    tz = calendar_tool._TZ
+    tz = workers.tz()
     d1 = _future_day(worker)
     d2 = _future_day(worker, (d1 - datetime.now(tz).date()).days + 1)
     day, next_day = d1.isoformat(), d2.isoformat()
@@ -421,7 +423,7 @@ def test_cancel_and_move():
 def test_reminder_stops_after_cancel():
     """Also when the customer cancels while the reminders are being sent."""
     _reset_data()
-    tz = calendar_tool._TZ
+    tz = workers.tz()
     now = datetime(2027, 1, 4, 18, 30, tzinfo=tz)
     for job_id in ("JOB-A", "JOB-B", "JOB-C"):
         storage.add("calendar", {"id": job_id, "date": "2027-01-05", "start": "2027-01-05T11:00:00+05:30",
@@ -501,7 +503,7 @@ def test_agent_never_claims_a_change_that_did_not_happen():
     assert CustomerMemory().load(PHONE)["jobs"][0]["status"] == "cancelled"  # corrected from the calendar
 
     # Less than 2 hours before: still booked, and the worker is asked once
-    soon = datetime.now(calendar_tool._TZ) + timedelta(minutes=90)
+    soon = datetime.now(workers.tz()) + timedelta(minutes=90)
     storage.add("calendar", {"id": "JOB-SOON", "date": soon.date().isoformat(), "start": soon.isoformat(),
                              "end": (soon + timedelta(hours=1)).isoformat(), "phone": PHONE, "service": "Fan",
                              "address": "Adyar", "status": "booked"})
@@ -514,7 +516,7 @@ def test_agent_never_claims_a_change_that_did_not_happen():
 
 def _check_leave(worker):
     """Leave and the morning summary, on whichever storage is in use. Uses a week without other jobs."""
-    tz = calendar_tool._TZ
+    tz = workers.tz()
     today = datetime.now(tz).date()
     d = _future_day(worker, 20)
     noon_before = datetime(d.year, d.month, d.day, 12, tzinfo=tz) - timedelta(days=1)
@@ -716,7 +718,7 @@ def test_worker_rejects_a_booking():
 
 def test_worker_reminders():
     _reset_data()
-    tz = calendar_tool._TZ
+    tz = workers.tz()
 
     def at(day, hour, minute=0):
         return datetime(2027, 1, day, hour, minute, tzinfo=tz)
@@ -761,7 +763,7 @@ def test_worker_reminders():
 def test_summary_inquiries_and_payments():
     _reset_data()
     (config.DATA_DIR / "work_records.json").unlink()
-    now = datetime(2027, 3, 1, 7, tzinfo=calendar_tool._TZ)
+    now = datetime(2027, 3, 1, 7, tzinfo=workers.tz())
 
     def customer(n, name, text, hours_ago):
         at = (now - timedelta(hours=hours_ago)).isoformat(timespec="seconds")
@@ -798,7 +800,7 @@ def test_work_entry():
     """Voice note -> what the AI model read -> the worker's OK -> the customer is asked to confirm."""
     _reset_data()
     (config.DATA_DIR / "work_records.json").unlink()
-    bot, customer, tz = _Bot(), 55500701, calendar_tool._TZ
+    bot, customer, tz = _Bot(), 55500701, workers.tz()
     start = (datetime.now(tz) - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
 
     def job(job_id, user, name, service):
@@ -898,7 +900,7 @@ def test_work_entry():
 def test_work_entry_for_another_worker():
     """Kumar's voice note is about Kumar's jobs only, also through his marked buttons."""
     _reset_data()
-    bot, now = _Bot(), datetime.now(calendar_tool._TZ)
+    bot, now = _Bot(), datetime.now(workers.tz())
     event = {"date": now.date().isoformat(), "start": now.isoformat(), "end": now.isoformat(), "service": "Tap", "address": "Adyar", "status": "booked"}
     storage.add("calendar", {**event, "id": "JOB-RAVI01", "phone": "+1"})
     storage.add("workers", KUMAR)
@@ -939,7 +941,7 @@ def test_leave_and_summary():
 
 
 def test_leave_words():
-    tz = calendar_tool._TZ
+    tz = workers.tz()
     sent_at = datetime(2026, 12, 31, 23, 50, tzinfo=tz)
     for text, action, day in (
             ("naalaiku leave", "block", "2027-01-01"), ("Naalaikku naan leave.", "block", "2027-01-01"),
@@ -960,7 +962,7 @@ def test_leave_words():
 def test_leave_by_voice_through_the_bot_loop():
     """A real turn of the bot: voice note -> transcript -> leave, for the worker only."""
     _reset_data()
-    now = datetime.now(calendar_tool._TZ)
+    now = datetime.now(workers.tz())
     tomorrow = now.date() + timedelta(days=1)
 
     def run(user):
@@ -994,7 +996,7 @@ def test_past_jobs_are_not_upcoming():
     """A job from an earlier day that was never closed with /done stays "booked" in the calendar."""
     _reset_data()
     worker = json.loads((config.DATA_DIR / "worker.json").read_text(encoding="utf-8"))
-    now = datetime.now(calendar_tool._TZ)
+    now = datetime.now(workers.tz())
 
     def job(job_id, start, service, status="booked"):
         storage.add("calendar", {"id": job_id, "date": start.date().isoformat(), "start": start.isoformat(),
@@ -1061,7 +1063,7 @@ def test_past_jobs_are_not_upcoming():
 def test_notdone():
     """/notdone closes a past job that never happened: worker only, silent for the customer, not a verified job."""
     _reset_data()
-    now = datetime.now(calendar_tool._TZ)
+    now = datetime.now(workers.tz())
     for job_id, days in (("JOB-PAST", -2), ("JOB-PAST2", -2), ("JOB-DONE", -2), ("JOB-NEXT", 5)):
         start = now + timedelta(days=days)
         storage.add("calendar", {"id": job_id, "date": start.date().isoformat(), "start": start.isoformat(),
@@ -1157,7 +1159,7 @@ def _check_storage():
     memory = CustomerMemory()
     record = memory.load("+919000000009")
     record["name"] = "Meena"
-    record["turns"].append({**PRICE_SHOWN, "at": datetime.now(calendar_tool._TZ).isoformat()})
+    record["turns"].append({**PRICE_SHOWN, "at": datetime.now(workers.tz()).isoformat()})
     runner = ToolRunner(worker, record)
     d = date.today() + timedelta(days=7)
     while d.strftime("%a") not in worker["working_hours"]["days"]:
@@ -1254,7 +1256,7 @@ def _check_no_double_booking(worker):
 
 def test_reminders():
     _reset_data()
-    tz = calendar_tool._TZ
+    tz = workers.tz()
 
     def at(day, hour, minute=0):
         return datetime(2027, 1, day, hour, minute, tzinfo=tz)
@@ -1359,7 +1361,7 @@ def test_chosen_language_in_every_message():
     """From the reminder to the rating. The customer always writes English, so only the choice can decide.
     Job IDs, prices and times are the same in every language, and the worker always reads Tanglish."""
     worker = json.loads((_real_data / "worker.json").read_text(encoding="utf-8"))
-    tz = calendar_tool._TZ
+    tz = workers.tz()
     for lang in language.ALL:
         _reset_data()
         storage.add("customers", {**CustomerMemory().load("+555"), "language": lang, "jobs": [{"job_id": "JOB-A", "service": "Fan"}],
@@ -1886,7 +1888,7 @@ def test_same_work_price_and_times():
 def test_all_bookings_are_listed_and_cancelled():
     """The live bug: two bookings, one moved with the button and one less than 2 hours away. Only the second was answered."""
     worker = json.loads((_real_data / "worker.json").read_text(encoding="utf-8"))
-    tz = calendar_tool._TZ
+    tz = workers.tz()
     day = _future_day(worker, 2).isoformat()
     with mock.patch.object(config, "GEMINI_API_KEY", "test"), mock.patch.object(agent_module.genai, "Client"):
         agent = agent_module.SaatchiAgent()
@@ -2009,7 +2011,7 @@ def test_channels():
 
     _reset_data()
     telegram, web = [], []
-    tz = calendar_tool._TZ
+    tz = workers.tz()
 
     def call(method, **p):
         telegram.append((str(p.get("chat_id")), p.get("text")))
@@ -2428,7 +2430,7 @@ def test_work_without_a_price():
             buttons = post("contact", name="Meena", phone="98765 43210")[-1]["buttons"]
             assert "no fixed price for this work" in post("tap", data=buttons[0]["data"])[-1]["text"] and "has not answered" in book("10:00")
             asked = [t for c, t in site.sent if c == "888"]
-            assert len(asked) == 1 and "Tap repair x2: vilai podala" in asked[0] and "None" not in asked[0] and "/prices" in asked[0], asked
+            assert len(asked) == 1 and "Tap repair x2: no price set" in asked[0] and "None" not in asked[0] and "/prices" in asked[0], asked
             assert all(w in asked[0] for w in ("Meena", "98765 43210", "10:00 AM", "1, Main Road, Salem")), asked
 
             def answer(yes="yes"):
@@ -2567,6 +2569,118 @@ def test_joining_on_the_website():
         storage.outside = workers.RAVI
 
 
+def test_every_country():
+    """The list of countries, and how people write amounts and names there."""
+    assert len(countries.ALL) > 200 and countries.zones("IN") == ["Asia/Kolkata"] and len(countries.zones("GB")) == 1
+    us = countries.zones("US")
+    assert us[0] == "America/New_York" and {"America/Chicago", "America/Denver", "America/Los_Angeles", "America/Phoenix"} <= set(us)
+    for code, (name, currency, _) in countries.ALL.items():
+        assert countries.find(name) == countries.find(code) == code and countries.zones(code) and re.fullmatch("[A-Z]{3}", currency), code
+    assert [countries.find(t) for t in ("uk", " The Netherlands.", "Dubai", "U.S.A", "india", "Narnia", "in")] == ["GB", "NL", "AE", "US", "IN", None, None]
+    assert [countries.money(c, 45) for c in ("IN", "GB", "AE", "US", "CA")] == ["Rs. 45", "£45", "AED 45", "$45", "CAD 45"]
+    u = signup.understand
+    for country, text in (("GB", "Tap repair - £45"), ("GB", "Tap repair 45.00 GBP"), ("US", "Tap repair: $45"), ("ZA", "Tap repair R45"), ("AE", "Tap repair - 45 AED"), ("MY", "Tap repair RM 45")):
+        assert u("services", text, country) == [{"label": "Tap repair", "price": 45}], text
+    for country, text in (("GB", "Tap repair - €45"), ("GB", "Tap repair - 45.50"), ("IN", "Tap repair - $45"), ("AE", "Tap repair £45"), ("GB", "Tap repair USD 45")):  # another currency, or pence
+        assert u("services", text, country) is None, text
+    assert u("name", "José Núñez", "ES") == "Jose Nunez" and u("upi", "Bank: 12-34-56", "GB") == "Bank: 12-34-56" and u("upi", "x\u200by pay", "GB") is None
+    assert signup._limit({"country": "ID", "services": [{"price": 150_000}, {"price": None}]}) == 450_000 and signup._limit({"services": []}) == signup.LIMIT
+    old = {"id": "old1", "name": "Old", "lang": "tamil"}  # from before the country was asked
+    _reset_data()
+    storage.outside = None
+    try:
+        storage.add("signups", old)
+        assert (signup._get("old1")["country"], signup._get("old1")["zone"]) == ("IN", "Asia/Kolkata")
+        storage.add("workers", {**KUMAR, "id": "before"})
+        with workers.acting_for("before"):
+            assert workers.in_india() and str(workers.tz()) == "Asia/Kolkata" and workers.money(5) == "Rs. 5" and not workers.english()
+    finally:
+        storage.outside = workers.RAVI
+
+
+def test_a_worker_in_another_country():
+    """Maria in London joins on the website and Joe in the US on Telegram: their own clock and currency everywhere, and nothing Indian."""
+    site = _Site()
+    storage.outside = None
+    try:
+        with site:
+            http = site.browser().http
+            form = {"lang": "english", "name": "María's Plumbing", "trade": ["Plumber"], "area": "London, Camden", "country": "GB", "zone": "Europe/London",
+                    "services": [{"label": "Tap repair", "price": 45}], "upi": "Bank transfer: 12-34-56 01234567"}
+            for changes, wrong in (({"country": ""}, ["country"]), ({"country": "XX"}, ["country"]), ({"country": "US"}, ["zone"]), ({"country": "US", "zone": "Asia/Kolkata"}, ["zone"])):
+                assert http.post("/join", json={**form, **changes}).json() == {"wrong": wrong}, changes
+            code = http.post("/join", json={**form, "zone": ""}).json()["link"].partition("?start=")[2]  # only one clock there
+        bot = _Everybody()
+        shown = bot.say(KUMAR_ID, f"/start {code}")[0][1]
+        assert all(w in shown for w in ("Country: United Kingdom\n", "Maria's Plumbing", "Tap repair: £45", "Payment: Bank transfer", "above £135")) and not re.search("Rs|UPI|India", shown), shown
+        assert "United Kingdom" in bot.press(KUMAR_ID, "All correct")[1][1]
+        welcome = bot.press(777, "Serthuko")
+        assert "You are in your worker account" in welcome[-1][1] and "Tanglish" not in str(welcome)
+        maria = storage.get("workers", "maria")
+        assert (maria["country"], maria["timezone"], maria["upi_id"], maria["auto_approve_limit"]) == ("GB", "Europe/London", "", 135)
+
+        # Joe writes his country, and picks his clock
+        bot.say(LEKHA, "/join")
+        bot.press(LEKHA, "English")
+        assert "What time is it" in bot.say(LEKHA, "usa")[0][1]
+        assert "name" in bot.press(LEKHA, "Los Angeles")[0][1]
+        bot.say(LEKHA, "Joe Fix")
+        bot.press(LEKHA, "Plumber"); bot.press(LEKHA, "Done")
+        shown = bot.say(LEKHA, "San Diego")[0][1]
+        assert "United States (Los Angeles)" in shown and "Saatchi asks you first" not in shown  # he is asked about everything: no prices yet
+        bot.press(LEKHA, "All correct"); bot.press(777, "Serthuko")
+        assert storage.get("workers", "joe")["timezone"] == "America/Los_Angeles"
+
+        with site:
+            at = site.browser().http
+            for path in ("/maria", "/maria/chat", "/joe", "/joe/chat"):
+                page = at.get(path, params={"lang": "english"}).text
+                assert not re.search(r"Rs\.|₹|UPI|PIN|India|[$£]0", page), (path, re.search(r".{60}(Rs\.|₹|UPI|PIN|India|[$£]0).{60}", page))
+            assert "£45<" in at.get("/maria").text and "United Kingdom" in at.get("/find").text
+            n = iter(range(99))
+
+            def post(path, **body):
+                res = at.post(f"/w/maria/chat/{path}", json={"cid": f"maria-{next(n)}-xxx", "lang": "english", "agreed": True, **body})
+                assert res.status_code == 200, res.text
+                return res.json()["messages"][-1]["text"]
+            post("book", service="tap_repair", quantity=1, date=site.day, time="10:00", total=45, place={"door": "1", "street": "High Street", "area": "Camden", "pin": "NW1 8AB"})
+            post("contact", name="Ann", phone="07400 123456")  # a number there, without a country code
+            post("tap", data=[b["data"] for m in at.get("/w/maria/chat/state").json()["messages"] for b in m["buttons"] if b["text"] == "Yes, correct"][-1])
+            alert = next(t for c, t in site.sent if c == str(KUMAR_ID) and "NEW JOB" in t)
+            assert "£45" in alert and "NW1 8AB" in alert and "+44" in alert and not re.search("Rs|₹|Velai|varum", alert), alert
+        with workers.acting_for("maria"):
+            job, = storage.all_docs("calendar")
+            there = datetime.fromisoformat(job["start"])
+            assert there.hour == 10 and there.utcoffset() == datetime(there.year, there.month, there.day, tzinfo=ZoneInfo("Europe/London")).utcoffset()
+            assert calendar_tool.free_slots(workers.current(), "2027-07-05")["slots"][0] == "09:00"
+            got = []
+            assert reminders.send_due(lambda c, t: None, there - timedelta(minutes=90)) == 0
+            assert reminders.send_worker_due(lambda c, t, b: got.append(t), "1", there - timedelta(minutes=30)) == 1
+            assert "Your next job" in got[0] and "10:00 AM" in got[0]
+            system, _ = context.ContextAssembler(workers.current(), knowledge.for_worker(workers.current())).build(CustomerMemory().load("+44"), "tap repair price")
+            assert "United Kingdom" in system and "£45" in system and not re.search(r"Rs\b|₹|Ravi|UPI", system), re.search(r".{80}(Rs\b|₹|Ravi|UPI).{40}", system)
+            record, _ = post_job.create_work_record(job["id"], 45)
+            with mock.patch.object(post_job.canvas.Canvas, "drawString", autospec=True) as drawn:
+                post_job.generate_pdf_invoice(record)
+            lines = [c.args[3] for c in drawn.call_args_list]
+            assert "Total Labour Amount Due: £45" in lines and any("How to pay: Bank transfer: 12-34-56" in t for t in lines)
+            assert "£45" in worker_day.payments_text() or record["status"] == "awaiting_confirmation"
+
+        # With a job open the country cannot change: its time and price belong to the old one
+        bot.say(KUMAR_ID, "/myprofile")
+        assert bot.press(KUMAR_ID, "Country")[0][1] == signup._BUSY["english"]
+        bot.say(LEKHA, "/myprofile")
+        bot.press(LEKHA, "Country")
+        bot.press(LEKHA, "Singapore")
+        bot.press(LEKHA, "save")
+        joe = storage.get("workers", "joe")
+        assert (joe["country"], joe["timezone"]) == ("SG", "Asia/Singapore") and joe["rate_card"]["tap_repair"]["price"] is None
+        with workers.acting_for("joe"):
+            assert workers.money(5) == "SGD 5"  # at once, not after the minute that it is kept
+    finally:
+        storage.outside = workers.RAVI
+
+
 def test_pages_of_other_workers():
     """/w/kumar: his prices, chat and bookings, nothing of the sample, and no way from one worker's chat to the other's."""
     site = _Site()
@@ -2682,7 +2796,7 @@ def test_ticket_buttons():
             a.post("move", 422, job_id=job["id"], date=bad, time="09:00")
 
         # Less than 2 hours before: the worker decides
-        soon, moved = datetime.now(calendar_tool._TZ) + timedelta(hours=1), now()
+        soon, moved = datetime.now(workers.tz()) + timedelta(hours=1), now()
         storage.update("calendar", {**now(), "start": soon.isoformat(), "end": (soon + timedelta(hours=2)).isoformat()})
         a.tap("Cancel booking")
         assert "less than 2 hours" in a.tap("Yes, cancel it") and now()["status"] == "booked" and site.to_worker("Cancel: " + job["id"])
@@ -2766,7 +2880,7 @@ def test_missing_part_of_a_typed_address_is_asked_once():
 
     day = _future_day(worker).isoformat()
     for n, lang in enumerate(language.ALL):
-        record = {**CustomerMemory().load(f"+91900000020{n}"), "language": lang, "turns": [{**PRICE_SHOWN, "at": datetime.now(calendar_tool._TZ).isoformat()}]}
+        record = {**CustomerMemory().load(f"+91900000020{n}"), "language": lang, "turns": [{**PRICE_SHOWN, "at": datetime.now(workers.tz()).isoformat()}]}
         args = {"date": day, "start_time": f"{10 + n}:00", "service": "Fan", "items": ONE_FAN}
 
         def book(address):
@@ -3212,7 +3326,7 @@ def test_late_change_is_decided_by_the_worker():
         a.book(site.day, "10:00", service="fan_repair", quantity=1, total=300)
         a.contact(name="Bhavesh")
         job = storage.all_docs("calendar")[0]
-        soon = datetime.now(calendar_tool._TZ) + timedelta(minutes=70)
+        soon = datetime.now(workers.tz()) + timedelta(minutes=70)
         late = {**job, "start": soon.isoformat(), "end": (soon + timedelta(hours=1)).isoformat(), "date": soon.date().isoformat()}
         bot = _Bot()
 
@@ -3243,7 +3357,7 @@ def test_late_change_is_decided_by_the_worker():
         assert "less than 2 hours" in reply and "answer will come in this chat" in reply and len(requests) == 1
         first, text = requests[0]
         assert {"✅ YES", "❌ NO", "💬 Reply"} == set(first) and "Move to" in text and "9:00 AM" in text and "98765 43210" in text
-        assert "YES / NO-ku wait panraanga (1)" in worker_day.inquiries_text(datetime.now(calendar_tool._TZ))
+        assert "YES / NO-ku wait panraanga (1)" in worker_day.inquiries_text(datetime.now(workers.tz()))
 
         # The next message gets its own answer, also when the model repeats the old request
         site.model.side_effect = model(("reschedule_booking", {"job_id": job["id"], "date": site.day, "start_time": "09:00"}),
@@ -3310,7 +3424,7 @@ def test_late_change_is_decided_by_the_worker():
             assert expected in a.say("Cancel it please")
         doc = storage.all_docs("worker_inbox")[-1]
         assert doc["change"]["new_start"] == ""
-        begun = (datetime.now(calendar_tool._TZ) - timedelta(minutes=5)).isoformat()
+        begun = (datetime.now(workers.tz()) - timedelta(minutes=5)).isoformat()
         storage.update("calendar", {**now(), "start": begun})
         storage.update("worker_inbox", {**doc, "change": {**doc["change"], "start": begun}})
         n = last()
@@ -3525,7 +3639,7 @@ def _check_workers():
         assert len(texts("777")) == len(texts("888")) == 1 and "Big work of ravi" in texts("777")[0] and "Big work of kumar" in texts("888")[0]
         with workers.acting_for("kumar"):
             assert worker_day.handle_message(call, "888", "naalaiku leave")
-            tomorrow = (datetime.now(calendar_tool._TZ).date() + timedelta(days=1))
+            tomorrow = (datetime.now(workers.tz()).date() + timedelta(days=1))
             assert worker_day.is_leave(tomorrow)
         with workers.acting_for("ravi"):
             assert not worker_day.is_leave(tomorrow)
@@ -3595,10 +3709,11 @@ class _Everybody(_Bot):
     def press(self, chat, label):
         return self.tap(self.data(chat, label), chat)
 
-    def join(self, user, name="Kumar Plumbing", services="Tap repair - 250\nPipe leak repair: Rs 400"):
+    def join(self, user, name="Kumar Plumbing", services="Tap repair - 250\nPipe leak repair: Rs 400", country="India"):
         """Everything up to the summary."""
         self.say(user, "/join")
         self.press(user, "English")
+        self.press(user, country)
         self.say(user, name)
         self.press(user, "Plumber")
         self.press(user, "Done")
@@ -3649,7 +3764,8 @@ def _check_joining():
 
     # Kumar answers by button, text and voice. Nobody can write to him before the admin says yes
     assert "choose your language" in bot.say(KUMAR_ID, "/join")[0][1]
-    assert "name" in bot.press(KUMAR_ID, "English")[0][1]
+    assert "country" in bot.press(KUMAR_ID, "English")[0][1]
+    assert "name" in bot.press(KUMAR_ID, "India")[0][1]
     bot.voice, bot.answers = "குமார் பிளம்பிங்", ['{"value": "Kumar Plumbing"}']
     assert "✅ Kumar Plumbing" in bot.say(KUMAR_ID)[0][1]
     done = bot.data(KUMAR_ID, "Done")
@@ -3721,7 +3837,7 @@ def _check_joining():
     bot.tap(reply, KUMAR_ID)
     shown = bot.say(KUMAR_ID, "I come at 5")
     assert [c for c, _ in shown] == [str(KUMAR_ID)] and "I come at 5" in shown[0][1]
-    assert (str(MEENA), "💬 Message from Kumar Plumbing:\n\nI come at 5") in bot.press(KUMAR_ID, "Anuppu")
+    assert (str(MEENA), "💬 Message from Kumar Plumbing:\n\nI come at 5") in bot.press(KUMAR_ID, "Send")
     assert "worker account" in bot.say(KUMAR_ID, "hello there")[0][1]  # a worker's small talk is no customer request
     assert "leave" in bot.say(KUMAR_ID, "naalaiku leave")[0][1]
     for who, name in ((MEENA, "Kumar Plumbing"), (55500501, "Ravi Kumar")):  # customers are refused, with the right name
@@ -4144,13 +4260,13 @@ def test_alerts():
         assert len(told) == 4
         alerts.tell_if_it_was_down()
         assert len(told) == 4
-        storage.change_if("system", "heartbeat", {}, {"at": (datetime.now(calendar_tool._TZ) - timedelta(hours=3)).isoformat()})
+        storage.change_if("system", "heartbeat", {}, {"at": (datetime.now(workers.tz()) - timedelta(hours=3)).isoformat()})
         alerts.tell_if_it_was_down()
         assert "velai seiyala" in told[4]
 
 
 def _finished(job_id, customer, days_ago, **more):
-    at = (datetime.now(calendar_tool._TZ) - timedelta(days=days_ago)).strftime("%Y-%m-%d 12:00")
+    at = (datetime.now(workers.tz()) - timedelta(days=days_ago)).strftime("%Y-%m-%d 12:00")
     storage.add("work_records", {"job_id": job_id, "customer_chat_id": customer, "customer_name": "Meena", "service": "Fan", "address": "12 Main Road", "amount": 700,
                                  "notes": "at Meena's", "status": "verified", "completed_at": at, "verified_at": at, "paid": False, "rating": None, "review": None, **more})
 
@@ -4159,7 +4275,7 @@ def test_payment_reminders():
     _reset_data()
     sent = []
     send = lambda chat, text: sent.append((chat, text))
-    noon = datetime.now(calendar_tool._TZ).replace(hour=12, minute=30)
+    noon = datetime.now(workers.tz()).replace(hour=12, minute=30)
     for job_id, days, more in (("JOB-TODAY", 0, {}), ("JOB-ONE", 1, {}), ("JOB-THREE", 4, {}), ("JOB-OLD", 9, {}), ("JOB-SAID", 1, {"customer_says_paid": True}),
                                ("JOB-TEST", 1, {"test": True}), ("JOB-PAID", 1, {"paid": True}), ("JOB-ASKED", 1, {"status": "awaiting_confirmation"})):
         _finished(job_id, "555", days, **more)
@@ -4243,7 +4359,7 @@ def test_cleanup():
 
 def _check_backup(db):
     """Sent once a day, and everything comes back exactly as it was."""
-    files, at = [], datetime.now(calendar_tool._TZ).replace(hour=21, minute=5)
+    files, at = [], datetime.now(workers.tz()).replace(hour=21, minute=5)
 
     def send(chat, name, content, mime, caption):
         files.append(content)
@@ -4332,7 +4448,7 @@ def test_storage_mongodb():
 def test_done_needs_a_real_booking():
     """A worker cannot make up verified jobs and stars with /done, and cannot wipe out a rating."""
     _reset_data()
-    bot, day = _Bot(), datetime.now(calendar_tool._TZ).date().isoformat()
+    bot, day = _Bot(), datetime.now(workers.tz()).date().isoformat()
 
     def job(job_id, user, status="booked"):
         storage.add("calendar", {"id": job_id, "date": day, "start": f"{day}T10:00:00+05:30", "end": f"{day}T11:00:00+05:30", "phone": f"+{user}",
@@ -4377,7 +4493,7 @@ def test_length_of_a_job():
         {"label": "Room painting", "price": 900, "hours": 6}, {"label": "Door painting", "price": None, "hours": 2.5},
         {"label": "Tap repair", "price": 250, "hours": 1}, {"label": "Wall patch", "price": 300}]
     assert u("services", "Room painting - 900 - 20 hours") is None and u("services", "2 hours") is None
-    shown = signup._price_list(u("services", "Room painting - 900 - 6 hours, Door painting, Tap repair 250"), "-", "{n} hours")
+    shown = signup._price_list(u("services", "Room painting - 900 - 6 hours, Door painting, Tap repair 250"), "-", "{n} hours", "IN")
     assert shown == "• Room painting: Rs. 900 (6 hours)\n• Door painting: - (3 hours)\n• Tap repair: Rs. 250"
     # A worker who joined before this has no hours on the card
     painter = {**ravi, "rate_card": {"room_painting": {"label": "Room painting", "price": None, "unit": "job"}}}
@@ -4631,7 +4747,7 @@ if __name__ == "__main__":
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_limit_is_shared_between_workers(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
-    test_sign_up_answers(); test_joining_through_the_bot_loop()
+    test_every_country(); test_a_worker_in_another_country(); test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
     test_late_change_is_decided_by_the_worker(); test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()
