@@ -25,6 +25,7 @@ TEXTS = {
         "how": "How booking works", "h1": "Price", "h1_p": "Choose the work and how many. The total labour price is there at once.",
         "h2": "Time", "h2_p": "Pick a free time from {first}'s calendar.", "h3": "Address", "h3_p": "Say where the work is, and give your name and mobile number.",
         "h4": "Booked", "h4_p": "You get a Job ID, and {first} gets the booking.",
+        "how_all": "{first} says OK to each booking first. Cancel or move a booking free of charge up to 2 hours before.",
         "how_p": "Work above Rs. {limit} is booked only after {first} says OK. Cancel or move a booking free of charge up to 2 hours before.",
         "where": "Where {first} works", "where_p": "Other areas may be possible with an extra travel charge.",
         "week": "Working days", "open": "open", "shut": "holiday", "sunday": "Sunday is a holiday, except for emergencies.",
@@ -46,6 +47,7 @@ TEXTS = {
         "how": "Booking epdi nadakkum", "h1": "Vilai", "h1_p": "Velai and ethana nu select pannunga. Motha labour vilai udane theriyum.",
         "h2": "Neram", "h2_p": "{first}-oda calendar-la free neram select pannunga.", "h3": "Address", "h3_p": "Velai enga nu sollunga, unga peyar and mobile number kudunga.",
         "h4": "Booked", "h4_p": "Ungalukku Job ID varum, {first}-ku booking poidum.",
+        "how_all": "Ovvoru booking-kum mudhalla {first} OK sollanum. 2 mani neram munnadi varai free-a cancel illa maathalaam.",
         "how_p": "Rs. {limit}-ku mela irukka velai {first} OK sonna apram dhaan book aagum. 2 mani neram munnadi varai free-a cancel illa maathalaam.",
         "where": "{first} velai seira edangal", "where_p": "Vera area-ku extra travel charge-oda mudiyalaam.",
         "week": "Velai naatkal", "open": "open", "shut": "leave", "sunday": "Sunday leave, emergency-ku mattum varuvaanga.",
@@ -67,6 +69,7 @@ TEXTS = {
         "how": "புக் செய்வது எப்படி", "h1": "விலை", "h1_p": "வேலையையும் எண்ணிக்கையையும் தேர்ந்தெடுங்கள். மொத்த கூலி உடனே தெரியும்.",
         "h2": "நேரம்", "h2_p": "{first} அவர்களின் காலி நேரத்தைத் தேர்ந்தெடுங்கள்.", "h3": "முகவரி", "h3_p": "வேலை நடக்கும் இடம், உங்கள் பெயர், மொபைல் எண்ணைக் கொடுங்கள்.",
         "h4": "புக் ஆனது", "h4_p": "உங்களுக்கு Job ID வரும். {first} அவர்களுக்கு புக்கிங் சென்றுவிடும்.",
+        "how_all": "ஒவ்வொரு புக்கிங்கிற்கும் முதலில் {first} சரி சொல்ல வேண்டும். 2 மணி நேரத்திற்கு முன்பு வரை இலவசமாக ரத்து செய்யலாம் அல்லது மாற்றலாம்.",
         "how_p": "Rs. {limit}-க்கு மேற்பட்ட வேலை {first} சரி சொன்ன பிறகே புக் ஆகும். 2 மணி நேரத்திற்கு முன்பு வரை இலவசமாக ரத்து செய்யலாம் அல்லது மாற்றலாம்.",
         "where": "{first} வேலை செய்யும் இடங்கள்", "where_p": "மற்ற இடங்களுக்கு கூடுதல் பயணக் கட்டணத்துடன் வர முடியலாம்.",
         "week": "வேலை நாட்கள்", "open": "வேலை நாள்", "shut": "விடுமுறை", "sunday": "ஞாயிறு விடுமுறை. அவசர வேலைக்கு மட்டும் விதிவிலக்கு.",
@@ -88,6 +91,7 @@ TEXTS = {
         "how": "बुकिंग कैसे होती है", "h1": "कीमत", "h1_p": "काम और गिनती चुनिए। कुल मज़दूरी तुरंत दिखेगी।",
         "h2": "समय", "h2_p": "{first} के कैलेंडर से खाली समय चुनिए।", "h3": "पता", "h3_p": "काम की जगह, अपना नाम और मोबाइल नंबर दीजिए।",
         "h4": "बुक हुआ", "h4_p": "आपको Job ID मिलेगी और {first} को बुकिंग।",
+        "how_all": "हर बुकिंग के लिए पहले {first} की मंज़ूरी चाहिए। 2 घंटे पहले तक बुकिंग मुफ़्त में रद्द कर या बदल सकते हैं।",
         "how_p": "Rs. {limit} से ऊपर का काम {first} की मंज़ूरी के बाद ही बुक होगा। 2 घंटे पहले तक बुकिंग मुफ़्त में रद्द कर या बदल सकते हैं।",
         "where": "{first} कहाँ काम करते हैं", "where_p": "दूसरे इलाकों में अतिरिक्त यात्रा खर्च के साथ आना संभव हो सकता है।",
         "week": "काम के दिन", "open": "काम का दिन", "shut": "छुट्टी", "sunday": "रविवार को छुट्टी, इमरजेंसी को छोड़कर।",
@@ -102,7 +106,7 @@ TEXTS = {
 def _rates(worker: dict, t: dict, lang: str) -> str:
     no_price = site.TEXTS[lang]["no_price"]
     return "".join(f'<li><span>{escape(site.word(v["label"], lang))}<small>{escape(t.get("u_" + v["unit"], v["unit"]))}</small></span>'
-                   f'<strong class="big">{escape(no_price) if v["price"] is None else "Rs. " + str(v["price"])}</strong></li>' for v in worker["rate_card"].values())
+                   f'<strong class="big">{escape(no_price) if v["price"] is None else site.price(worker, v["price"])}</strong></li>' for v in worker["rate_card"].values())
 
 
 def _week(worker: dict, t: dict, lang: str) -> str:
@@ -144,6 +148,8 @@ def add_to(app) -> None:
         t = site.fill(worker, lang, TEXTS[lang])
         if not site.is_sample(worker):
             t["home_title"] = t["real_title"]
+        if not worker.get("auto_approve_limit", 2000):  # no prices yet
+            t["how_p"] = t["how_all"]
         needs = "".join(f'<li>{escape(t.get("w_" + w, w))}</li>' for w in worker["needs_site_visit"])
         names = "".join(f"<li>{escape(site.word(a, lang))}</li>" for a in site.areas(worker))
         html = site.render("worker", worker, lang, site.WORKER, t, rates=_rates(worker, t, lang), needs=needs, area_names=names,

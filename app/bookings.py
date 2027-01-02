@@ -6,11 +6,8 @@ which approvals.send_notices() delivers and retries.
 """
 import re
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
-from . import calendar_tool, config, language, reminders, same_person, storage
-
-_TZ = ZoneInfo(config.TIMEZONE)
+from . import calendar_tool, language, reminders, same_person, storage, workers
 
 # data/knowledge/policies.md: free of charge up to 2 hours before the slot. Later than that the worker decides
 NOTICE = timedelta(hours=2)
@@ -125,25 +122,25 @@ _ASKED = {
 
 
 _PRICE = {  # with and without a known total
-    language.TANGLISH: ("Ennikkai: {items}\nMotha labour: Rs. {total} (parts extra)",
+    language.TANGLISH: ("Ennikkai: {items}\nMotha labour: {total} (parts extra)",
                        "Ennikkai: {items}\nLabour price neradiya paathu sollapadum."),
-    language.ENGLISH: ("Quantity: {items}\nTotal labour: Rs. {total} (parts extra)",
+    language.ENGLISH: ("Quantity: {items}\nTotal labour: {total} (parts extra)",
                        "Quantity: {items}\nThe labour price is confirmed on site."),
-    language.TAMIL: ("எண்ணிக்கை: {items}\nமொத்த கூலி: Rs. {total} (பொருட்கள் தனி)",
+    language.TAMIL: ("எண்ணிக்கை: {items}\nமொத்த கூலி: {total} (பொருட்கள் தனி)",
                        "எண்ணிக்கை: {items}\nகூலி நேரில் பார்த்த பிறகு உறுதி செய்யப்படும்."),
-    language.HINDI: ("संख्या: {items}\nकुल मज़दूरी: Rs. {total} (सामान अलग)",
+    language.HINDI: ("संख्या: {items}\nकुल मज़दूरी: {total} (सामान अलग)",
                        "संख्या: {items}\nमज़दूरी जगह देखकर तय होगी।"),
 }
 
 
 _TICKET = {  # quantity, price with and without a known total
-    language.TANGLISH: ("Ennikkai: {n}", "Motha vilai: Rs. {total} (labour mattum, parts extra)",
+    language.TANGLISH: ("Ennikkai: {n}", "Motha vilai: {total} (labour mattum, parts extra)",
                        "Labour price neradiya paathu sollapadum."),
-    language.ENGLISH: ("Quantity: {n}", "Total: Rs. {total} (labour only, parts extra)",
+    language.ENGLISH: ("Quantity: {n}", "Total: {total} (labour only, parts extra)",
                        "The labour price is confirmed on site."),
-    language.TAMIL: ("எண்ணிக்கை: {n}", "மொத்தம்: Rs. {total} (கூலி மட்டும், பொருட்கள் தனி)",
+    language.TAMIL: ("எண்ணிக்கை: {n}", "மொத்தம்: {total} (கூலி மட்டும், பொருட்கள் தனி)",
                        "கூலி நேரில் பார்த்த பிறகு உறுதி செய்யப்படும்."),
-    language.HINDI: ("संख्या: {n}", "कुल: Rs. {total} (सिर्फ़ मज़दूरी, सामान अलग)",
+    language.HINDI: ("संख्या: {n}", "कुल: {total} (सिर्फ़ मज़दूरी, सामान अलग)",
                        "मज़दूरी जगह देखकर तय होगी।"),
 }
 
@@ -159,7 +156,7 @@ def _ticket(event: dict, lang: str) -> tuple[str, str]:
     work = _without_note(event["service"])
     if not items:  # from before quantities were kept
         return work, ""
-    price = unknown if event["labour_total"] is None else known.format(total=event["labour_total"])
+    price = unknown if event["labour_total"] is None else known.format(total=workers.money(event["labour_total"]))
     if len(items) == 1:
         named = items[0].get("service_key") != "other"  # the name on the rate card, or else what the customer called it
         return (_without_note(items[0]["item"]) if named else re.sub(r"\s*[x×]\s*\d+$", "", work)), f"\n{quantity.format(n=items[0]['qty'])}\n{price}"
@@ -175,7 +172,7 @@ def price_text(quote: dict | None, lang: str) -> str:
         return ""
     items = ", ".join(f"{i['qty']} x {i['item']}" for i in quote["items"])
     known, unknown = _PRICE[lang]
-    return unknown.format(items=items) if quote["labour_total"] is None else known.format(items=items, total=quote["labour_total"])
+    return unknown.format(items=items) if quote["labour_total"] is None else known.format(items=items, total=workers.money(quote["labour_total"]))
 
 
 def when(start: str, lang: str = language.ENGLISH) -> str:
@@ -197,7 +194,7 @@ def asked_text(kind: str, lang: str, worker_name: str, event: dict, wish: str = 
 
 def upcoming(phone: str, now: datetime | None = None) -> list[dict]:
     """Booked, not started yet, and not closed with /done. Only these may be shown as bookings or changed."""
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     done = {r["job_id"] for r in storage.all_docs("work_records")}
     mine = same_person.ids(phone)  # also what they booked on another channel
     events = [e for e in storage.all_docs("calendar") if e.get("phone") in mine and e.get("status") == "booked"
@@ -237,7 +234,7 @@ def _change(event: dict, changes: dict, notice: str) -> bool:
 
 
 def _notice(title: str, event: dict, name: str, times: str, reason: str) -> str:
-    lines = [title, "", f"Customer: {name or 'Customer'}", f"Velai: {event['service']}", times,
+    lines = [title, "", f"Customer: {name or 'Customer'}", f"{workers.say('Velai', 'Work')}: {event['service']}", times,
              f"Address: {event['address']}", f"Job ID: {event['id']}"]
     if reason:
         lines.append(f"Reason: {reason[:300]}")
@@ -246,13 +243,13 @@ def _notice(title: str, event: dict, name: str, times: str, reason: str) -> str:
 
 def cancel(phone: str, job_id: str = "", name: str = "", reason: str = "", now: datetime | None = None) -> dict:
     """{'result': one of the constants above, 'event': the booking as it is now or None}"""
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     for _ in range(3):  # again only when something else changed the booking at the same moment
         problem, event = _find(phone, job_id, now)
         if problem:
             return {"result": problem, "event": event}
         changes = {"status": "cancelled", "cancelled_at": now.isoformat(timespec="seconds")}
-        notice = _notice("❌ BOOKING CANCELLED", event, name, f"Neram: {when(event['start'])} (ippo free)", reason)
+        notice = _notice("❌ BOOKING CANCELLED", event, name, workers.say(f"Neram: {when(event['start'])} (ippo free)", f"Time: {when(event['start'])} (free now)"), reason)
         if _change(event, changes, notice):
             return {"result": CANCELLED, "event": {**event, **changes}}
     raise RuntimeError("booking keeps changing")
@@ -261,7 +258,7 @@ def cancel(phone: str, job_id: str = "", name: str = "", reason: str = "", now: 
 def move(worker: dict, phone: str, date_str: str, start_hm: str, job_id: str = "", name: str = "", reason: str = "",
          now: datetime | None = None) -> dict:
     """Like cancel(). 'old_start' is added when it moved, and 'free' (from free_slots) when the new time is not free."""
-    now = now or datetime.now(_TZ)
+    now = now or datetime.now(workers.tz())
     with calendar_tool.lock:  # nobody can book the new time between the check and the change
         for _ in range(3):
             problem, event = _find(phone, job_id, now)
@@ -277,11 +274,12 @@ def move(worker: dict, phone: str, date_str: str, start_hm: str, job_id: str = "
             taken, free = calendar_tool.take(worker, date_str, start_hm, length.total_seconds() / 3600, event["id"], moving=True)
             if not taken:
                 return {"result": SLOT_NOT_FREE, "event": event, "free": free}
-            start = datetime.strptime(f"{date_str} {start_hm}", "%Y-%m-%d %H:%M").replace(tzinfo=_TZ)
+            start = datetime.strptime(f"{date_str} {start_hm}", "%Y-%m-%d %H:%M").replace(tzinfo=workers.tz())
             changes = {"date": date_str, "start": start.isoformat(), "end": (start + length).isoformat(),
                        "moved_at": now.isoformat(timespec="seconds")}
-            notice = _notice("🔁 BOOKING MOVED", event, name, f"Pazhaya neram: {when(event['start'])} (ippo free)\n"
-                             f"Pudhu neram: {when(changes['start'])}", reason)
+            notice = _notice("🔁 BOOKING MOVED", event, name, workers.say(
+                f"Pazhaya neram: {when(event['start'])} (ippo free)\nPudhu neram: {when(changes['start'])}",
+                f"Old time: {when(event['start'])} (free now)\nNew time: {when(changes['start'])}"), reason)
             changed = _change(event, changes, notice)
             calendar_tool.give_back(event["id"], event["start"] if changed else changes["start"])
             if changed:

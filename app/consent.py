@@ -7,12 +7,10 @@ import json
 import threading
 import time
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from . import config, language, site, storage, workers
+from . import language, site, storage, workers
 from .memory import CustomerMemory, customer_lock
 
-_TZ = ZoneInfo(config.TIMEZONE)
 VERSION = 1  # of the notice. Somebody who agreed to an older one is asked again
 YES, NO = "consent:yes", "consent:no"  # button data
 HELD_FOR, HELD_MESSAGES, HELD_PEOPLE = 24 * 3600, 5, 2000
@@ -66,7 +64,7 @@ def given(doc: dict | None) -> bool:
 
 
 def stamp() -> dict:
-    return {"version": VERSION, "at": datetime.now(_TZ).isoformat(timespec="seconds")}
+    return {"version": VERSION, "at": datetime.now(workers.tz()).isoformat(timespec="seconds")}
 
 
 def needed(customer_id: str) -> bool:

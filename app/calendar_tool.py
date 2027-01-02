@@ -5,11 +5,9 @@ Bookings are kept by storage.py. Same function signatures will later call the Go
 import threading
 import uuid
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
-from . import config, storage
+from . import storage, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 _DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 lock = threading.Lock()  # held while a slot is checked and then taken
 TAKING = timedelta(minutes=2)  # much longer than the moment between taking a time and saving the booking
@@ -33,7 +31,7 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0, ignore_
         day = datetime.strptime(date_str, "%Y-%m-%d").date()
     except ValueError:
         return {"error": "Date must be YYYY-MM-DD"}
-    now = datetime.now(_TZ)
+    now = datetime.now(workers.tz())
     label = day_label(day, now.date())
     if day < now.date():
         return {"date": date_str, "day": label, "slots": [], "reason": "date is in the past"}
@@ -44,8 +42,8 @@ def free_slots(worker: dict, date_str: str, duration_hours: float = 1.0, ignore_
     if (storage.get("worker_days", day.isoformat()) or {}).get("leave"):
         return {"date": date_str, "day": label, "slots": [], "reason": f"{worker['name']} is on leave this day"}
 
-    start = datetime.combine(day, _parse_hm(wh["start"]), _TZ)
-    end = datetime.combine(day, _parse_hm(wh["end"]), _TZ)
+    start = datetime.combine(day, _parse_hm(wh["start"]), workers.tz())
+    end = datetime.combine(day, _parse_hm(wh["end"]), workers.tz())
     length = timedelta(hours=duration_hours)
     busy = [(datetime.fromisoformat(e["start"]), datetime.fromisoformat(e["end"]))
             for e in storage.all_docs("calendar") if e["date"] == date_str and e["status"] != "cancelled" and e["id"] != ignore_job]
@@ -87,8 +85,8 @@ def take(worker: dict, date_str: str, start_hm: str, duration_hours: float, job_
         free = free_slots(worker, date_str, duration_hours, job_id if moving else "")
         if start_hm not in free.get("slots", []):
             return False, free
-        now = datetime.now(_TZ)
-        start = datetime.combine(date.fromisoformat(date_str), _parse_hm(start_hm), _TZ)
+        now = datetime.now(workers.tz())
+        start = datetime.combine(date.fromisoformat(date_str), _parse_hm(start_hm), workers.tz())
         end = start + timedelta(hours=duration_hours)
         taken = [e for e in day.get("taken") or [] if _still_taken(e, now)]
         if any(e[0] != job_id and start < datetime.fromisoformat(e[2]) and end > datetime.fromisoformat(e[1]) for e in taken):
@@ -124,7 +122,7 @@ def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours:
             return available
         if not booked:
             return {"booked": False, "reason": available.get("reason", "slot not free"), "free_slots": available["slots"]}
-        start = datetime.combine(datetime.strptime(date_str, "%Y-%m-%d").date(), _parse_hm(start_hm), _TZ)
+        start = datetime.combine(datetime.strptime(date_str, "%Y-%m-%d").date(), _parse_hm(start_hm), workers.tz())
         event = {
             "id": job_id,
             "date": date_str,
@@ -135,7 +133,7 @@ def book(worker: dict, phone: str, date_str: str, start_hm: str, duration_hours:
             "address": address,
             "details": details,
             "status": "booked",
-            "booked_at": datetime.now(_TZ).isoformat(timespec="seconds"),
+            "booked_at": datetime.now(workers.tz()).isoformat(timespec="seconds"),
             **(quote or {}),
         }
         storage.add("calendar", event)

@@ -2,6 +2,8 @@
 import re
 from datetime import date, datetime
 
+from . import workers
+
 TAMIL, ENGLISH, TANGLISH, HINDI = "tamil", "english", "tanglish", "hindi"
 ALL = (ENGLISH, TAMIL, TANGLISH, HINDI)
 
@@ -78,9 +80,10 @@ def detect(text: str) -> str | None:
     if _HINDI_SCRIPT.search(text):
         return HINDI
     words = _WORDS.findall(text.lower())
-    if any(w in _TANGLISH_WORDS for w in words):
+    enough = 1 if workers.in_india() else 2  # elsewhere one such word is often Italian or Spanish: "mani", "seri", "para"
+    if len(_TANGLISH_WORDS.intersection(words)) >= enough:
         return TANGLISH
-    if any(w in _HINDI_WORDS for w in words):
+    if len(_HINDI_WORDS.intersection(words)) >= enough:
         return HINDI
     return ENGLISH if len(words) >= 4 or len(_ENGLISH_WORDS.intersection(words)) >= 2 else None
 
@@ -101,4 +104,4 @@ def of_customer(record: dict | None, message: str = "") -> str:
             found = detect(turn["text"])
             if found:
                 return found
-    return TANGLISH
+    return TANGLISH if workers.in_india() else ENGLISH

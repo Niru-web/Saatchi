@@ -9,13 +9,11 @@ import re
 import unicodedata
 import uuid
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import phonenumbers
 
-from . import bookings, channels, config, language, workers
+from . import bookings, channels, language, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 VALID_FOR = timedelta(days=1)  # so long the booking waits
 _TAP = "tel"  # button data: "tel:yes:<id>"
 YES, NO = "yes", "no"
@@ -27,28 +25,28 @@ TEXTS = {
         "ask": "{name}, is {phone} your correct mobile number?", YES: "Yes, correct", NO: "No, change it",
         "need_telegram": "To book {when}, please send your mobile number with the button below, or type it here, so that {worker} can call you. Nothing is booked yet.", "call_telegram": "Please send your mobile number with the button below, or type it here, so that {worker} can call you.",
         "share": "📱 Send my number", "call": "Please give your name and mobile number in the form below, so that {worker} can call you.", "again": "Please enter the number again.", "saved": "Thank you, your number is saved.",
-        "bad_phone": "Please enter your mobile number. Outside India, start with the country code, like +65.", "bad_name": "Please enter your name.",
+        "bad_phone": "Please enter your mobile number. From another country, start with the country code, like +65.", "bad_name": "Please enter your name.",
     },
     language.TANGLISH: {
         "need": "{when}-ku book panna, keezha irukka form-la unga peyar and mobile number kudunga. Appo dhaan {worker} ungala contact panna mudiyum. Innum book aagala.",
         "ask": "{name}, {phone} unga sariyana mobile number dhaana?", YES: "Aama, sari", NO: "Illa, maathanum",
         "need_telegram": "{when}-ku book panna, keezha irukka button-a tap panni unga mobile number anuppunga, illa inga type pannunga. Appo dhaan {worker} ungala koopida mudiyum. Innum book aagala.", "call_telegram": "Keezha irukka button-a tap panni unga mobile number anuppunga, illa inga type pannunga, appo {worker} ungala koopida mudiyum.",
         "share": "📱 En number anuppu", "call": "Keezha irukka form-la unga peyar and mobile number kudunga, appo {worker} ungala koopida mudiyum.", "again": "Number-a thirumba type pannunga.", "saved": "Nandri, unga number save aagiduchu.",
-        "bad_phone": "Unga mobile number kudunga. India-ku veliya na +65 maadhiri country code-oda.", "bad_name": "Unga peyar kudunga.",
+        "bad_phone": "Unga mobile number kudunga. Vera country number-na +65 maadhiri country code-oda.", "bad_name": "Unga peyar kudunga.",
     },
     language.TAMIL: {
         "need": "{when} நேரத்திற்கு புக் செய்ய, கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள். அப்போதுதான் {worker} உங்களைத் தொடர்பு கொள்ள முடியும். இன்னும் புக் ஆகவில்லை.",
         "ask": "{name}, {phone} உங்கள் சரியான மொபைல் எண்ணா?", YES: "ஆம், சரி", NO: "இல்லை, மாற்று",
         "need_telegram": "{when} நேரத்திற்கு புக் செய்ய, கீழே உள்ள பட்டனைத் தட்டி உங்கள் மொபைல் எண்ணை அனுப்புங்கள், அல்லது இங்கே எழுதுங்கள். அப்போதுதான் {worker} உங்களை அழைக்க முடியும். இன்னும் புக் ஆகவில்லை.", "call_telegram": "{worker} உங்களை அழைக்க, கீழே உள்ள பட்டனைத் தட்டி உங்கள் மொபைல் எண்ணை அனுப்புங்கள், அல்லது இங்கே எழுதுங்கள்.",
         "share": "📱 என் எண்ணை அனுப்பு", "call": "{worker} உங்களை அழைக்க, கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள்.", "again": "எண்ணை மீண்டும் உள்ளிடுங்கள்.", "saved": "நன்றி, உங்கள் எண் சேமிக்கப்பட்டது.",
-        "bad_phone": "உங்கள் மொபைல் எண்ணை உள்ளிடுங்கள். இந்தியாவுக்கு வெளியே என்றால் +65 போல நாட்டுக் குறியீட்டுடன் தொடங்குங்கள்.", "bad_name": "உங்கள் பெயரை உள்ளிடுங்கள்.",
+        "bad_phone": "உங்கள் மொபைல் எண்ணை உள்ளிடுங்கள். வேறு நாட்டு எண் என்றால் +65 போல நாட்டுக் குறியீட்டுடன் தொடங்குங்கள்.", "bad_name": "உங்கள் பெயரை உள்ளிடுங்கள்.",
     },
     language.HINDI: {
         "need": "{when} के लिए बुक करने को नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, ताकि {worker} आपसे संपर्क कर सकें। अभी बुकिंग नहीं हुई है।",
         "ask": "{name}, क्या {phone} आपका सही मोबाइल नंबर है?", YES: "हाँ, सही है", NO: "नहीं, बदलना है",
         "need_telegram": "{when} के लिए बुक करने को नीचे के बटन से अपना मोबाइल नंबर भेजिए, या यहाँ लिखिए, ताकि {worker} आपको कॉल कर सकें। अभी बुकिंग नहीं हुई है।", "call_telegram": "नीचे के बटन से अपना मोबाइल नंबर भेजिए, या यहाँ लिखिए, ताकि {worker} आपको कॉल कर सकें।",
         "share": "📱 मेरा नंबर भेजिए", "call": "नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, ताकि {worker} आपको कॉल कर सकें।", "again": "नंबर फिर से डालिए।", "saved": "धन्यवाद, आपका नंबर सेव हो गया।",
-        "bad_phone": "अपना मोबाइल नंबर डालिए। भारत के बाहर का हो तो +65 जैसे देश कोड से शुरू कीजिए।", "bad_name": "अपना नाम डालिए।",
+        "bad_phone": "अपना मोबाइल नंबर डालिए। दूसरे देश का हो तो +65 जैसे देश कोड से शुरू कीजिए।", "bad_name": "अपना नाम डालिए।",
     },
 }
 
@@ -72,7 +70,7 @@ def mobile(raw: str, country: str = "") -> str | None:
 
 
 def _country() -> str:
-    return workers.current().get("country") or "IN"
+    return workers.country()
 
 
 def clean_name(raw: str) -> str:
@@ -111,7 +109,6 @@ def keyboard(lang: str) -> str:
     """The button of Telegram that sends the customer's own number."""
     return json.dumps({"keyboard": [[{"text": TEXTS[lang]["share"], "request_contact": True}]], "resize_keyboard": True, "one_time_keyboard": True})
 
-
 NO_KEYBOARD = json.dumps({"remove_keyboard": True})
 
 
@@ -137,14 +134,14 @@ def worker_line(record: dict | None) -> str:
     """For the worker's messages, '' without a number."""
     customer_id = (record or {}).get("_id") or ""
     if channels.of(customer_id) == channels.WHATSAPP:
-        return f"Phone: {whatsapp_number(customer_id) or 'WhatsApp number-a kaamikkala'} (WhatsApp)"
+        return f"Phone: {whatsapp_number(customer_id) or workers.say('WhatsApp number-a kaamikkala', 'hidden by WhatsApp')} (WhatsApp)"
     contact = (record or {}).get("contact")
     where = "website" if channels.of(customer_id) == channels.WEB else "Telegram"
     return f"Phone: {spaced(contact['phone'])} ({where}{'' if contact.get('verified') else ', not verified'})" if contact else ""
 
 
 def _start(record: dict, **values) -> dict:
-    record["contact_check"] = {"id": uuid.uuid4().hex, "at": datetime.now(_TZ).isoformat(timespec="seconds"), **values}
+    record["contact_check"] = {"id": uuid.uuid4().hex, "at": datetime.now(workers.tz()).isoformat(timespec="seconds"), **values}
     return record["contact_check"]
 
 
@@ -162,7 +159,7 @@ def give(record: dict, name: str, phone: str, verified: bool) -> None:
 
 def current(record: dict) -> dict | None:
     check = record.get("contact_check")
-    return check if check and datetime.fromisoformat(check["at"]) > datetime.now(_TZ) - VALID_FOR else None
+    return check if check and datetime.fromisoformat(check["at"]) > datetime.now(workers.tz()) - VALID_FOR else None
 
 
 def wait(record: dict, booking: dict, address: str, lang: str, worker_name: str) -> str:

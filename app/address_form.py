@@ -5,11 +5,9 @@ record["address_missing"] = {address, booking, at}: the customer was asked once 
 import difflib
 import re
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
-from . import address_check, config, language
+from . import address_check, language, workers
 
-_TZ = ZoneInfo(config.TIMEZONE)
 VALID_FOR = timedelta(days=1)
 
 PARTS = ("door", "building", "street", "area", "landmark", "pin")  # in this order in the saved line
@@ -40,18 +38,21 @@ def problem(parts: dict) -> str:
     """The first part that is missing or wrong, '' when all is well. parts: cleaned"""
     empty = next((p for p in REQUIRED if not any(c.isalnum() for c in parts[p])), "")
     pin = parts["pin"].replace(" ", "")
-    return empty or ("pin" if pin and not re.fullmatch(r"[1-9][0-9]{5}", pin) else "")
+    good = r"[1-9][0-9]{5}" if workers.in_india() else r"[A-Za-z0-9-]{2,10}"
+    return empty or ("pin" if pin and not re.fullmatch(good, pin) else "")
 
 
 def join(parts: dict) -> str:
     """'A-11, Premier Mills, Gandhi Street, Velachery'"""
-    return ", ".join(p for p in ({**parts, "pin": parts["pin"].replace(" ", "")}[k] for k in PARTS) if p)
+    return ", ".join(p for p in ({**parts, "pin": parts["pin"].replace(" ", "" if workers.in_india() else " ")}[k] for k in PARTS) if p)
 
 
 def missing(address: str, worker: dict) -> list[str]:
     """"door" and "area", when a typed address does not seem to have them. When in doubt nothing is missing."""
     found = []
-    rest = re.sub(r"\b[1-9]\d{2} ?\d{3}\b", "", address_check.tidy(address))  # the PIN code
+    rest = address_check.tidy(address)
+    if workers.in_india():
+        rest = re.sub(r"\b[1-9]\d{2} ?\d{3}\b", "", rest)  # the PIN code
     numbers = re.sub(r"\d+ ?(?:st|nd|rd|th)\b", "", rest, flags=re.IGNORECASE)  # "2nd Street" is no door number
     if not re.search(r"\d", numbers) and not re.search(r"\b(?:flat|door|plot|house|block|villa)\s*(?:no\b\.?)?[\s:-]*[a-z]\b", numbers, re.IGNORECASE):
         found.append("door")
@@ -69,11 +70,11 @@ def missing(address: str, worker: dict) -> list[str]:
 
 def current(record: dict) -> dict | None:
     asked = record.get("address_missing")
-    return asked if asked and datetime.fromisoformat(asked["at"]) > datetime.now(_TZ) - VALID_FOR else None
+    return asked if asked and datetime.fromisoformat(asked["at"]) > datetime.now(workers.tz()) - VALID_FOR else None
 
 
 def ask(record: dict, address: str, booking: dict, parts: list[str], lang: str, worker_name: str) -> str:
-    record["address_missing"] = {"address": address, "booking": booking, "at": datetime.now(_TZ).isoformat(timespec="seconds")}
+    record["address_missing"] = {"address": address, "booking": booking, "at": datetime.now(workers.tz()).isoformat(timespec="seconds")}
     text, door, area, between = _ASK[lang]
     return text.format(parts=between.join({"door": door, "area": area}[p] for p in parts), worker=worker_name)
 

@@ -1,7 +1,7 @@
 "use strict";
 // Everything from the server is put on the page with textContent, never as HTML
 const $ = id => document.getElementById(id);
-const {texts: T, codes, card, lang: pageLang, chosen: fromLink, base: CHAT} = JSON.parse($("data").textContent);
+const {money, zone, india, texts: T, codes, card, lang: pageLang, chosen: fromLink, base: CHAT} = JSON.parse($("data").textContent);
 const wide = matchMedia("(min-width: 1000px)");
 
 let lang = pageLang;
@@ -30,7 +30,7 @@ function addressProblems() {
   if (saved && where() === "same") return [];
   if (saved && !where()) return ["where"];
   const wrong = REQUIRED.filter(f => !/[\p{L}\p{N}]/u.test(place(f)));
-  if (place("pin") && !/^[1-9]\d{5}$/.test(place("pin").replace(/\s/g, ""))) wrong.push("pin");
+  if (place("pin") && !(india ? /^[1-9]\d{5}$/ : /^[a-z0-9-]{2,10}$/i).test(place("pin").replace(/\s/g, ""))) wrong.push("pin");
   return wrong;
 }
 let shownProblems = [];
@@ -47,6 +47,8 @@ function showAddress() {
   $("saved-text").textContent = saved;
   $("place").hidden = !!saved && where() !== "other";
 }
+
+if (!india) $("a-pin").removeAttribute("inputmode");  // postal codes with letters
 
 let booked = false;
 function showTotal() {
@@ -78,7 +80,7 @@ function translate() {
 }
 
 $("services").append(...card.map(s => {
-  const label = el("label"), radio = el("input"), words = el("span"), name = el("span"), price = el("span", s.price === null ? "" : "Rs. " + s.price), tick = el("span");
+  const label = el("label"), radio = el("input"), words = el("span"), name = el("span"), price = el("span", s.price === null ? "" : money + s.price), tick = el("span");
   radio.type = "radio"; radio.name = "service"; radio.value = s.key;
   name.id = "s-" + s.key;
   if (s.price === null) price.dataset.t = "no_price";
@@ -88,7 +90,7 @@ $("services").append(...card.map(s => {
   return label;
 }));
 
-const clock = new Intl.DateTimeFormat("en-IN", {day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata"});
+const clock = new Intl.DateTimeFormat("en-IN", {day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true, timeZone: zone});
 
 // With the time: "tomorrow" in a reminder counts from when it was sent, not from when it is read
 function line(who, m) {

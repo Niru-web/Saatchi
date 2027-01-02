@@ -59,7 +59,7 @@ def lang_of(chat_id, text: str = "") -> str:
     """The language for an error message, also when the database is the thing that does not work."""
     try:
         if str(chat_id) == worker_chat():
-            return language.TANGLISH
+            return workers.language_of_worker()
         return language.of_customer(storage.get("customers", channels.from_address(chat_id)), text)
     except Exception:
         return language.detect(text) or language.ENGLISH
@@ -140,7 +140,7 @@ def transcribe_voice(client: genai.Client, file_id: str, mime_type: str) -> str:
 def transcribe(client: genai.Client, audio_bytes: bytes, mime_type: str) -> str:
     prompt = (
         "Transcribe this voice note accurately in Tamil, English, Tanglish or Hindi "
-        "exactly as spoken. Output only the spoken words."
+        "exactly as spoken, or in the language they speak when it is another one. Output only the spoken words."
     )
     limits.model.telegram()
     res = client.models.generate_content(
@@ -151,18 +151,18 @@ def transcribe(client: genai.Client, audio_bytes: bytes, mime_type: str) -> str:
 
 
 def booked_alert(customer_msg: str, job_ids: list[str]) -> str:
-    """For the worker, so always Tanglish: written from the calendar, not from the reply in the customer's language."""
-    lines = ["🔔 NEW JOB BOOKED (Saatchi Alert)", "", f"Customer sonnadhu: {customer_msg[:1000]}"]
+    """In the worker's language: written from the calendar, not from the reply in the customer's language."""
+    lines = ["🔔 NEW JOB BOOKED (Saatchi Alert)", "", f"{workers.say('Customer sonnadhu', 'The customer wrote')}: {customer_msg[:1000]}"]
     for job_id in job_ids:
         event = storage.get("calendar", job_id)
         customer = storage.get("customers", event["phone"]) or {}
         name = customer.get("name") or "Customer"
-        lines += ["", f"Customer: {name}", f"Velai: {event['service']}", f"Neram: {bookings.when(event['start'])}",
+        lines += ["", f"Customer: {name}", f"{workers.say('Velai', 'Work')}: {event['service']}", f"{workers.say('Neram', 'Time')}: {bookings.when(event['start'])}",
                   f"Address: {event['address']}", f"Job ID: {job_id}"]
         contact = contact_check.worker_line(customer)
         if contact:
             lines.append(contact)
-        price = bookings.price_text(event, language.TANGLISH)
+        price = bookings.price_text(event, workers.language_of_worker())
         if price:
             lines.append(price)
         if event.get("details"):
@@ -185,14 +185,15 @@ def pass_to_worker(name: str, sender: str, message: str, customer_id: str) -> bo
     """A customer's message that the AI could not answer. True only when Telegram accepted it."""
     if not TOKEN or not worker_chat():
         return False
-    lines = ["📩 BOT-AALA BADHIL SOLLA MUDIYALA", "", f"Customer: {name or sender or 'Pudhu customer'}"]
+    lines = [workers.say("📩 BOT-AALA BADHIL SOLLA MUDIYALA", "📩 THE BOT COULD NOT ANSWER"), "",
+             f"Customer: {name or sender or workers.say('Pudhu customer', 'New customer')}"]
     if name and sender:
         lines.append(f"Contact: {sender}")
-    buttons, hint = {}, "Neenga customer-kitta neradiya pesunga."
+    buttons, hint = {}, workers.say("Neenga customer-kitta neradiya pesunga.", "Please talk to the customer yourself.")
     if worker_reply.can_reach(customer_id):
         try:
             button = worker_reply.button(worker_reply.save_message(customer_id, name, sender, message))
-            buttons, hint = {"reply_markup": json.dumps({"inline_keyboard": [[button]]})}, "Badhil anuppa Reply tap pannunga."
+            buttons, hint = {"reply_markup": json.dumps({"inline_keyboard": [[button]]})}, workers.say("Badhil anuppa Reply tap pannunga.", "Tap Reply to answer.")
         except Exception as e:  # database not reachable: the message still goes to the worker, without the button
             print("Saving the passed message failed:", type(e).__name__)
     lines += ["", f"Message: {message[:3000]}", "", hint]
@@ -217,7 +218,7 @@ def pass_voice_to_worker(chat_id, message: dict) -> bool:
         name = (storage.get("customers", f"+{chat_id}") or {}).get("name") or ""
     except Exception:
         name = ""
-    return pass_to_worker(name, sender_of(message.get("from") or {}), "(voice note, mela irukku)", f"+{chat_id}")
+    return pass_to_worker(name, sender_of(message.get("from") or {}), workers.say("(voice note, mela irukku)", "(voice note, see above)"), f"+{chat_id}")
 
 
 def with_sample_note(agent: SaatchiAgent, chat_id, reply: str) -> str:
@@ -278,7 +279,7 @@ def handle_booking_tap(agent: SaatchiAgent, query: dict) -> None:
             call("sendMessage", chat_id=chat_id, text=with_sample_note(agent, chat_id, reply), **({"reply_markup": agent.buttons} if agent.buttons else {}))
         finally:
             if agent.new_jobs:  # the worker must know, also when the customer's message failed
-                notify_worker(check.TEXTS[language.TANGLISH][answer], agent.new_jobs)
+                notify_worker(check.TEXTS[workers.language_of_worker()][answer], agent.new_jobs)
 
 
 def sender_of(user: dict) -> str:
@@ -294,19 +295,21 @@ def handle_paid(chat_id: str, job_id: str, worker_name: str) -> None:
         job_id = unpaid[0]["job_id"]
     rec = mark_paid(job_id) if job_id else None
     if not rec:
-        note = f"{job_id}-ku pending payment illa." if job_id else "Endha job nu sollunga."
-        jobs = "\n".join(f"  • PAID {r['job_id']} ({r['customer_name']}, ₹{r['amount']})" for r in unpaid)
-        call("sendMessage", chat_id=chat_id, text=f"{note}\n\nPending payments:\n{jobs or '  Edhuvum illa'}")
+        note = (workers.say(f"{job_id}-ku pending payment illa.", f"There is no open payment for {job_id}.") if job_id
+                else workers.say("Endha job nu sollunga.", "Please say which job."))
+        jobs = "\n".join(f"  • PAID {r['job_id']} ({r['customer_name']}, {workers.money_short(r['amount'])})" for r in unpaid)
+        call("sendMessage", chat_id=chat_id, text=f"{note}\n\nPending payments:\n{jobs or workers.say('  Edhuvum illa', '  None')}")
         return
     customer_id = channels.from_address(rec["customer_chat_id"])
-    note = f"✅ {rec['job_id']} ₹{rec['amount']} PAID nu save aagiduchu."
+    amount = workers.money_short(rec["amount"])
+    note = workers.say(f"✅ {rec['job_id']} {amount} PAID nu save aagiduchu.", f"✅ {rec['job_id']} {amount} is saved as PAID.")
     try:
         channels.deliver(send_text, customer_id, worker_only.customer_text(
             "received", storage.get("customers", customer_id), worker_name,
-            job_id=rec["job_id"], amount=rec["amount"]))
+            job_id=rec["job_id"], amount=amount))
     except Exception as e:
         print("Customer message failed:", type(e).__name__)
-        note += " Aana customer-ku message poga mudiyala."
+        note += workers.say(" Aana customer-ku message poga mudiyala.", " But my message did not reach the customer.")
     call("sendMessage", chat_id=chat_id, text=note)
 
 
@@ -317,16 +320,19 @@ def customer_paid(chat_id: str, job_id: str, worker_name: str) -> str:
     if not mine or not worker_chat():
         return ""
     rec = mine[-1]
+    amount = workers.money_short(rec["amount"])
     if storage.claim("work_records", rec["job_id"], "customer_says_paid"):  # tell the worker only once
         try:
-            call("sendMessage", chat_id=worker_chat(), text=(
-                f"💰 {rec['customer_name']} {rec['job_id']}-ku ₹{rec['amount']} pay pannitten nu solraanga.\n\n"
-                f"UPI / cash check pannitu, vandhirundha idha anuppunga:\nPAID {rec['job_id']}"))
+            call("sendMessage", chat_id=worker_chat(), text=workers.say(
+                f"💰 {rec['customer_name']} {rec['job_id']}-ku {amount} pay pannitten nu solraanga.\n\n"
+                f"UPI / cash check pannitu, vandhirundha idha anuppunga:\nPAID {rec['job_id']}",
+                f"💰 {rec['customer_name']} says they have paid {amount} for {rec['job_id']}.\n\n"
+                f"Please check, and if the money has arrived, send:\nPAID {rec['job_id']}"))
         except Exception:
             storage.release("work_records", rec["job_id"], "customer_says_paid")
             raise
     return worker_only.customer_text("told_worker", storage.get("customers", channels.from_address(chat_id)), worker_name,
-                                     job_id=rec["job_id"], amount=rec["amount"])
+                                     job_id=rec["job_id"], amount=amount)
 
 
 def handle_command(chat_id: str, user_id: str, text: str, worker_name: str, sent_at: datetime | None = None) -> bool:
@@ -371,8 +377,8 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
             f"⏳ Pending Payments: {len(unpaid)}\n"
         )
         for r in unpaid:
-            msg += f"  • {r['job_id']} ({r['customer_name']}): ₹{r['amount']}\n"
-        inquiries = worker_day.inquiries_text(datetime.now(timezone.utc).astimezone(worker_day._TZ), chat_id)
+            msg += f"  • {r['job_id']} ({r['customer_name']}): {workers.money_short(r['amount'])}\n"
+        inquiries = worker_day.inquiries_text(datetime.now(timezone.utc).astimezone(workers.tz()), chat_id)
         if inquiries:
             msg = f"{msg}\n{inquiries}"[:4000]
         call("sendMessage", chat_id=chat_id, text=msg)
@@ -385,7 +391,7 @@ def handle_worker_command(chat_id: str, text: str) -> bool:
     if cmd == "/testjob":
         job_id, undo = (parts[1].upper() if len(parts) > 1 else ""), parts[2:3] == ["undo"]
         if workers.current_id() != workers.RAVI:  # a real worker could hide a bad rating with it
-            reply = "Idhu sample worker-ku mattum dhaan."
+            reply = workers.say("Idhu sample worker-ku mattum dhaan.", "This is only for the sample worker.")
         elif not job_id or (len(parts) > 2 and not undo):
             reply = "Format: /testjob JOB-4E094E\nThirumba real job-aa maatha: /testjob JOB-4E094E undo"
         elif not set_test(job_id, not undo):
@@ -430,10 +436,10 @@ def finish_job(chat_id, job_id: str, amount: int, notes: str) -> None:
         channels.deliver(send_text, channels.from_address(rec["customer_chat_id"]), done_text(rec))
     except Exception as e:
         print("Customer message failed:", type(e).__name__)
-        call("sendMessage", chat_id=chat_id, text=f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.")
+        call("sendMessage", chat_id=chat_id, text=workers.say(f"{job_id} save aagiduchu, aana customer-ku message poga mudiyala.", f"{job_id} is saved, but my message did not reach the customer."))
         return
     if rec.get("own"):
-        call("sendMessage", chat_id=chat_id, text=f"{job_id} neengale book pannadhu, so unga page-la job, rating kanakkula varaadhu.")
+        call("sendMessage", chat_id=chat_id, text=workers.say(f"{job_id} neengale book pannadhu, so unga page-la job, rating kanakkula varaadhu.", f"You booked {job_id} yourself, so your page does not count the job or its rating."))
     else:
         call("sendMessage", chat_id=chat_id, text=f"📩 Verification request sent to customer for {job_id}.")
 
@@ -657,7 +663,7 @@ def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str, ask=None
             if work_entry.handle_message(call, chat_id, text, not message.get("text"), ask, sent_at):
                 return
             if workers.current_id() != workers.RAVI:
-                call("sendMessage", chat_id=chat_id, text=signup.WORKER_HELP)
+                call("sendMessage", chat_id=chat_id, text=signup.worker_help(chat_id))
                 return
 
         answer = cleanup.asked_by_customer(f"+{chat_id}", text)  # /deletemydata

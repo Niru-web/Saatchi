@@ -11,7 +11,6 @@ import secrets
 import threading
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -22,7 +21,7 @@ from pymongo.errors import PyMongoError
 import telegram_bot
 from app import address_form, bookings, ticket
 
-from . import address_check, approvals, calendar_tool, channels, cleanup, config, consent, contact_check, language, language_menu, limits
+from . import address_check, approvals, calendar_tool, channels, cleanup, consent, contact_check, countries, language, language_menu, limits
 from . import post_job, routing, same_service, signup, site, storage, web_chat, web_code, worker_only, worker_reply, workers
 
 COOKIE = "__Host-saatchi"  # the browser then accepts it only with Secure, for this host and every path
@@ -31,7 +30,6 @@ MAX_BODY = 20_000
 DAYS_SHOWN = 14
 PER_DAY = 100  # messages of one customer
 TURNS_AT_ONCE = 8
-_TZ = ZoneInfo(config.TIMEZONE)
 _HEADERS = {
     "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -46,7 +44,7 @@ TEXTS = {
         "not_passed": "This message did not reach {worker}. Please send it again in a few minutes.",
         "number": "Give your name and mobile number in the form below, and I will send your message to {worker}.",
         "no_price": "{worker} has no fixed price for this work, so I have asked. If the answer is yes, your booking is made and shown in this chat. Nothing is booked yet.",
-        "approval": "This job is above Rs. {limit}, so {worker} must say OK first. I have asked. After the OK your booking is made and shown in this chat. Nothing is booked yet.",
+        "approval": "This job is above {limit}, so {worker} must say OK first. I have asked. After the OK your booking is made and shown in this chat. Nothing is booked yet.",
         "waiting": "{worker} has not answered yet. The answer will come in this chat. Nothing is booked yet.",
         "wait": "Please wait for the answer to your last message.", "visitors": "Too many new visitors at the moment. Please try again in a few minutes.",
         "price": "The price has changed. Please open this page again.",
@@ -57,7 +55,7 @@ TEXTS = {
         "not_passed": "Indha message {worker}-kitta pogala. Konjam neram kazhichu thirumba anuppunga.",
         "number": "Keezha irukka form-la unga peyar and mobile number kudunga, unga message-a {worker}-kitta anuppuren.",
         "no_price": "Indha velaikku {worker} fixed vilai podala, so kettuten. OK sonna udane book aagi indha chat-la varum. Innum book aagala.",
-        "approval": "Indha velai Rs. {limit}-ku mela, so {worker} OK sollanum. Kettuten. OK sonna udane book aagi indha chat-la varum. Innum book aagala.",
+        "approval": "Indha velai {limit}-ku mela, so {worker} OK sollanum. Kettuten. OK sonna udane book aagi indha chat-la varum. Innum book aagala.",
         "waiting": "{worker} innum badhil sollala. Badhil indha chat-la varum. Innum book aagala.",
         "wait": "Munnadi anuppina message-ku badhil varum varai wait pannunga.", "visitors": "Ippo romba per varaanga. Konjam neram kazhichu try pannunga.",
         "price": "Vilai maariduchu. Indha page-a thirumba open pannunga.",
@@ -68,7 +66,7 @@ TEXTS = {
         "not_passed": "இந்தச் செய்தி {worker} அவர்களிடம் செல்லவில்லை. சில நிமிடங்கள் கழித்து மீண்டும் அனுப்புங்கள்.",
         "number": "கீழே உள்ள படிவத்தில் உங்கள் பெயரையும் மொபைல் எண்ணையும் கொடுங்கள், உங்கள் செய்தியை {worker} அவர்களிடம் அனுப்புகிறேன்.",
         "no_price": "இந்த வேலைக்கு {worker} நிலையான விலை சொல்லவில்லை, அதனால் கேட்டுவிட்டேன். சரி சொன்னதும் புக் ஆகி இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
-        "approval": "இந்த வேலை Rs. {limit}-க்கு மேல், அதனால் முதலில் {worker} சரி சொல்ல வேண்டும். கேட்டுவிட்டேன். சரி சொன்னதும் புக் ஆகி இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
+        "approval": "இந்த வேலை {limit}-க்கு மேல், அதனால் முதலில் {worker} சரி சொல்ல வேண்டும். கேட்டுவிட்டேன். சரி சொன்னதும் புக் ஆகி இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
         "waiting": "{worker} இன்னும் பதில் சொல்லவில்லை. பதில் இந்த சாட்டில் வரும். இன்னும் புக் ஆகவில்லை.",
         "wait": "முந்தைய செய்திக்கு பதில் வரும் வரை காத்திருங்கள்.", "visitors": "இப்போது அதிகமானோர் வருகிறார்கள். சில நிமிடங்கள் கழித்து முயற்சி செய்யுங்கள்.",
         "price": "விலை மாறிவிட்டது. இந்தப் பக்கத்தை மீண்டும் திறக்கவும்.",
@@ -79,7 +77,7 @@ TEXTS = {
         "not_passed": "यह संदेश {worker} तक नहीं पहुँचा। कुछ मिनट बाद फिर से भेजिए।",
         "number": "नीचे के फ़ॉर्म में अपना नाम और मोबाइल नंबर दीजिए, मैं आपका संदेश {worker} को भेज दूँगा।",
         "no_price": "इस काम के लिए {worker} ने तय कीमत नहीं बताई है, इसलिए मैंने पूछ लिया है। हाँ मिलते ही बुकिंग हो जाएगी और इसी चैट में दिखेगी। अभी बुकिंग नहीं हुई है।",
-        "approval": "यह काम Rs. {limit} से ऊपर है, इसलिए पहले {worker} की मंज़ूरी चाहिए। मैंने पूछ लिया है। मंज़ूरी मिलते ही बुकिंग हो जाएगी और इसी चैट में दिखेगी। अभी बुकिंग नहीं हुई है।",
+        "approval": "यह काम {limit} से ऊपर है, इसलिए पहले {worker} की मंज़ूरी चाहिए। मैंने पूछ लिया है। मंज़ूरी मिलते ही बुकिंग हो जाएगी और इसी चैट में दिखेगी। अभी बुकिंग नहीं हुई है।",
         "waiting": "{worker} ने अभी जवाब नहीं दिया है। जवाब इसी चैट में आएगा। अभी बुकिंग नहीं हुई है।",
         "wait": "पिछले संदेश के जवाब का इंतज़ार कीजिए।", "visitors": "अभी बहुत से लोग आ रहे हैं। कुछ मिनट बाद कोशिश कीजिए।",
         "price": "कीमत बदल गई है। यह पेज फिर से खोलिए।",
@@ -322,7 +320,7 @@ def add_to(app, agent) -> None:
                          "agree": consent.TEXTS[lang]["yes"], "refuse": consent.TEXTS[lang]["no"], "privacy": consent.TEXTS[lang]["more"]} for lang in language.ALL}
         choices = {lang: {k: address_check.TEXTS[lang][k] for k in (address_check.SAME, address_check.OTHER)} for lang in language.ALL}
         data = {"texts": {lang: {**all_texts[lang], **choices[lang], **notice[lang]} for lang in language.ALL}, "codes": site.CODES, "card": card, "lang": lang, "chosen": "lang" in request.query_params,
-                "base": site.chat_url(worker)}
+                "base": site.chat_url(worker), "money": countries.mark(workers.country()).replace(" ", "\u00a0"), "zone": workers.tz().key, "india": workers.in_india()}
         return HTMLResponse(site.render("chat", worker, lang, site.CHAT, data=site.json_data(data)),
                             headers={"Cache-Control": "no-cache", "Vary": "Accept-Language"})
 
@@ -347,7 +345,7 @@ def add_to(app, agent) -> None:
 
     def offer(date: str, lang: str, free_on) -> dict:
         """The days to choose from, and the free times of one. free_on(date) -> ["09:00", ...]"""
-        today = datetime.now(_TZ).date()
+        today = datetime.now(workers.tz()).date()
         days = [today + timedelta(days=n) for n in range(DAYS_SHOWN)]
         days = [d for d in days if d.strftime("%a") in me()["working_hours"]["days"]]
         free = []
@@ -410,7 +408,7 @@ def add_to(app, agent) -> None:
             handled, reply, pdf = post_job.handle_customer_post_job_reply(customer, text)
             if handled:
                 return reply, "", None, pdf.stem.removeprefix("INV-") if pdf else ""
-            today = datetime.now(_TZ).date().isoformat()
+            today = datetime.now(workers.tz()).date().isoformat()
             sent = sum(m["role"] == "customer" and m["at"][:10] == today for m in web_chat.get(customer)["messages"])
             allowed = [per_minute.take(customer), per_address.take(_ip(request)), sent <= PER_DAY]
             if not all(allowed) or not turns.acquire(blocking=False):
@@ -458,13 +456,13 @@ def add_to(app, agent) -> None:
         check_buttons(customer, body.lang)
         use_page_language(customer, body.lang)
         lang = language.of_customer(storage.get("customers", customer))
-        shown = f"{service['label']} x{body.quantity}{f', Rs. {body.total}' if service["price"] else ''}\n{language.day_text(day, lang)}, {language.clock(body.time)}\n{address}"
+        shown = f"{service['label']} x{body.quantity}{f', {workers.money(body.total)}' if service["price"] else ''}\n{language.day_text(day, lang)}, {language.clock(body.time)}\n{address}"
 
         def act():
             texts = TEXTS[lang]
             reply = agent.book_items(customer, shown, [{"service_key": body.service, "quantity": body.quantity}], body.date, body.time,
                                      _hours(body.service, body.quantity), address,
-                                     {k: texts[k].format(worker=me()["name"], limit=me().get("auto_approve_limit", 2000))
+                                     {k: texts[k].format(worker=me()["name"], limit=workers.money(me().get("auto_approve_limit", 2000)))
                                       for k in ("approval", "no_price", "waiting")})
             return reply, agent.buttons, contact_form()
         return turn(customer, body, shown, tasks, act)

@@ -5,19 +5,17 @@ call(method, **params) is the Telegram API function from telegram_bot.py.
 """
 import json
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from . import bookings, calendar_tool, channels, config, language, storage, web_chat, worker_jobs, worker_reply, workers
+from . import bookings, calendar_tool, channels, language, storage, web_chat, worker_jobs, worker_reply, workers
 from .channels import cannot_deliver as _cannot_deliver
 from .memory import CustomerMemory, customer_lock
 from .ticket import buttons as ticket_buttons
 
-_TZ = ZoneInfo(config.TIMEZONE)
 
 YES, NO = "yes", "no"
 STATUS = {YES: "approved", NO: "declined"}
-TITLES = {"job": "🙋 UNGA OK VENUM", "emergency": "🚨 EMERGENCY", "other": "📩 CUSTOMER MESSAGE",
-          "change": "🔁 BOOKING MAATHA KEKKURAANGA"}
+TITLES = {"job": ("🙋 UNGA OK VENUM", "🙋 YOUR OK IS NEEDED"), "emergency": ("🚨 EMERGENCY",) * 2, "other": ("📩 CUSTOMER MESSAGE",) * 2,
+          "change": ("🔁 BOOKING MAATHA KEKKURAANGA", "🔁 THEY WANT TO CHANGE A BOOKING")}
 
 
 def _start(booking: dict) -> str:
@@ -25,28 +23,32 @@ def _start(booking: dict) -> str:
 
 
 def worker_text(ticket: dict) -> str:
-    lines = [TITLES[ticket["kind"]], "", f"Customer: {ticket.get('customer_name') or 'Pudhu customer'}"]
+    say = workers.say
+    lines = [say(*TITLES[ticket["kind"]]), "", f"Customer: {ticket.get('customer_name') or say('Pudhu customer', 'New customer')}"]
     if ticket.get("customer_contact"):
         lines.append(ticket["customer_contact"])
     if ticket.get("customer_address"):
         lines.append(f"Address: {ticket['customer_address']}")
     booking = ticket.get("booking")
     if booking:
-        lines.append(f"Neram: {bookings.when(_start(booking))}")
-    lines += [f"Velai: {ticket['summary']}", f"Reason: {ticket['reason']}"]
+        lines.append(f"{say('Neram', 'Time')}: {bookings.when(_start(booking))}")
+    lines += [f"{say('Velai', 'Work')}: {ticket['summary']}", f"Reason: {ticket['reason']}"]
     quote = ticket.get("quote")
     if quote:
         lines.append("")
-        lines += [f"• {q['item']} x{q['qty']}: " + ("vilai podala" if q["amount"] is None else f"₹{q['amount']}") for q in quote["lines"]]
+        lines += [f"• {q['item']} x{q['qty']}: " + (say("vilai podala", "no price set") if q["amount"] is None else workers.money_short(q["amount"])) for q in quote["lines"]]
         if quote["labour_total"] is None:
-            lines.append("Indha velaikku neenga vilai podala. Customer-ku vilai solla \"Reply\" tap pannunga. Vilai poda: /prices")
+            lines.append(say("Indha velaikku neenga vilai podala. Customer-ku vilai solla \"Reply\" tap pannunga. Vilai poda: /prices",
+                             "You have set no price for this work. Tap \"Reply\" to tell the customer a price. To set prices: /prices"))
         else:
-            lines.append(f"Labour quote: ₹{quote['labour_total']}")
+            lines.append(f"Labour quote: {workers.money_short(quote['labour_total'])}")
     if ticket["kind"] == "change":
-        lines += ["", "YES tap pannina naan booking-a " + ("maathi" if ticket["change"]["new_start"] else "cancel panni")
-                  + ", customer-kitta solliduven. NO-na booking appadiye irukkum."]
+        moving = ticket["change"]["new_start"]
+        lines += ["", say(f"YES tap pannina naan booking-a {'maathi' if moving else 'cancel panni'}, customer-kitta solliduven. NO-na booking appadiye irukkum.",
+                          f"If you tap YES, I {'move' if moving else 'cancel'} the booking and tell the customer. If you tap NO, it stays as it is.")]
     elif ticket["kind"] != "other":
-        lines += ["", "YES tap pannina naan indha nerathukku book panni, customer-kitta solliduven." if booking else "Indha velai eduthukalaama?"]
+        lines += ["", say("YES tap pannina naan indha nerathukku book panni, customer-kitta solliduven.", "If you tap YES, I book this time and tell the customer.")
+                  if booking else say("Indha velai eduthukalaama?", "Do you take this job?")]
     return "\n".join(lines)[:3500]  # Telegram allows 4096 characters
 
 
@@ -57,7 +59,7 @@ _CUSTOMER_TEXT = {
                           "Unga address and phone number inga anuppunga."),
         "emergency_no": ("❌ Sorry, {worker}-aala ippo vara mudiyala.\n\n"
                          "Main switch off-laye vainga, vera electrician-a udane koopidunga."),
-        "price": "Labour quote: ₹{total} (parts extra, final price on site)\n",
+        "price": "Labour quote: {total} (parts extra, final price on site)\n",
         "job_yes": ("✅ {worker} unga velaikku OK sollitaaru!\n\nVelai: {summary}\n{price}\n"
                     "Endha naal, enna neram varanum nu sollunga, book pannidaren."),
         "job_no": ("❌ Sorry, {worker}-aala indha velai ippo eduthuka mudiyala.\n\nVelai: {summary}\n\n"
@@ -69,7 +71,7 @@ _CUSTOMER_TEXT = {
                           "Please send your address and phone number here."),
         "emergency_no": ("❌ Sorry, {worker} cannot come right now.\n\n"
                          "Keep the main switch off and call another electrician immediately."),
-        "price": "Labour quote: ₹{total} (parts extra, final price on site)\n",
+        "price": "Labour quote: {total} (parts extra, final price on site)\n",
         "job_yes": ("✅ {worker} said OK to your job!\n\nWork: {summary}\n{price}\n"
                     "Tell me which day and time suits you, and I will book it."),
         "job_no": ("❌ Sorry, {worker} cannot take this job right now.\n\nWork: {summary}\n\n"
@@ -81,7 +83,7 @@ _CUSTOMER_TEXT = {
                           "உங்கள் முகவரியையும் போன் நம்பரையும் இங்கே அனுப்புங்கள்."),
         "emergency_no": ("❌ மன்னிக்கவும், {worker} இப்போது வர முடியாது.\n\n"
                          "மெயின் சுவிட்சை ஆஃப் செய்தே வையுங்கள், வேறு எலக்ட்ரீஷியனை உடனே கூப்பிடுங்கள்."),
-        "price": "வேலைக் கூலி: ₹{total} (பொருட்கள் தனி, இறுதி விலை நேரில் பார்த்த பிறகு)\n",
+        "price": "வேலைக் கூலி: {total} (பொருட்கள் தனி, இறுதி விலை நேரில் பார்த்த பிறகு)\n",
         "job_yes": ("✅ {worker} உங்கள் வேலைக்கு OK சொல்லிவிட்டார்!\n\nவேலை: {summary}\n{price}\n"
                     "எந்த நாள், எந்த நேரம் வர வேண்டும் என்று சொல்லுங்கள், புக் செய்கிறேன்."),
         "job_no": ("❌ மன்னிக்கவும், {worker} இந்த வேலையை இப்போது எடுக்க முடியாது.\n\nவேலை: {summary}\n\n"
@@ -93,7 +95,7 @@ _CUSTOMER_TEXT = {
                           "अपना पता और फ़ोन नंबर यहाँ भेजिए।"),
         "emergency_no": ("❌ माफ़ कीजिए, {worker} अभी नहीं आ सकते।\n\n"
                          "मेन स्विच बंद ही रखिए और तुरंत किसी दूसरे इलेक्ट्रीशियन को बुलाइए।"),
-        "price": "मज़दूरी: ₹{total} (सामान अलग, अंतिम कीमत काम की जगह देखने के बाद)\n",
+        "price": "मज़दूरी: {total} (सामान अलग, अंतिम कीमत काम की जगह देखने के बाद)\n",
         "job_yes": ("✅ {worker} ने आपके काम के लिए OK कहा है!\n\nकाम: {summary}\n{price}\n"
                     "किस दिन और किस समय आना है, बताइए, मैं बुक कर दूँगा।"),
         "job_no": ("❌ माफ़ कीजिए, {worker} यह काम अभी नहीं ले सकते।\n\nकाम: {summary}\n\n"
@@ -133,7 +135,7 @@ def customer_text(ticket: dict, answer: str, worker_name: str, lang: str = langu
     quote = ticket.get("quote")
     price = ""
     if quote:
-        price = (texts["price"].format(total=quote["labour_total"]) if quote["labour_total"] is not None
+        price = (texts["price"].format(total=workers.money_short(quote["labour_total"])) if quote["labour_total"] is not None
                  else bookings.price_text({"items": quote["lines"], "labour_total": None}, lang).splitlines()[-1] + "\n")
     return texts[f"{kind}_{answer}"].format(worker=worker_name, summary=ticket["summary"], price=price)
 
@@ -228,6 +230,15 @@ def _change_booking(ticket: dict) -> str:
     return bookings.SLOT_NOT_FREE if new and _still_there(ticket) else GONE
 
 
+def _told(delivered: bool) -> str:
+    return (workers.say("Customer-ku sollitten.", "I told the customer.") if delivered
+            else workers.say("Aana customer-ku message poga mudiyala.", "But my message did not reach the customer."))
+
+
+def _said(label: str) -> str:
+    return workers.say(f"{label} nu sonneenga.", f"You said {label}.")
+
+
 def _decide_change(call, ticket: dict, answer: str, worker_name: str) -> tuple[str, str]:
     """Like _decide(), for a request to move or cancel a booking. The ticket is claimed."""
     result = ""
@@ -253,25 +264,27 @@ def _decide_change(call, ticket: dict, answer: str, worker_name: str) -> tuple[s
     except Exception as e:
         print("Worker answer failed:", ticket["id"], type(e).__name__)
         storage.release("worker_inbox", ticket["id"], "answered")
-        return "Oru chinna problem. Konjam neram kazhichu thirumba tap pannunga.", ""
+        return workers.say("Oru chinna problem. Konjam neram kazhichu thirumba tap pannunga.", "A small problem. Please tap again in a moment."), ""
     if result == CHANGED:
-        message, note = "", "Booking " + ("maathitten" if ticket["change"]["new_start"] else "cancel pannitten") + ", customer-ku solren."
+        moving = ticket["change"]["new_start"]
+        message, note = "", workers.say(f"Booking {'maathitten' if moving else 'cancel pannitten'}, customer-ku solren.",
+                                        f"The booking is {'moved' if moving else 'cancelled'}, I am telling the customer.")
     elif result == GONE:
-        note = "Indha booking idhukkulla maariduchu, so naan edhuvum maathala."
+        note = workers.say("Indha booking idhukkulla maariduchu, so naan edhuvum maathala.", "This booking has changed in the meantime, so I changed nothing.")
     else:
-        note = "Andha neram ippo free illa, so edhuvum maathala. " if result else "Booking appadiye irukku. "
-        note += "Customer-ku sollitten." if delivered else "Aana customer-ku message poga mudiyala."
+        note = (workers.say("Andha neram ippo free illa, so edhuvum maathala. ", "That time is not free any more, so nothing was changed. ") if result
+                else workers.say("Booking appadiye irukku. ", "The booking stays as it is. ")) + _told(delivered)
     # "closed": the AI must not read a YES or NO where nothing came of it
     ticket.update(answered=True, status="closed" if result in (GONE, bookings.SLOT_NOT_FREE) else STATUS[answer])
     if ticket["status"] != "closed":
-        ticket["answered_at"] = datetime.now(_TZ).isoformat(timespec="seconds")
+        ticket["answered_at"] = datetime.now(workers.tz()).isoformat(timespec="seconds")
     try:
         storage.update("worker_inbox", ticket)
         _save_on_customer(ticket, message if result == CHANGED or delivered else "")
     except Exception as e:  # the booking is changed or the customer knows the answer, so never do it twice
         print("Saving the answer failed:", type(e).__name__)
     label = "✅ YES" if answer == YES else "❌ NO"
-    return f"{label}. {note}", f"{worker_text(ticket)}\n\n{label} nu sonneenga. {note}"
+    return f"{label}. {note}", f"{worker_text(ticket)}\n\n{_said(label)} {note}"
 
 
 _TAKEN = {
@@ -319,17 +332,17 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
     """Returns (short note for the worker, new text for the request message or '' to leave it as it is)."""
     ticket = storage.get("worker_inbox", ticket_id)
     if not ticket or answer not in STATUS:
-        return "Indha request kedaikala.", ""
+        return workers.say("Indha request kedaikala.", "I cannot find this request."), ""
     if ticket.get("replaced"):
-        return "Customer idhukku apram vera maadhiri kettaanga. Pudhu message-la answer pannunga.", ""
+        return workers.say("Customer idhukku apram vera maadhiri kettaanga. Pudhu message-la answer pannunga.", "The customer has asked for something else since. Please answer the newer message."), ""
     if not storage.claim("worker_inbox", ticket_id, "answered"):
-        return "Idhukku already answer pannitteenga.", ""
+        return workers.say("Idhukku already answer pannitteenga.", "You have already answered this."), ""
     if ticket["kind"] == "change":
         return _decide_change(call, ticket, answer, worker_name)
     try:
         # "answered" is repeated here because this ticket was read before the claim
         ticket.update(answered=True, status=STATUS[answer],
-                      answered_at=datetime.now(_TZ).isoformat(timespec="seconds"))
+                      answered_at=datetime.now(workers.tz()).isoformat(timespec="seconds"))
         storage.update("worker_inbox", ticket)
         _save_on_customer(ticket)
         lang = language.of_customer(storage.get("customers", ticket["customer_phone"]))
@@ -351,7 +364,7 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
         # Network or database problem: keep the buttons, so the worker can tap again
         print("Worker answer failed:", ticket_id, type(e).__name__)
         storage.release("worker_inbox", ticket_id, "answered")
-        return "Customer-ku message pogala. Konjam neram kazhichu thirumba tap pannunga.", ""
+        return workers.say("Customer-ku message pogala. Konjam neram kazhichu thirumba tap pannunga.", "My message did not reach the customer. Please tap again in a moment."), ""
 
     if delivered:
         try:
@@ -359,12 +372,12 @@ def _decide(call, ticket_id: str, answer: str, worker_name: str) -> tuple[str, s
         except Exception as e:  # the customer already has the message, so never send it twice
             print("Saving the answer in the chat failed:", type(e).__name__)
     label = "✅ YES" if answer == YES else "❌ NO"
-    note = "Customer-ku sollitten." if delivered else "Aana customer-ku message poga mudiyala."
+    note = _told(delivered)
     if event:
-        note = f"Book pannitten, Job ID: {event['id']}. {note}"
+        note = workers.say("Book pannitten", "Booked") + f", Job ID: {event['id']}. {note}"
     elif answer == YES and ticket.get("booking"):
-        note = f"Aana andha neram ippo free illa, so book aagala. {note}"
-    return f"{label}. {note}", f"{worker_text(ticket)}\n\n{label} nu sonneenga. {note}"
+        note = workers.say("Aana andha neram ippo free illa, so book aagala.", "But that time is not free any more, so nothing is booked.") + f" {note}"
+    return f"{label}. {note}", f"{worker_text(ticket)}\n\n{_said(label)} {note}"
 
 
 def handle_tap(call, query: dict, worker_chat_id: str, worker_name: str) -> None:
@@ -375,7 +388,7 @@ def handle_tap(call, query: dict, worker_chat_id: str, worker_name: str) -> None
     user_id = str((query.get("from") or {}).get("id") or "")
     new_text = ""
     if not worker_chat_id or user_id != worker_chat_id or chat_id != worker_chat_id:
-        note = "Worker mattum dhaan answer panna mudiyum."
+        note = workers.say("Worker mattum dhaan answer panna mudiyum.", "Only the worker can answer this.")
     else:
         answer, _, ticket_id = (query.get("data") or "").partition(":")
         note, new_text = _decide(call, ticket_id, answer, worker_name)
