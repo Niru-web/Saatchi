@@ -18,7 +18,7 @@ import contextlib
 import html
 import threading
 
-from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, join_page, limits, site as site_pages, web, web_chat, worker_page, context, find_page, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, whatsapp, worker_day, worker_only, worker_reply, workers
+from app import address_check, agent as agent_module, approvals, booking_requests, bookings, calendar_tool, channels, config, contact_check, home, join_page, limits, site as site_pages, web, web_chat, worker_page, context, find_page, knowledge, language, language_menu, post_job, ratings, reminders, routing, same_service, signup, storage, translate, whatsapp, worker_day, worker_only, worker_reply, workers
 from pymongo.errors import PyMongoError
 from app.knowledge import KnowledgeStore
 from app.memory import CustomerMemory
@@ -3532,6 +3532,61 @@ def test_worker_replies_on_telegram():
         assert all("neradiya" in p["text"] for _, _, p in bot.calls) and len(bot.calls) == 2
 
 
+def test_translation_between_customer_and_worker():
+    """Each reads their own language, the original is always there, and a wrong number never goes out."""
+    _reset_data()
+    asked, answers = [], []
+
+    def model(prompt):
+        asked.append(prompt)
+        found = answers.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+    user, bot = 55500501, _Bot()
+    storage.add("customers", CustomerMemory().load(f"+{user}"))
+    with mock.patch.object(translate, "_ask", model), mock.patch.object(config, "GEMINI_API_KEY", "test"):
+        answers[:] = [{"same": False, "text": "Fan 2 naala odala"}]
+        shown = dict(bot.say(user, "El ventilador no funciona hace 2 dias"))["777"]
+        assert "Unga language-la: Fan 2 naala odala" in shown and "Message: El ventilador" in shown and "Tanglish" in asked[-1]
+        reply = bot.buttons()["💬 Reply"]
+        assert "Fan 2 naala odala" in bot.tap(reply)[0][1]
+        answers[:] = [{"same": False, "text": "Voy manana a las 9:00 AM, 700"}]
+        shown = bot.say(777, "naalaiku 9:00 AM varen, 700")[0][1]
+        assert "Unga badhil:\nnaalaiku 9:00 AM" in shown and "Customer-ku ippadi pogum:\nVoy manana" in shown and "El ventilador" in asked[-1]
+        buttons = bot.buttons()
+        (to, sent), = bot.tap(buttons["✅ Anuppu"])
+        assert to == str(user) and "Voy manana a las 9:00 AM, 700\n\n" in sent and sent.endswith("Original:\nnaalaiku 9:00 AM varen, 700"), sent
+        assert not bot.tap(buttons["Translate illaama"])  # once only
+        assert "naalaiku 9:00 AM" in context._memory_block(CustomerMemory().load(f"+{user}"))
+
+        def answer(text, *found):
+            answers[:] = found
+            bot.tap(reply)
+            return bot.say(777, text)[0][1]
+        answer("naan varen", {"same": False, "text": "Ya voy"})
+        assert "Ya voy" not in bot.tap(bot.buttons()["Translate illaama"])[0][1]
+        for found in ({"same": False, "text": "Cuesta 900"}, {"same": False, "text": "Cuesta " + "x" * 400 + " 700"}, {"same": False}, [], TimeoutError()):  # a wrong price, or no answer
+            shown = answer("700 aagum sir", found)
+            assert "Translate panna mudiyala" in shown and "Cuesta" not in shown and "Translate illaama" not in bot.buttons(), found
+        assert bot.tap(bot.buttons()["✅ Anuppu"])[0][1].endswith("\n\n700 aagum sir")
+        assert "mudiyala" not in answer("okay sir", {"same": True}) and "Translate illaama" not in bot.buttons()
+        assert "mudiyala" in answer("naan varen " * 100)  # too long
+
+        # No question to the model where the code is sure. The chosen language counts, not the one they write in
+        count = len(asked)
+        assert translate.for_worker("விசிறி ஓடல") == translate.for_worker("fan odala, naalaiku varuveengala") == translate.for_worker("12, 5") == translate.Result()
+        assert translate.for_customer("நாளை வருகிறேன்", {"language": "tamil"}) == translate.Result() and len(asked) == count
+        answers[:] = [{"same": False, "text": "कल आऊँगा"}]
+        assert translate.for_customer("naalaiku varen", {"language": "hindi", "turns": [{"role": "user", "text": "Is my fan ready?"}]}).text == "कल आऊँगा"
+        assert "Hindi" in asked[-1] and "Is my fan" not in asked[-1]
+        with mock.patch.object(workers, "reads", lambda: "english"):
+            assert translate.for_worker("When is my fan ready?") == translate.Result()
+            answers[:] = [{"same": False, "text": "Hello"}]
+            assert translate.for_worker("மதிய வணக்கம்").text == "Hello" and "simple English" in asked[-1]
+    assert translate.for_worker("El ventilador no funciona") == translate.Result()  # no key, as in these tests
+
+
 def test_worker_replies_on_the_website():
     with _Site() as site:
         a, b = site.browser(), site.browser()
@@ -4747,7 +4802,7 @@ if __name__ == "__main__":
     test_channels(); test_many_customers_at_the_same_time(); test_test_jobs_are_not_on_the_profile()
     test_website_booking(); test_website_chat(); test_limit_is_shared_between_workers(); test_website_limits(); test_mobile_numbers()
     test_website_after_the_job(); test_worker_page(); test_saatchi_home_page()
-    test_every_country(); test_a_worker_in_another_country(); test_sign_up_answers(); test_joining_through_the_bot_loop()
+    test_translation_between_customer_and_worker(); test_every_country(); test_a_worker_in_another_country(); test_sign_up_answers(); test_joining_through_the_bot_loop()
     test_workers_keep_their_data_apart(); test_workers_every_entrance_says_whose_data()
     test_late_change_is_decided_by_the_worker(); test_worker_replies_on_telegram(); test_worker_replies_on_the_website()
     test_whatsapp_webhook(); test_whatsapp_customers(); test_whatsapp_messages()

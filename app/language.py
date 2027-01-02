@@ -88,6 +88,11 @@ def detect(text: str) -> str | None:
     return ENGLISH if len(words) >= 4 or len(_ENGLISH_WORDS.intersection(words)) >= 2 else None
 
 
+def is_english(text: str) -> bool:
+    """Surely, and not Spanish or another language that detect() does not know."""
+    return text.isascii() and detect(text) == ENGLISH and len(_ENGLISH_WORDS.intersection(_WORDS.findall(text.lower()))) >= 2
+
+
 def chosen(record: dict | None) -> str | None:
     """The language the customer picked with the buttons, or None."""
     lang = (record or {}).get("language")

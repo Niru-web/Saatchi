@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, alerts, approvals, backup, bookings, channels, cleanup, consent, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, web_code, work_entry, worker_day, worker_jobs, worker_only, worker_reply, workers
+from app import address_check, alerts, approvals, backup, bookings, channels, cleanup, consent, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, translate, web_code, work_entry, worker_day, worker_jobs, worker_only, worker_reply, workers
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -189,13 +189,16 @@ def pass_to_worker(name: str, sender: str, message: str, customer_id: str) -> bo
              f"Customer: {name or sender or workers.say('Pudhu customer', 'New customer')}"]
     if name and sender:
         lines.append(f"Contact: {sender}")
+    translated = translate.for_worker(message).text
     buttons, hint = {}, workers.say("Neenga customer-kitta neradiya pesunga.", "Please talk to the customer yourself.")
     if worker_reply.can_reach(customer_id):
         try:
-            button = worker_reply.button(worker_reply.save_message(customer_id, name, sender, message))
+            button = worker_reply.button(worker_reply.save_message(customer_id, name, sender, message, translated))
             buttons, hint = {"reply_markup": json.dumps({"inline_keyboard": [[button]]})}, workers.say("Badhil anuppa Reply tap pannunga.", "Tap Reply to answer.")
         except Exception as e:  # database not reachable: the message still goes to the worker, without the button
             print("Saving the passed message failed:", type(e).__name__)
+    if translated:
+        lines += ["", f"{worker_reply.translation_label()}: {translated}"]
     lines += ["", f"Message: {message[:3000]}", "", hint]
     try:
         return bool(call("sendMessage", chat_id=worker_chat(), text="\n".join(lines), **buttons).get("ok"))
