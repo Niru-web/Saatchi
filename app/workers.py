@@ -155,6 +155,11 @@ def english() -> bool:
     return _place()["lang"] in ("english", "hindi")
 
 
+def reads() -> str:
+    """The language they chose when joining, for what a customer writes to them."""
+    return _place()["lang"] or "tanglish"
+
+
 def say(tanglish: str, in_english: str) -> str:
     """A text for the worker."""
     return in_english if english() else tanglish

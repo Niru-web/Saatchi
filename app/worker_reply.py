@@ -9,11 +9,11 @@ import json
 import uuid
 from datetime import datetime, timedelta
 
-from . import channels, language, storage, web_chat, worker_only, workers
+from . import channels, language, storage, translate, web_chat, worker_only, workers
 from .memory import customer_lock
 
 
-REPLY, SEND, CANCEL = "reply", "reply-send", "reply-no"  # button data: "reply:<message>", "reply-send:<answer>"
+REPLY, SEND, PLAIN, CANCEL = "reply", "reply-send", "reply-plain", "reply-no"  # button data: "reply:<message>", "reply-send:<answer>"
 WAITING = "waiting"  # the one document that says whose answer the worker is writing now
 WAIT_TIME = timedelta(hours=1)
 MAX_LENGTH = 2500  # with the customer's message beside it, this fits into one Telegram message
@@ -36,12 +36,12 @@ def can_reach(customer_id: str) -> bool:
     return bool(customer_id) and (channel == channels.TELEGRAM or channel in channels.senders)
 
 
-def save_message(customer_id: str, name: str, contact: str, message: str) -> str:
+def save_message(customer_id: str, name: str, contact: str, message: str, translated: str = "") -> str:
     """Keep a passed message, so that its button knows the customer. Returns the ID for button().
     Without "kind": approvals.py sends only those that have one."""
     message_id = uuid.uuid4().hex
     storage.add("worker_inbox", {"id": message_id, "customer_phone": customer_id, "customer_name": name,
-                                 "customer_contact": contact, "summary": message[:3000], "at": _now().isoformat(timespec="seconds")})
+                                 "customer_contact": contact, "summary": message[:3000], "translated": translated, "at": _now().isoformat(timespec="seconds")})
     return message_id
 
 
@@ -57,17 +57,23 @@ def _who(doc: dict) -> str:
     return doc.get("customer_name") or doc.get("customer_contact") or workers.say("Pudhu customer", "New customer")
 
 
+def translation_label() -> str:
+    return workers.say("Unga language-la", "In your language")
+
+
 def _customer_lines(doc: dict) -> str:
     """Which customer this is. Two can have the same name, so their number and message are shown too."""
     lines = [f"Customer: {_who(doc)}"]
     if doc.get("customer_name") and doc.get("customer_contact"):
         lines.append(doc["customer_contact"])
     message = doc["summary"]
+    if doc.get("translated"):
+        lines.append(f"{translation_label()}: {doc['translated'][:300]}{'...' if len(doc['translated']) > 300 else ''}")
     return "\n".join(lines + [workers.say("Avanga message: ", "Their message: ") + f"{message[:300]}{'...' if len(message) > 300 else ''}"])
 
 
 _OWN_WORDS = ("Avanga message:", "Unga adutha text illa voice note", "Badhil anuppa Reply tap pannunga", "CUSTOMER MESSAGE", "BOOKING MAATHA KEKKURAANGA",
-              "Their message:", "Your next text or voice note", "Tap Reply to answer", "THEY WANT TO CHANGE A BOOKING")
+              "Their message:", "In your language:", "Unga language-la:", "Customer-ku ippadi pogum:", "The customer gets this:", "Your next text or voice note", "Tap Reply to answer", "THEY WANT TO CHANGE A BOOKING")
 
 
 def _is_copy(text: str) -> bool:
@@ -76,7 +82,7 @@ def _is_copy(text: str) -> bool:
 
 
 def is_tap(query: dict) -> bool:
-    return (query.get("data") or "").partition(":")[0] in (REPLY, SEND, CANCEL)
+    return (query.get("data") or "").partition(":")[0] in (REPLY, SEND, PLAIN, CANCEL)
 
 
 def handle_tap(call, query: dict, is_worker: bool, worker_name: str) -> None:
@@ -101,6 +107,10 @@ def handle_tap(call, query: dict, is_worker: bool, worker_name: str) -> None:
         call("sendMessage", chat_id=chat_id, text=ask)
     if new_text:
         call("editMessageText", chat_id=chat_id, message_id=message.get("message_id"), text=new_text)
+
+
+def _sent_as(answer: dict) -> str:
+    return f"{workers.say('Customer-ku ippadi pogum', 'The customer gets this')}:\n{answer['sent_as']}"
 
 
 def _your_answer() -> str:
@@ -138,13 +148,23 @@ def handle_message(call, chat_id, text: str, sent_at: datetime | None = None) ->
             f"This is a copy of my message to you, so I did not send it. Please write only what you want to tell {_who(doc)}."))
         return True
     answer = {"id": uuid.uuid4().hex, "customer_phone": doc["customer_phone"], "customer_name": doc.get("customer_name"),
-              "customer_contact": doc.get("customer_contact"), "summary": doc["summary"], "text": text, "at": _now().isoformat()}
+              "customer_contact": doc.get("customer_contact"), "summary": doc["summary"], "translated": doc.get("translated") or "", "text": text, "at": _now().isoformat()}
     if not expired:
+        try:
+            found = translate.for_customer(text, storage.get("customers", doc["customer_phone"]))
+        except Exception as e:  # the answer itself matters more
+            print("Translating the answer failed:", type(e).__name__)
+            found = translate.Result(failed=True)
+        answer["sent_as"] = found.text
         storage.add("worker_replies", answer)
+        note = f"\n\n{_sent_as(answer)}" if found.text else ""
+        if found.failed:
+            note = "\n\n" + workers.say("⚠️ Translate panna mudiyala. Neenga ezhudhunadhu appadiye pogum.", "⚠️ I could not translate this. They get it as you wrote it.")
         website = f"\n\n{_website()}" if channels.of(doc["customer_phone"]) == channels.WEB else ""
-        call("sendMessage", chat_id=chat_id, text=f"{workers.say('Idha anuppalaama?', 'Shall I send this?')}\n\n{_customer_lines(doc)}\n\n{_your_answer()}:\n{text}{website}",
+        call("sendMessage", chat_id=chat_id, text=f"{workers.say('Idha anuppalaama?', 'Shall I send this?')}\n\n{_customer_lines(doc)}\n\n{_your_answer()}:\n{text}{note}{website}",
              reply_markup=json.dumps({"inline_keyboard": [[
                  {"text": workers.say("✅ Anuppu", "✅ Send"), "callback_data": f"{SEND}:{answer['id']}"},
+                 *([{"text": workers.say("Translate illaama", "Not translated"), "callback_data": f"{PLAIN}:{answer['id']}"}] if found.text else []),
                  {"text": workers.say("❌ Vendaam", "❌ No"), "callback_data": f"{CANCEL}:{answer['id']}"}]]}))
     # Last: when something above failed, the worker can just send it again. Unless they tapped another "Reply" meanwhile
     storage.change_if("worker_replies", WAITING, {"message": waiting["message"], "since": waiting["since"]}, {"message": ""})
@@ -162,13 +182,14 @@ def _finish(call, answer_id: str, action: str, worker_name: str) -> tuple[str, s
         return workers.say("Indha badhil kedaikala.", "I cannot find this answer."), ""
     if not storage.claim("worker_replies", answer_id, "closed"):  # a second tap never sends it twice
         return workers.say("Idhu already mudinjidhu.", "This is already done."), ""
-    shown = f"{_customer_lines(answer)}\n\n{_your_answer()}:\n{answer['text']}"
+    translated = answer.get("sent_as") if action == SEND else ""
+    shown = f"{_customer_lines(answer)}\n\n{_your_answer()}:\n{answer['text']}" + (f"\n\n{_sent_as(answer)}" if translated else "")
     if action == CANCEL:
         return workers.say("Anuppala.", "Not sent."), workers.say("❌ Anuppala. Vera badhil ezhudha, avanga message-la Reply thirumba tap pannunga.",
                                                                   "❌ Not sent. To write another answer, tap Reply under their message again.") + f"\n\n{shown}"
     customer = answer["customer_phone"]
     try:
-        _deliver(call, customer, answer["text"], worker_name)
+        _deliver(call, customer, answer["text"], worker_name, translated)
     except Exception as e:
         if channels.cannot_deliver(e):
             if channels.of(customer) == channels.WHATSAPP:
@@ -189,11 +210,14 @@ def _finish(call, answer_id: str, action: str, worker_name: str) -> tuple[str, s
     return sent, f"✅ {sent}\n\n{shown}{website}"
 
 
-def _deliver(call, customer: str, text: str, worker_name: str) -> None:
+def _deliver(call, customer: str, text: str, worker_name: str, translated: str = "") -> None:
+    lang = language.of_customer(storage.get("customers", customer))
+    if translated:
+        text = f"{translated}\n\n{translate.ORIGINAL[lang]}:\n{text}"
     if channels.of(customer) == channels.WEB:
         web_chat.reply(customer, text, kind="worker")  # the page writes the worker's name above it
         return
-    title = FROM_WORKER[language.of_customer(storage.get("customers", customer))].format(worker=worker_name)
+    title = FROM_WORKER[lang].format(worker=worker_name)
     channels.deliver(lambda chat_id, t: call("sendMessage", chat_id=chat_id, text=t), customer, f"💬 {title}:\n\n{text}")
 
 
