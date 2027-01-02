@@ -93,10 +93,15 @@ def _some_work() -> str:
 
 def find_job_owner(job_id: str) -> tuple[str | None, dict | None]:
     job_id = job_id.strip().upper()
-    customer = storage.find_customer_by_job(job_id)
-    if not customer:
-        return None, None
-    job = next(j for j in customer["jobs"] if j["job_id"] == job_id)
+    # A customer of two channels has the job in both memories. The one who booked it is asked to confirm and to pay
+    event = storage.get("calendar", job_id)
+    customer = storage.get("customers", event["phone"]) if event else None
+    job = next((j for j in (customer or {}).get("jobs", []) if j["job_id"] == job_id), None)
+    if not job:
+        customer = storage.find_customer_by_job(job_id)
+        if not customer:
+            return None, None
+        job = next(j for j in customer["jobs"] if j["job_id"] == job_id)
     return channels.address(customer["_id"]), {**job, "customer_name": customer.get("name") or "Customer"}
 
 

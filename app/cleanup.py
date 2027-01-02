@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import alerts, backup, channels, config, consent, language, storage, worker_only, workers
+from . import alerts, backup, channels, config, consent, language, same_person, storage, worker_only, workers
 from .memory import customer_lock
 
 _TZ = ZoneInfo(config.TIMEZONE)
@@ -26,7 +26,7 @@ def code(worker_id: str, customer_id: str) -> str:
 
 
 def _documents(customer_id: str) -> dict[str, list[dict]]:
-    """Everything the current worker has about a customer."""
+    """Everything the current worker has about a customer on one channel."""
     found = {}
     for name, field in _OWNED.items():
         me = channels.address(customer_id) if name == "work_records" else customer_id
@@ -97,10 +97,13 @@ def _question(wanted: str) -> tuple[str, str]:
         if not found:
             return "Indha customer ippo list-la illa. /customers anuppi paarunga.", ""
         with workers.acting_for(found[0]):
-            docs = _documents(found[1])
-            counts = {name: len(d) for name, d in docs.items()}
+            same = sorted(same_person.ids(found[1]))
+            parts = [_documents(i) for i in same]
+            counts = {name: sum(len(p[name]) for p in parts) for name in parts[0]}
             title = f"{_customers()[found[1]]['name'] or 'Peyar illa'} ({workers.current()['business']})"
-            jobs = _upcoming(docs["calendar"]) if found[0] != workers.RAVI else []
+            if len(same) > 1:
+                title += f"\nOre aalu, ore number: {', '.join(channels.of(i) for i in same)}. Ellaame serndhu azhiyum."
+            jobs = _upcoming([e for p in parts for e in p["calendar"]]) if found[0] != workers.RAVI else []
     if jobs:
         return f"{title}: varapora booking irukku ({', '.join(jobs)}). Mudhalla adha cancel pannanum, apram azhikkalaam.", ""
     text = (f"🗑 Idha azhikkalaamaa?\n\n{title}\n\nCustomers: {counts['customers']}, bookings: {counts['calendar']}, invoices: {counts['work_records']}, "
@@ -182,7 +185,14 @@ def _delete(wanted: str) -> str:
                         storage.delete(name, doc[field])
         return "✅ Sample worker-oda ella data-vum azhinjiduchu. Backup mela irukku."
     worker_id, customer_id = _find(wanted)
-    with workers.acting_for(worker_id), customer_lock(customer_id):
+    with workers.acting_for(worker_id):
+        for same in same_person.ids(customer_id):  # somebody who wants to be forgotten means every chat
+            _delete_one(worker_id, same)
+    return "✅ Azhinjiduchu. Backup mela irukku."
+
+
+def _delete_one(worker_id: str, customer_id: str) -> None:
+    with customer_lock(customer_id):
         for name, docs in _documents(customer_id).items():
             for doc in docs:
                 key = doc[storage.COLLECTIONS[name][1]]
@@ -192,7 +202,6 @@ def _delete(wanted: str) -> str:
                 else:
                     storage.delete(name, key)
     _forget_person(worker_id, customer_id)
-    return "✅ Azhinjiduchu. Backup mela irukku."
 
 
 def _forget_person(worker_id: str, customer_id: str) -> None:

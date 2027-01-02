@@ -4,7 +4,7 @@ import threading
 from google import genai
 from google.genai import types
 
-from . import address_check, alerts, booking_requests, bookings, channels, config, contact_check, language, limits, same_service, workers
+from . import address_check, alerts, booking_requests, bookings, channels, config, contact_check, language, limits, same_person, same_service, workers
 from .context import ContextAssembler
 from .knowledge import for_worker
 from .memory import CustomerMemory, customer_lock
@@ -84,6 +84,13 @@ class SaatchiAgent:
     def needs_contact(self, value: bool) -> None:
         self._last.needs_contact = value
 
+    def _load(self, customer_id: str) -> dict:
+        """The customer's memory, with what the same person said and booked on another channel."""
+        record = self.memory.load(customer_id)
+        same_person.fill(record)
+        bookings.sync_jobs(record)
+        return record
+
     def _not_finished(self, record: dict, message: str, sender: str, runner: ToolRunner, pass_on) -> str:
         """The answer when the AI model gave none."""
         passed = False
@@ -104,8 +111,7 @@ class SaatchiAgent:
 
     def _handle_message(self, phone: str, message: str, sender: str, pass_on) -> str:
         self.new_jobs, self.buttons, self.needs_contact = [], "", False
-        record = self.memory.load(phone)
-        bookings.sync_jobs(record)
+        record = self._load(phone)
         for check in (address_check, same_service):
             answer = check.typed_answer(record, message)
             if answer:
@@ -202,18 +208,18 @@ class SaatchiAgent:
             runner.buttons = contact_check.keyboard(runner.lang)
 
     def give_phone(self, raw_id: str, name: str, phone: str, verified: bool) -> str:
-        """A customer of Telegram sent a number. Goes on with the booking that waited for it."""
+        """A customer of Telegram sent a number, or proved it on the website with a code. Goes on with the booking that waited for it."""
         customer_id = channels.customer_id(raw_id)
         with customer_lock(customer_id):
             self.new_jobs, self.buttons, self.needs_contact = [], "", False
-            record = self.memory.load(customer_id)
-            bookings.sync_jobs(record)
+            record = self._load(customer_id)
             return self._give_phone(record, name, phone, verified)
 
     def _give_phone(self, record: dict, name: str, phone: str, verified: bool) -> str:
         contact_check.give(record, record.get("name") or name, phone, verified)
         reply = self._by_code(record, "(sent the mobile number)", lambda runner: runner.answer_contact())
-        self.buttons = self.buttons or contact_check.NO_KEYBOARD
+        if channels.of(record["_id"]) == channels.TELEGRAM:
+            self.buttons = self.buttons or contact_check.NO_KEYBOARD
         return reply
 
     def booking_tap(self, raw_id: str, check, answer: str, check_id: str) -> tuple[bool, str]:
@@ -224,8 +230,7 @@ class SaatchiAgent:
 
     def _booking_tap(self, phone: str, check, answer: str, check_id: str) -> tuple[bool, str]:
         self.new_jobs, self.buttons, self.needs_contact = [], "", False
-        record = self.memory.load(phone)
-        bookings.sync_jobs(record)
+        record = self._load(phone)
         lang = language.of_customer(record)
         asked = check.current(record)
         closed = address_check.CONFIRMED if check is address_check else same_service.ADD
@@ -241,8 +246,7 @@ class SaatchiAgent:
         phone = channels.customer_id(raw_id)
         with customer_lock(phone):
             self.new_jobs, self.buttons, self.needs_contact = [], "", False
-            record = self.memory.load(phone)
-            bookings.sync_jobs(record)
+            record = self._load(phone)
             return self._by_code(record, shown, lambda runner: runner.book_items(*booking))
 
     def ticket_tap(self, raw_id: str, shown: str, *answer) -> str:
@@ -250,8 +254,7 @@ class SaatchiAgent:
         phone = channels.customer_id(raw_id)
         with customer_lock(phone):
             self.new_jobs, self.buttons, self.needs_contact = [], "", False
-            record = self.memory.load(phone)
-            bookings.sync_jobs(record)
+            record = self._load(phone)
             return self._by_code(record, shown, lambda runner: runner.answer_ticket(*answer))
 
     def give_contact(self, raw_id: str, name: str, phone: str) -> tuple[str, str]:
@@ -269,8 +272,7 @@ class SaatchiAgent:
         customer_id = channels.customer_id(raw_id)
         with customer_lock(customer_id):
             self.new_jobs, self.buttons, self.needs_contact = [], "", False
-            record = self.memory.load(customer_id)
-            bookings.sync_jobs(record)
+            record = self._load(customer_id)
             lang = language.of_customer(record)
             check = contact_check.current(record)
             if not check or check["id"] != check_id or "phone" not in check:

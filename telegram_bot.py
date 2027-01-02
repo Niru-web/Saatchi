@@ -12,7 +12,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app import address_check, alerts, approvals, backup, bookings, channels, cleanup, consent, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, work_entry, worker_day, worker_jobs, worker_only, worker_reply, workers
+from app import address_check, alerts, approvals, backup, bookings, channels, cleanup, consent, contact_check, language, language_menu, limits, reminders, routing, same_service, signup, storage, web_code, work_entry, worker_day, worker_jobs, worker_only, worker_reply, workers
 from app.agent import SaatchiAgent, not_finished_text  # also loads .env
 from app.post_job import (
     create_work_record,
@@ -516,7 +516,9 @@ def handle_update(agent: SaatchiAgent, gemini_client, update: dict) -> None:
 def handle_contact(agent: SaatchiAgent, chat_id, message: dict) -> None:
     """The customer tapped the button that sends their number, see contact_check.py."""
     contact, user = message["contact"], message.get("from") or {}
-    phone = contact_check.shared(str(contact.get("phone_number") or ""))
+    # A forwarded contact can be an old one, with a number that belongs to somebody else today
+    own = bool(user.get("id")) and contact.get("user_id") == user["id"] and not message.get("forward_origin") and not message.get("forward_date")
+    phone = contact_check.shared(str(contact.get("phone_number") or ""), bool(user.get("id")) and contact.get("user_id") == user["id"])
     try:
         worker_id = routing.of_message(chat_id, WORKER_CHAT_ID)
         if not phone or signup.is_writing(chat_id) or not routing.is_open(worker_id):
@@ -525,7 +527,7 @@ def handle_contact(agent: SaatchiAgent, chat_id, message: dict) -> None:
             if worker_only.is_worker(user.get("id"), chat_id, worker_chat()) and not routing.is_customer(chat_id) or ask_consent(chat_id, message):
                 return
             # Telegram adds the account to a contact. Another one's number is taken too, e.g. of the person at home
-            reply = agent.give_phone(f"+{chat_id}", sender_of(user).partition(" (@")[0], phone, bool(user.get("id")) and contact.get("user_id") == user["id"])
+            reply = agent.give_phone(f"+{chat_id}", sender_of(user).partition(" (@")[0], phone, own)
             jobs = agent.new_jobs
             try:
                 call("sendMessage", chat_id=chat_id, text=with_sample_note(agent, chat_id, reply), reply_markup=agent.buttons)
@@ -676,6 +678,10 @@ def handle_text(agent: SaatchiAgent, message: dict, chat_id, text: str, ask=None
             return
 
         if ask_consent(chat_id, message if message.get("text") else {**message, "text": text}):
+            return
+        answer = web_code.asked(f"+{chat_id}", text, lang_of(chat_id))
+        if answer:
+            call("sendMessage", chat_id=chat_id, text=answer[0], **({"reply_markup": answer[1]} if answer[1] else {}))
             return
     except Exception as e:
         # e.g. database not reachable: tell the user and keep the bot running

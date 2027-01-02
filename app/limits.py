@@ -23,6 +23,12 @@ class Window:
         self._times = defaultdict(deque)
         self._lock = threading.Lock()
 
+    def free(self, key: str = "") -> bool:
+        """Would take() say yes? Counts nothing."""
+        now = time.monotonic()
+        with self._lock:
+            return sum(t > now - self.seconds for t in self._times.get(key, ())) < self.limit
+
     def take(self, key: str = "") -> bool:
         now = time.monotonic()
         with self._lock:
